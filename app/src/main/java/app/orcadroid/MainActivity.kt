@@ -30,6 +30,7 @@ import androidx.compose.material3.BottomSheetScaffold
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.ui.unit.sp
@@ -294,13 +295,19 @@ class MainActivity : ComponentActivity() {
 
     /** Orca's canvas toolbar in Prepare. */
     @Composable
-    private fun PrepareToolbar() {
+    private fun PrepareToolbar() = Column {
         Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilledTonalButton(enabled = !busy, onClick = ::arrange) { Text("Arrange") }
             FilledTonalButton(enabled = !busy, onClick = ::orient) { Text(if (scene.selected >= 0) "Orient" else "Orient all") }
             // Undo / Redo (Ctrl+Z / Ctrl+Y), as arrows so the row fits a phone.
             FilledTonalIconButton(enabled = !busy && scene.undoSteps.first > 0, onClick = { scene.undo() }) { Text("↶", fontSize = 22.sp) }
             FilledTonalIconButton(enabled = !busy && scene.undoSteps.second > 0, onClick = { scene.undo(redo = true) }) { Text("↷", fontSize = 22.sp) }
+        }
+        // Orca's Move / Rotate / Scale gizmos (keys M, R, S) for the selection.
+        if (scene.selected >= 0) Row(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(GIZMO_MOVE to "Move", GIZMO_ROTATE to "Rotate", GIZMO_SCALE to "Scale").forEach { (g, label) ->
+                FilterChip(selected = scene.gizmo == g, onClick = { scene.showGizmo(g) }, label = { Text(label) })
+            }
         }
     }
 
@@ -394,6 +401,9 @@ class MainActivity : ComponentActivity() {
             keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL -> { scene.deleteSelected(); true }
             keyCode == KeyEvent.KEYCODE_A && !event.isShiftPressed -> { arrange(); true }
             keyCode == KeyEvent.KEYCODE_Q -> { orient(); true }
+            keyCode == KeyEvent.KEYCODE_M -> { scene.showGizmo(GIZMO_MOVE); true }
+            keyCode == KeyEvent.KEYCODE_R -> { scene.showGizmo(GIZMO_ROTATE); true }
+            keyCode == KeyEvent.KEYCODE_S -> { scene.showGizmo(GIZMO_SCALE); true }
             keyCode == KeyEvent.KEYCODE_ESCAPE && scene.selected >= 0 -> { scene.select(-1); true }
             keyCode == KeyEvent.KEYCODE_Z -> { r.fitView(); true }
             keyCode in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_6 -> {

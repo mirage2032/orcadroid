@@ -31,8 +31,10 @@ class ModelRenderer : GLSurfaceView.Renderer {
     private val objs = ArrayList<Obj>()
     private val vbosToDelete = ArrayList<Int>()
     @Volatile var selected = -1
-    /** Move-gizmo axis being dragged (0 = X, 1 = Y, 2 = Z), drawn highlighted; -1 for none. */
+    /** Gizmo axis being dragged (0 = X, 1 = Y, 2 = Z), drawn highlighted; -1 for none. */
     @Volatile var activeAxis = -1
+    /** Which of Orca's gizmos the selection shows: GIZMO_MOVE, GIZMO_ROTATE or GIZMO_SCALE. */
+    @Volatile var gizmo = GIZMO_MOVE
 
     // Orbit camera around [target]; mutated on the UI thread under [lock].
     var yaw = -60f
@@ -52,6 +54,10 @@ class ModelRenderer : GLSurfaceView.Renderer {
     private var bedLineVertices = 0
     private var arrowVbo = 0
     private var arrowVertices = 0
+    private var ringVbo = 0
+    private var ringVertices = 0
+    private var cubeVbo = 0
+    private var cubeVertices = 0
     private var overlays: List<Pair<Int, Int>> = emptyList()
 
     fun clear() = synchronized(lock) {
@@ -95,7 +101,26 @@ class ModelRenderer : GLSurfaceView.Renderer {
     /** Arrow length in mm: a constant fraction of the view, so the gizmo keeps its on-screen size. */
     fun arrowLength() = distance * 0.15f
 
-    /** Gizmo axis (0..2) whose arrow is within reach of a touch, or -1. */
+    /** Rotate-gizmo ring radius in mm. */
+    fun ringRadius() = arrowLength() * 0.9f
+
+    /** Camera position in world coordinates. */
+    fun eye(): FloatArray = synchronized(lock) {
+        val p = Math.toRadians(pitch.toDouble())
+        val y = Math.toRadians(yaw.toDouble())
+        floatArrayOf(target[0] + (distance * cos(p) * cos(y)).toFloat(), target[1] + (distance * cos(p) * sin(y)).toFloat(),
+            target[2] + (distance * sin(p)).toFloat())
+    }
+
+    /** Unit direction of the selected object's own axis k in the world (the scale gizmo's handles follow it). */
+    fun localAxis(k: Int): FloatArray = synchronized(lock) {
+        val s = objs.getOrNull(selected)?.state ?: return floatArrayOf(0f, 0f, 0f).also { it[k] = 1f }
+        val v = floatArrayOf(s[4 * k], s[4 * k + 1], s[4 * k + 2])
+        val n = kotlin.math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).coerceAtLeast(1e-9f)
+        floatArrayOf(v[0] / n, v[1] / n, v[2] / n)
+    }
+
+    /** Gizmo axis (0..2) whose arrow, ring or scale handle is within reach of a touch, or -1. */
     fun axisAt(px: Float, py: Float): Int {
         val c = gizmoCenter() ?: return -1
         val a = project(c)
@@ -103,9 +128,20 @@ class ModelRenderer : GLSurfaceView.Renderer {
         var best = -1
         var bestD = reach
         for (axis in 0..2) {
-            val tip = c.copyOf().also { it[axis] += arrowLength() }
-            val b = project(tip)
-            val d = segmentDistance(px, py, a[0], a[1], b[0], b[1])
+            val d = if (gizmo == GIZMO_ROTATE) {
+                // Distance to the ring's outline on screen.
+                val u = floatArrayOf(0f, 0f, 0f).also { it[(axis + 1) % 3] = ringRadius() }
+                val v = floatArrayOf(0f, 0f, 0f).also { it[(axis + 2) % 3] = ringRadius() }
+                val pts = (0..48).map { i ->
+                    val t = 2 * Math.PI * i / 48
+                    project(FloatArray(3) { k -> c[k] + u[k] * cos(t).toFloat() + v[k] * sin(t).toFloat() })
+                }
+                pts.zipWithNext { p, q -> segmentDistance(px, py, p[0], p[1], q[0], q[1]) }.min()
+            } else {
+                val dir = if (gizmo == GIZMO_SCALE) localAxis(axis) else floatArrayOf(0f, 0f, 0f).also { it[axis] = 1f }
+                val b = project(FloatArray(3) { c[it] + dir[it] * arrowLength() })
+                segmentDistance(px, py, a[0], a[1], b[0], b[1])
+            }
             if (d < bestD) { bestD = d; best = axis }
         }
         return best
@@ -192,6 +228,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
             objs.forEach { it.vbo = 0; it.overlayVbo = 0 }
         }
         arrowVbo = upload(arrowMesh().also { arrowVertices = it.size / 6 })
+        ringVbo = upload(ringMesh().also { ringVertices = it.size / 6 })
+        cubeVbo = upload(cubeMesh().also { cubeVertices = it.size / 6 })
         Native.previewSurfaceCreated()
         glEnable(GL_DEPTH_TEST)
         glClearColor(0.92f, 0.92f, 0.94f, 1f)
@@ -301,9 +339,50 @@ class ModelRenderer : GLSurfaceView.Renderer {
         glDepthMask(true)
         glDisable(GL_BLEND)
 
-        // Move gizmo: X/Y/Z arrows at the selection's centre, drawn over the model so they stay grabbable.
+        // Gizmo at the selection's centre, drawn over the model so it stays grabbable.
         val c = gizmoCenter() ?: return
         glClear(GL_DEPTH_BUFFER_BIT)
+        fun color(axis: Int) = (if (axis == activeAxis) floatArrayOf(1f, 0.9f, 0.1f) else AXIS_COLORS[axis]).also { glUniform3f(uColor, it[0], it[1], it[2]) }
+        fun draw(m: FloatArray, vertices: Int) {
+            Matrix.multiplyMM(mvp, 0, vp, 0, m, 0)
+            glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
+            glUniformMatrix4fv(uModel, 1, false, m, 0)
+            glDrawArrays(GL_TRIANGLES, 0, vertices)
+        }
+        if (gizmo == GIZMO_ROTATE) {
+            // Rotate gizmo: a ring around each world axis.
+            glBindBuffer(GL_ARRAY_BUFFER, ringVbo)
+            glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
+            glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
+            val r = ringRadius()
+            for (axis in 0..2) {
+                val m = FloatArray(16)
+                Matrix.setIdentityM(m, 0)
+                Matrix.translateM(m, 0, c[0], c[1], c[2])
+                when (axis) { // the ring mesh lies around +Z
+                    0 -> Matrix.rotateM(m, 0, 90f, 0f, 1f, 0f)
+                    1 -> Matrix.rotateM(m, 0, -90f, 1f, 0f, 0f)
+                }
+                Matrix.scaleM(m, 0, r, r, r)
+                color(axis)
+                draw(m, ringVertices)
+            }
+            return
+        }
+        if (gizmo == GIZMO_SCALE) {
+            // Scale gizmo: a stem and a cube handle along each of the object's own axes.
+            glBindBuffer(GL_ARRAY_BUFFER, cubeVbo)
+            glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
+            glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
+            val len = arrowLength()
+            for (axis in 0..2) {
+                val d = localAxis(axis)
+                color(axis)
+                draw(frame(FloatArray(3) { c[it] + d[it] * len / 2 }, d, len, len * 0.03f), cubeVertices)
+                draw(frame(FloatArray(3) { c[it] + d[it] * len }, d, len * 0.12f, len * 0.12f), cubeVertices)
+            }
+            return
+        }
         glBindBuffer(GL_ARRAY_BUFFER, arrowVbo)
         glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
         glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
@@ -372,6 +451,52 @@ class ModelRenderer : GLSurfaceView.Renderer {
                 // Cone side and its base disc.
                 v(head * c0, head * s0, neck, c0, s0, 0.4f); v(head * c1, head * s1, neck, c1, s1, 0.4f); v(0f, 0f, 1f, (c0 + c1) / 2, (s0 + s1) / 2, 0.4f)
                 v(0f, 0f, neck, 0f, 0f, -1f); v(head * c1, head * s1, neck, 0f, 0f, -1f); v(head * c0, head * s0, neck, 0f, 0f, -1f)
+            }
+            return out.toFloatArray()
+        }
+
+        /** Model matrix placing the unit cube (centred, side 1) at [c], [along] mm along unit [d] and [across] mm wide. */
+        fun frame(c: FloatArray, d: FloatArray, along: Float, across: Float): FloatArray {
+            // Any unit vector not parallel to d, then two perpendiculars.
+            val h = if (kotlin.math.abs(d[2]) < 0.9f) floatArrayOf(0f, 0f, 1f) else floatArrayOf(1f, 0f, 0f)
+            fun cross(a: FloatArray, b: FloatArray) = floatArrayOf(a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+            fun unit(v: FloatArray) = kotlin.math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).let { n -> FloatArray(3) { v[it] / n } }
+            val e1 = unit(cross(d, h))
+            val e2 = cross(d, e1)
+            return floatArrayOf(e1[0] * across, e1[1] * across, e1[2] * across, 0f, e2[0] * across, e2[1] * across, e2[2] * across, 0f,
+                d[0] * along, d[1] * along, d[2] * along, 0f, c[0], c[1], c[2], 1f)
+        }
+
+        /** Unit cube centred on the origin, x,y,z,nx,ny,nz per vertex. */
+        fun cubeMesh(): FloatArray {
+            val out = ArrayList<Float>()
+            for (axis in 0..2) for (sign in listOf(-1f, 1f)) {
+                val n = FloatArray(3).also { it[axis] = sign }
+                val u = (axis + 1) % 3
+                val v = (axis + 2) % 3
+                val corners = listOf(-1f to -1f, 1f to -1f, 1f to 1f, -1f to 1f).map { (a, b) ->
+                    FloatArray(3).also { it[axis] = 0.5f * sign; it[u] = 0.5f * a; it[v] = 0.5f * b }
+                }
+                for (i in listOf(0, 1, 2, 0, 2, 3)) out += corners[i].toList() + n.toList()
+            }
+            return out.toFloatArray()
+        }
+
+        /** Unit-radius ring around +Z (a thin torus), x,y,z,nx,ny,nz per vertex. */
+        fun ringMesh(): FloatArray {
+            val out = ArrayList<Float>()
+            val tube = 0.02f
+            val seg = 64
+            val sides = 6
+            fun p(i: Int, j: Int): List<Float> {
+                val a = 2 * Math.PI * i / seg
+                val b = 2 * Math.PI * j / sides
+                val nx = (cos(b) * cos(a)).toFloat(); val ny = (cos(b) * sin(a)).toFloat(); val nz = sin(b).toFloat()
+                return listOf(cos(a).toFloat() + tube * nx, sin(a).toFloat() + tube * ny, tube * nz, nx, ny, nz)
+            }
+            for (i in 0 until seg) for (j in 0 until sides) {
+                out += p(i, j) + p(i + 1, j) + p(i + 1, j + 1)
+                out += p(i, j) + p(i + 1, j + 1) + p(i, j + 1)
             }
             return out.toFloatArray()
         }

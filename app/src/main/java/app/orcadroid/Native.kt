@@ -105,15 +105,15 @@ object Native {
     /** Object-space triangles: x,y,z,nx,ny,nz per vertex, 3 vertices per triangle. */
     @JvmStatic external fun getMesh(obj: Int): FloatArray
 
-    /** Instance state, 29 floats: model matrix (16, column-major), world bbox min/max (6), offset (3), rotation rad (3), scale (1). */
+    /** Instance state, 31 floats: model matrix (16, column-major), world bbox min/max (6), offset (3), rotation rad (3), scale x/y/z (3). */
     @JvmStatic external fun getInstance(obj: Int): FloatArray
 
     /**
-     * Sets position, rotation (radians) and uniform scale, then drops the object onto the bed;
+     * Sets position, rotation (radians) and scale along the object's own axes, then drops the object onto the bed;
      * with [allowSink] an object partly below the bed stays there (Orca's sinking). Returns the new state.
      */
     @JvmStatic external fun setInstance(
-        obj: Int, x: Float, y: Float, z: Float, rx: Float, ry: Float, rz: Float, scale: Float, allowSink: Boolean,
+        obj: Int, x: Float, y: Float, z: Float, rx: Float, ry: Float, rz: Float, sx: Float, sy: Float, sz: Float, allowSink: Boolean,
     ): FloatArray
 
     @JvmStatic external fun deleteObject(obj: Int)

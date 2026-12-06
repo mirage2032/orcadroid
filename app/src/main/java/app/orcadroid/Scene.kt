@@ -5,8 +5,15 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
-/** Instance offset (mm), rotation (radians, XYZ Euler) and uniform scale of an object. */
-data class Pose(val x: Float, val y: Float, val z: Float, val rx: Float, val ry: Float, val rz: Float, val scale: Float)
+/** Instance offset (mm), rotation (radians, XYZ Euler, Orca's convention R = Rz·Ry·Rx) and scale per local axis. */
+data class Pose(val x: Float, val y: Float, val z: Float, val rx: Float, val ry: Float, val rz: Float,
+                val sx: Float, val sy: Float, val sz: Float) {
+    /** Uniform scale as Orca's panel shows it when all axes agree (the X factor otherwise). */
+    val scale get() = sx
+
+    /** All axes multiplied by [f], keeping their ratios. */
+    fun scaledBy(f: Float) = copy(sx = sx * f, sy = sy * f, sz = sz * f)
+}
 
 /** Native model <-> renderer <-> Compose state. Call from the main thread (load may run on a worker). */
 class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
@@ -24,6 +31,16 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     /** Steps available on the undo and redo stacks. */
     var undoSteps by mutableStateOf(0 to 0)
         private set
+
+    /** Orca's transform gizmo shown on the selection: GIZMO_MOVE, GIZMO_ROTATE or GIZMO_SCALE (keys M, R, S). */
+    var gizmo by mutableIntStateOf(GIZMO_MOVE)
+        private set
+
+    fun showGizmo(g: Int) {
+        gizmo = g
+        renderer.gizmo = g
+        redraw()
+    }
     private var lastPoseEdit = 0L
     private var lastPoseObject = -1
 
@@ -78,7 +95,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         if (now - lastPoseEdit > 500 || i != lastPoseObject) Native.snapshot()
         lastPoseEdit = now
         lastPoseObject = i
-        val state = Native.setInstance(i, p.x, p.y, p.z, p.rx, p.ry, p.rz, p.scale, allowSink)
+        val state = Native.setInstance(i, p.x, p.y, p.z, p.rx, p.ry, p.rz, p.sx, p.sy, p.sz, allowSink)
         renderer.setState(i, state)
         // Keep the caller's angles: re-deriving Euler angles from the matrix can flip between equivalent forms.
         pose = p.copy(x = state[22], y = state[23], z = state[24])
@@ -102,5 +119,9 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         reload(select = Native.duplicateObject(selected))
     }
 
-    private fun poseOf(s: FloatArray) = Pose(s[22], s[23], s[24], s[25], s[26], s[27], s[28])
+    private fun poseOf(s: FloatArray) = Pose(s[22], s[23], s[24], s[25], s[26], s[27], s[28], s[29], s[30])
 }
+
+const val GIZMO_MOVE = 0
+const val GIZMO_ROTATE = 1
+const val GIZMO_SCALE = 2

@@ -750,7 +750,7 @@ static jfloatArray instance_state(JNIEnv *env, ModelObject &mo)
     const Transform3d &m = mi.get_matrix();
     const BoundingBoxf3 bb = mo.instance_bounding_box(0);
     const Vec3d off = mi.get_offset(), rot = mi.get_rotation();
-    float out[29];
+    float out[31];
     for (int i = 0; i < 16; ++i)
         out[i] = float(m.data()[i]); // Eigen is column-major, like GL
     for (int i = 0; i < 3; ++i) {
@@ -759,9 +759,10 @@ static jfloatArray instance_state(JNIEnv *env, ModelObject &mo)
         out[22 + i] = float(off[i]);
         out[25 + i] = float(rot[i]);
     }
-    out[28] = float(mi.get_scaling_factor().x());
-    jfloatArray arr = env->NewFloatArray(29);
-    env->SetFloatArrayRegion(arr, 0, 29, out);
+    for (int i = 0; i < 3; ++i)
+        out[28 + i] = float(mi.get_scaling_factor()[i]);
+    jfloatArray arr = env->NewFloatArray(31);
+    env->SetFloatArrayRegion(arr, 0, 31, out);
     return arr;
 }
 
@@ -775,21 +776,21 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_getInstance(JNIEnv *env,
     return instance_state(env, *g_model.objects[obj]);
 }
 
-// Sets position, rotation (radians) and uniform scale of instance 0, then drops it onto the bed.
+// Sets position, rotation (radians) and scale per local axis of instance 0, then drops it onto the bed.
 // allowSink keeps an object that is partly below the bed there (Orca's sinking); otherwise it rests on the bed.
 JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_setInstance(JNIEnv *env, jclass, jint obj, jfloat x, jfloat y, jfloat z,
-                                                                    jfloat rx, jfloat ry, jfloat rz, jfloat scale,
-                                                                    jboolean allowSink)
+                                                                    jfloat rx, jfloat ry, jfloat rz, jfloat sx, jfloat sy,
+                                                                    jfloat sz, jboolean allowSink)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (obj < 0 || size_t(obj) >= g_model.objects.size() || !(scale > 0.f)) {
+    if (obj < 0 || size_t(obj) >= g_model.objects.size() || !(sx > 0.f && sy > 0.f && sz > 0.f)) {
         throw_java(env, "Bad object index or scale");
         return nullptr;
     }
     ModelObject &mo = *g_model.objects[obj];
     ModelInstance &mi = *mo.instances.front();
     mi.set_rotation(Vec3d(rx, ry, rz));
-    mi.set_scaling_factor(Vec3d(scale, scale, scale));
+    mi.set_scaling_factor(Vec3d(sx, sy, sz));
     mi.set_offset(Vec3d(x, y, z));
     mo.invalidate_bounding_box();
     mo.ensure_on_bed(allowSink);

@@ -42,7 +42,7 @@ fun ObjectPanel(scene: Scene, pose: Pose, modifier: Modifier = Modifier) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 NumField("Rot Z°", pose.rz * deg, Modifier.weight(1f)) { scene.applyPose(pose.copy(rz = it / deg)) }
                 NumField("Scale %", pose.scale * 100, Modifier.weight(1f)) {
-                    if (it > 0f) scene.applyPose(pose.copy(scale = it / 100))
+                    if (it > 0f) scene.applyPose(pose.scaledBy(it / 100 / pose.scale))
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

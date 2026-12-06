@@ -27,7 +27,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
     private val renderer = scene.renderer
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
 
-    private enum class Mode { NONE, ORBIT, PAN, DRAG_OBJECT, DRAG_AXIS, TWO_FINGER }
+    private enum class Mode { NONE, ORBIT, PAN, DRAG_OBJECT, DRAG_AXIS, DRAG_ROTATE, DRAG_SCALE, TWO_FINGER }
 
     private var mode = Mode.NONE
     private var lastX = 0f
@@ -39,6 +39,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
     // Gesture start values.
     private var axis = -1
     private var startPose: Pose? = null
+    private var startCenter: FloatArray? = null
     private var startSpan = 1f
     private var startAngle = 0f
     private var startDistance = 1f
@@ -92,11 +93,14 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 if (panButtons != 0) axis = -1
                 mode = when {
                     panButtons != 0 -> Mode.PAN
+                    axis >= 0 && renderer.gizmo == GIZMO_ROTATE -> Mode.DRAG_ROTATE
+                    axis >= 0 && renderer.gizmo == GIZMO_SCALE -> Mode.DRAG_SCALE
                     axis >= 0 -> Mode.DRAG_AXIS
                     scene.selected >= 0 && renderer.pick(e.x, e.y) == scene.selected -> Mode.DRAG_OBJECT
                     else -> Mode.ORBIT
                 }
                 startPose = scene.pose
+                startCenter = renderer.gizmoCenter()
                 if (axis >= 0) { renderer.activeAxis = axis; requestRender() }
             }
             MotionEvent.ACTION_POINTER_DOWN -> if (e.pointerCount == 2) {
@@ -177,13 +181,45 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                     allowSink = axis == 2,
                 )
             }
+            Mode.DRAG_ROTATE -> {
+                // Turn about the world axis by the finger's angle around the gizmo centre on screen, like Orca's rings.
+                val p = startPose ?: return
+                val c = startCenter ?: return
+                val cp = renderer.project(c)
+                val turned = atan2(e.y - cp[1], e.x - cp[0]) - atan2(downY - cp[1], downX - cp[0])
+                // Screen y points down: a positive screen angle is clockwise, which is a negative turn about an axis
+                // that points at the camera.
+                val toEye = renderer.eye()[axis] - c[axis]
+                val theta = if (toEye >= 0) -turned else turned
+                val r = Transform.rotateWorld(p, axis, theta)
+                // Orca turns about the bounding box centre; the instance origin may be elsewhere.
+                val off = Transform.rotateVector(floatArrayOf(p.x - c[0], p.y - c[1], p.z - c[2]), axis, theta)
+                scene.applyPose(r.copy(x = c[0] + off[0], y = c[1] + off[1], z = c[2] + off[2]))
+            }
+            Mode.DRAG_SCALE -> {
+                // Scale along the object's own axis by how far the finger moved along the handle, measured from the centre.
+                val p = startPose ?: return
+                val c = startCenter ?: return
+                val cp = renderer.project(c)
+                val d = renderer.localAxis(axis)
+                val h = renderer.screenPerMm(c, d).let { s -> floatArrayOf(s[0] * renderer.arrowLength(), s[1] * renderer.arrowLength()) }
+                val h2 = h[0] * h[0] + h[1] * h[1]
+                if (h2 < 1f) return // the axis points at the camera
+                val start = ((downX - cp[0]) * h[0] + (downY - cp[1]) * h[1]).coerceAtLeast(0.2f * h2)
+                val ratio = (((e.x - cp[0]) * h[0] + (e.y - cp[1]) * h[1]) / start).coerceIn(0.01f, 100f)
+                val s = floatArrayOf(p.sx, p.sy, p.sz).also { it[axis] = (it[axis] * ratio).coerceIn(0.001f, 100f) }
+                // Stretch about the bounding box centre: move the origin along the axis by the same ratio.
+                val v = floatArrayOf(p.x - c[0], p.y - c[1], p.z - c[2])
+                val along = (v[0] * d[0] + v[1] * d[1] + v[2] * d[2]) * (s[axis] / floatArrayOf(p.sx, p.sy, p.sz)[axis] - 1f)
+                scene.applyPose(p.copy(sx = s[0], sy = s[1], sz = s[2], x = p.x + along * d[0], y = p.y + along * d[1], z = p.z + along * d[2]))
+            }
             Mode.TWO_FINGER -> if (e.pointerCount >= 2) {
                 val factor = span(e) / startSpan
                 val p = startPose
                 if (p != null) {
                     // Twisting fingers clockwise on screen turns the object clockwise seen from above.
                     val twist = angle(e) - startAngle
-                    scene.applyPose(p.copy(scale = (p.scale * factor).coerceIn(0.01f, 100f), rz = p.rz - twist))
+                    scene.applyPose(p.scaledBy((p.scale * factor).coerceIn(0.01f, 100f) / p.scale).copy(rz = p.rz - twist))
                 } else {
                     renderer.distance = (startDistance / factor).coerceIn(10f, 5000f)
                     val cx = (e.getX(0) + e.getX(1)) / 2
