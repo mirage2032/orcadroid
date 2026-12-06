@@ -249,3 +249,4 @@ const val GIZMO_SCALE = 2
 const val GIZMO_CUT = 3
 const val GIZMO_MEASURE = 4
 const val GIZMO_SIMPLIFY = 5
+const val GIZMO_BOOLEAN = 6

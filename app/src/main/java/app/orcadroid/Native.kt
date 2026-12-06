@@ -190,6 +190,9 @@ object Native {
      */
     @JvmStatic external fun simplify(obj: Int, maxError: Float, wantedCount: Int): FloatArray
 
+    /** Orca's mesh boolean on two volumes of [obj]: [op] 0 union, 1 difference, 2 intersection. */
+    @JvmStatic external fun meshBoolean(obj: Int, src: Int, tool: Int, op: Int, deleteTool: Boolean)
+
     /** Makes the last simplify preview of [obj] its mesh. */
     @JvmStatic external fun simplifyApply(obj: Int)
 

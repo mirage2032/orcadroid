@@ -8,6 +8,7 @@
 #include "libslic3r/BuildVolume.hpp"
 #include "libslic3r/CutUtils.hpp"
 #include "libslic3r/Measure.hpp"
+#include "libslic3r/MeshBoolean.hpp"
 #include "libslic3r/QuadricEdgeCollapse.hpp"
 #include "libslic3r/Geometry.hpp"
 #include "libslic3r/Model.hpp"
@@ -591,8 +592,8 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_saveProject(JNIEnv *env, jclass
 // Returns "layers=<n> seconds=<estimated print time>".
 JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, jstring outPath)
 {
+    Print print; // outside the try: its objects name the parts in SlicingErrors
     try {
-        Print print;
         DynamicPrintConfig config;
         {
             // Print::apply copies the model, so edits can continue while process() runs.
@@ -640,6 +641,9 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
         return env->NewStringUTF(summary.c_str());
     } catch (const CanceledException &) {
         throw_java(env, "Canceled");
+        return nullptr;
+    } catch (const SlicingErrors &e) {
+        throw_java(env, print.slicing_errors_message(e).c_str());
         return nullptr;
     } catch (const std::exception &e) {
         throw_java(env, e.what());
@@ -762,6 +766,55 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_simplifyApply(JNIEnv *env, jcla
     mv->set_new_unique_id();
     mo.invalidate_bounding_box();
     mo.ensure_on_bed();
+}
+
+// ---- Mesh boolean (Orca's GLGizmoMeshBoolean): two volumes of one object through mcut; op 0 union, 1 difference
+// (source minus tool), 2 intersection. The result replaces the source volume; the tool is deleted when deleteTool
+// (always for union, as in Orca).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_meshBoolean(JNIEnv *env, jclass, jint obj, jint src, jint tool, jint op, jboolean deleteTool)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size())
+        return throw_java(env, "Bad object index");
+    ModelObject &mo = *g_model.objects[obj];
+    if (src < 0 || tool < 0 || src == tool || size_t(std::max(src, tool)) >= mo.volumes.size())
+        return throw_java(env, "Pick two different parts");
+    static const char *ops[] = {"UNION", "A_NOT_B", "INTERSECTION"};
+    static const char *suffix[] = {"union", "difference", "intersection"};
+    if (op < 0 || op > 2)
+        return throw_java(env, "Bad operation");
+    const ModelVolume &sv = *mo.volumes[src], &tv = *mo.volumes[tool];
+    TriangleMesh a = sv.mesh(), b = tv.mesh();
+    a.transform(sv.get_matrix());
+    b.transform(tv.get_matrix());
+    std::vector<TriangleMesh> results;
+    try {
+        MeshBoolean::mcut::make_boolean(a, b, results, ops[op]);
+    } catch (const std::exception &e) {
+        return throw_java(env, (std::string("Boolean failed: ") + e.what()).c_str());
+    }
+    if (results.empty() || results.front().empty())
+        // Orca's warning text for an empty result.
+        return throw_java(env, "Unable to perform boolean operation on model meshes. Only positive parts will be kept. You may fix the meshes and try again.");
+    push_undo();
+    const bool sinking = mo.instance_bounding_box(0).min.z() < SINKING_Z_THRESHOLD;
+    ModelVolume *nv = mo.add_volume(std::move(results.front()));
+    // shortcut: Orca also sets the source's offset here, which shifts the result when the centres differ; the
+    // centred mesh's own offset keeps it in place.
+    nv->name = sv.name + " - " + suffix[op];
+    nv->set_new_unique_id();
+    nv->config.apply(sv.config);
+    nv->set_type(sv.type());
+    nv->set_material_id(sv.material_id());
+    std::swap(mo.volumes[src], mo.volumes.back());
+    mo.delete_volume(mo.volumes.size() - 1);
+    if (deleteTool || op == 0)
+        mo.delete_volume(size_t(tool));
+    mo.invalidate_bounding_box();
+    // Orca leaves this commented out, but its object-list delete puts the object back on the bed; without it a tool
+    // that reached below the part leaves the result floating ("empty first layer").
+    if (!sinking)
+        mo.ensure_on_bed();
 }
 
 // Orca's colours for the volumes that are not printed as they are (GLVolume::MODEL_MIDIFIER_COL and friends).
