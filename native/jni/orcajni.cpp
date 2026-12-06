@@ -2,6 +2,7 @@
 // One model + print held natively; Kotlin calls these from a single background thread.
 #include "config_toggles.hpp"
 #include "preview.hpp"
+#include "libslic3r/Format/bbs_3mf.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/GCode/WipeTower.hpp"
 #include "libslic3r/Model.hpp"
@@ -364,22 +365,88 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_undoState(JNIEnv *env, jclas
     return env->NewStringUTF((std::to_string(g_undo.size()) + '\t' + std::to_string(g_redo.size())).c_str());
 }
 
-// Loads STL/OBJ/3MF, centered on the bed. Returns the object count.
+// Loads STL/OBJ/3MF. Returns the object count, negated when the file was an Orca/Bambu project whose settings
+// replaced the selected presets (the UI then re-reads them).
+// A project keeps its object positions and settings, as Orca's Open project (load_files with model and config);
+// other files are centered on the bed.
 JNIEXPORT jint JNICALL Java_app_orcadroid_Native_loadModel(JNIEnv *env, jclass, jstring path)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     try {
-        Model loaded = Model::read_from_file(to_string(env, path), nullptr, nullptr,
-                                        LoadStrategy::LoadModel | LoadStrategy::AddDefaultInstances);
+        const std::string file = to_string(env, path);
+        DynamicPrintConfig config;
+        bool project = false;
+        Model loaded;
+        if (boost::algorithm::iends_with(file, ".3mf")) {
+            ConfigSubstitutionContext substitutions(ForwardCompatibilitySubstitutionRule::Enable);
+            En3mfType type = En3mfType::From_BBS;
+            PlateDataPtrs plates;
+            std::vector<Preset *> project_presets;
+            Semver version;
+            loaded = Model::read_from_archive(file, &config, &substitutions, type, LoadStrategy::LoadModel | LoadStrategy::LoadConfig,
+                                              &plates, &project_presets, &version);
+            // shortcut: one plate; objects on other plates of a multi-plate project land where they were. Phase D plates.
+            release_PlateData_list(plates);
+            project = g_bundle && type != En3mfType::From_Prusa && !config.empty();
+            if (project) {
+                // User presets saved inside the project, then the project's settings, as Plater::priv::load_files.
+                if (!project_presets.empty())
+                    g_bundle->load_project_embedded_presets(project_presets, ForwardCompatibilitySubstitutionRule::Enable);
+                DynamicPrintConfig full;
+                full.apply(static_cast<const ConfigBase &>(FullPrintConfig::defaults()));
+                full += std::move(config);
+                g_bundle->load_config_model(file, std::move(full), version);
+            }
+            for (Preset *p : project_presets)
+                delete p;
+        } else
+            loaded = Model::read_from_file(file, nullptr, nullptr, LoadStrategy::LoadModel | LoadStrategy::AddDefaultInstances);
+        for (ModelObject *mo : loaded.objects)
+            if (mo->instances.empty())
+                mo->add_instance();
         push_undo();
         g_model = std::move(loaded);
-        g_model.center_instances_around_point(bed_center());
+        if (!project)
+            g_model.center_instances_around_point(bed_center());
         for (ModelObject *mo : g_model.objects)
             mo->ensure_on_bed();
-        return jint(g_model.objects.size());
+        return project ? -jint(g_model.objects.size()) : jint(g_model.objects.size());
     } catch (const std::exception &e) {
         throw_java(env, e.what());
         return 0;
+    }
+}
+
+// Saves the plate as an Orca project, as File > Save project (Plater::export_3mf with SplitModel | ShareMesh):
+// one plate with every object, the edited settings and the user presets they use. No thumbnails yet.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_saveProject(JNIEnv *env, jclass, jstring path)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_bundle)
+        return throw_java(env, "Pick a printer first");
+    PlateDataPtrs plates;
+    try {
+        auto *plate = new PlateData();
+        plates.push_back(plate);
+        plate->plate_index = 0;
+        for (size_t o = 0; o < g_model.objects.size(); ++o)
+            for (size_t i = 0; i < g_model.objects[o]->instances.size(); ++i)
+                plate->objects_and_instances.emplace_back(int(o), int(i));
+        DynamicPrintConfig config = g_bundle->full_config_secure();
+        StoreParams params;
+        params.path = to_string(env, path);
+        params.model = &g_model;
+        params.plate_data_list = plates;
+        params.project_presets = g_bundle->get_current_project_embedded_presets();
+        params.config = &config;
+        params.strategy = SaveStrategy::SplitModel | SaveStrategy::ShareMesh | SaveStrategy::Silence | SaveStrategy::Zip64;
+        const bool ok = store_bbs_3mf(params);
+        release_PlateData_list(plates);
+        if (!ok)
+            throw_java(env, "Could not write the project");
+    } catch (const std::exception &e) {
+        release_PlateData_list(plates);
+        throw_java(env, e.what());
     }
 }
 

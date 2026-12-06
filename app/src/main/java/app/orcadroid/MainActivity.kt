@@ -30,6 +30,8 @@ import androidx.compose.material3.BottomSheetScaffold
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.ui.unit.sp
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -87,6 +89,7 @@ class MainActivity : ComponentActivity() {
     private var moonrakerUrl by mutableStateOf("")
     /** Opens the system file picker; set by the composition (it owns the launcher). */
     private var openFile: () -> Unit = {}
+    private var saveProjectFile: () -> Unit = {}
     private var copied = -1 // object index remembered by Ctrl+C
     /** Prepare, Preview or Device (Orca's top tabs). */
     private var tab by mutableIntStateOf(TAB_PREPARE)
@@ -248,13 +251,17 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             startup.join() // the printer's bed decides where the model lands
             busy = true
+            var project = false
             status = withContext(Dispatchers.Default) {
                 runCatching {
                     val model = file()
                     modelName = model.nameWithoutExtension.ifBlank { "plate" }
-                    "${model.name}: ${Native.loadModel(model.path)} object(s)"
+                    val n = Native.loadModel(model.path)
+                    project = n < 0
+                    if (project) "${model.name}: project with ${-n} object(s) and its settings" else "${model.name}: $n object(s)"
                 }.getOrElse { "Failed: ${it.message}" }
             }
+            if (project) refreshPresets()
             scene.reload()
             busy = false
             then?.invoke()
@@ -340,6 +347,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** File > Save project: an Orca .3mf with the plate and the edited settings. */
+    private fun exportProject(uri: Uri) {
+        busy = true
+        lifecycleScope.launch {
+            status = withContext(Dispatchers.IO) {
+                runCatching {
+                    val tmp = File(cacheDir, "project.3mf")
+                    Native.saveProject(tmp.path)
+                    contentResolver.openOutputStream(uri)!!.use { out -> tmp.inputStream().use { it.copyTo(out) } }
+                    tmp.delete()
+                    "Saved project $modelName.3mf"
+                }.getOrElse { "Save failed: ${it.message}" }
+            }
+            busy = false
+        }
+    }
+
     private fun exportGcode(uri: Uri) {
         lifecycleScope.launch {
             status = withContext(Dispatchers.IO) {
@@ -359,6 +383,7 @@ class MainActivity : ComponentActivity() {
         val handled = when {
             event.isCtrlPressed -> when (keyCode) {
                 KeyEvent.KEYCODE_O -> { openFile(); true }
+                KeyEvent.KEYCODE_S -> { saveProjectFile(); true }
                 KeyEvent.KEYCODE_Z -> { if (!busy) scene.undo(redo = event.isShiftPressed); true }
                 KeyEvent.KEYCODE_Y -> { if (!busy) scene.undo(redo = true); true }
                 KeyEvent.KEYCODE_R -> { slice(); true }
@@ -404,6 +429,10 @@ class MainActivity : ComponentActivity() {
             if (uri != null) exportGcode(uri)
         }
         openFile = { openDocument.launch(arrayOf("*/*")) }
+        val saveProjectDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("model/3mf")) { uri ->
+            if (uri != null) exportProject(uri)
+        }
+        saveProjectFile = { if (!busy && scene.objectCount > 0) saveProjectDocument.launch("$modelName.3mf") }
         val save = { saveDocument.launch("$modelName.gcode") }
         val wide = LocalConfiguration.current.screenWidthDp >= 600
         val previewing = tab == TAB_PREVIEW && slicedRevision == scene.revision
@@ -427,9 +456,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 if (wide) Spacer(Modifier.weight(1f))
-                OutlinedButton(enabled = !busy, onClick = openFile, contentPadding = PaddingValues(horizontal = 14.dp)) {
-                    Text("Open", maxLines = 1, softWrap = false)
-                }
+                FileMenu()
                 if (wide) ActionButtons(save)
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -491,6 +518,21 @@ class MainActivity : ComponentActivity() {
             Button(enabled = canSlice, onClick = ::slice) { Text("Slice") }
             Button(enabled = canSend, onClick = { if (moonrakerUrl.isBlank()) connectionDialog = true else sendDialog = true }) { Text("Send") }
             OutlinedButton(enabled = canSend, onClick = save, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("Save") }
+        }
+    }
+
+    /** Orca's File menu, the parts that apply here: open a model or project, save the project. */
+    @Composable
+    private fun FileMenu() {
+        var open by remember { mutableStateOf(false) }
+        Box {
+            OutlinedButton(enabled = !busy, onClick = { open = true }, contentPadding = PaddingValues(horizontal = 14.dp)) {
+                Text("File", maxLines = 1, softWrap = false)
+            }
+            DropdownMenu(open, onDismissRequest = { open = false }) {
+                DropdownMenuItem(text = { Text("Open…") }, onClick = { open = false; openFile() })
+                DropdownMenuItem(text = { Text("Save project…") }, enabled = scene.objectCount > 0, onClick = { open = false; saveProjectFile() })
+            }
         }
     }
 

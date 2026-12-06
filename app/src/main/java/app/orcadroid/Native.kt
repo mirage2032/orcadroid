@@ -82,8 +82,14 @@ object Native {
     const val FILAMENT = 1
     const val PROCESS = 2
 
-    /** Loads STL/OBJ/3MF from a local path, replacing the current model; returns the object count. Throws RuntimeException on failure. */
+    /**
+     * Loads STL/OBJ/3MF from a local path, replacing the current model; returns the object count, negated when an Orca
+     * project's settings replaced the selected presets. Throws RuntimeException on failure.
+     */
     @JvmStatic external fun loadModel(path: String): Int
+
+    /** Saves the plate and the edited settings as an Orca project (.3mf). Throws RuntimeException on failure. */
+    @JvmStatic external fun saveProject(path: String)
 
     /** Slices the current model and writes G-code to [outPath]; returns "layers=N seconds=S". */
     @JvmStatic external fun slice(outPath: String): String
