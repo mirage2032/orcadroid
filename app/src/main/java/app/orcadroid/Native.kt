@@ -45,6 +45,15 @@ object Native {
     /** Number of settings changed from the saved preset. */
     @JvmStatic external fun dirtyCount(type: Int): Int
 
+    /** Saves the edited preset as the user's own preset [name] (Orca's "Save as") and selects it; throws on a bad name. */
+    @JvmStatic external fun savePreset(type: Int, name: String)
+
+    /** Deletes the selected user preset; returns the preset it was based on ("" if none), to select next. */
+    @JvmStatic external fun deletePreset(type: Int): String
+
+    /** Whether the selected preset is the user's own. */
+    @JvmStatic external fun isUserPreset(type: Int): Boolean
+
     const val PRINTER = 0
     const val FILAMENT = 1
     const val PROCESS = 2

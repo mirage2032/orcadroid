@@ -70,3 +70,24 @@ fun ConnectionDialog(initialUrl: String, initialKey: String, onDismiss: () -> Un
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
+
+/** Orca's "Save preset" dialog: a name for the user's own copy; [onSave] returns an error to show, or null when saved. */
+@Composable
+fun SavePresetDialog(initialName: String, onDismiss: () -> Unit, onSave: (String) -> String?) {
+    var name by remember { mutableStateOf(initialName) }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Save preset") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(name, { name = it; error = null }, label = { Text("Name") }, singleLine = true)
+                error?.let { Text(it, color = androidx.compose.material3.MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = name.isNotBlank(), onClick = { error = onSave(name.trim()); if (error == null) onDismiss() }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}

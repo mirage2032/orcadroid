@@ -93,6 +93,8 @@ class MainActivity : ComponentActivity() {
     private var dirty by mutableStateOf(IntArray(3))
     /** Preset type whose settings are open full screen (printer or filament), or -1. */
     private var settingsDialog by mutableIntStateOf(-1)
+    /** Preset type being saved under a new name, or -1. */
+    private var saveDialog by mutableIntStateOf(-1)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge() // status bar icons follow the light theme instead of white on white
@@ -155,6 +157,35 @@ class MainActivity : ComponentActivity() {
         settingsRevision++
         scene.changed()
         scene.refreshBed()
+    }
+
+    /** Orca's suggestion for a copy: user presets keep their name, system ones lose the "@Vendor" tail. */
+    private fun suggestedName(type: Int): String {
+        val name = presetNames[type].orEmpty()
+        return if (Native.isUserPreset(type)) name else name.substringBefore(" @").trim() + " - Copy"
+    }
+
+    private fun savePreset(type: Int, name: String): String? =
+        runCatching { Native.savePreset(type, name) }.exceptionOrNull()?.let { it.message ?: "Save failed" }
+            ?: run { refreshPresets(); null }
+
+    private fun deletePreset(type: Int) {
+        runCatching {
+            val parent = Native.deletePreset(type)
+            // Back to the preset it was based on, like Orca; printers also re-pick filament and process.
+            if (parent.isEmpty() || !Native.selectPreset(type, parent)) Native.selectPreset(type, presetRows(type).first().value)
+        }.onFailure { status = it.message ?: "Delete failed" }
+        refreshPresets()
+    }
+
+    /** Save as / Delete, next to the settings of a preset type. */
+    @Composable
+    private fun PresetActions(type: Int) {
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            OutlinedButton(enabled = !busy, onClick = { saveDialog = type }) { Text("Save as…") }
+            if (presetNames[type] != null && Native.isUserPreset(type))
+                TextButton(enabled = !busy, onClick = { deletePreset(type) }) { Text("Delete") }
+        }
     }
 
     /** A setting was edited: the G-code is stale, and printer edits can change the bed. */
@@ -371,6 +402,10 @@ class MainActivity : ComponentActivity() {
 
         picker?.let { p -> PickerDialog(p, onClose = { picker = null }) }
         if (settingsDialog >= 0) SettingsDialog(settingsDialog)
+        if (saveDialog >= 0) {
+            val type = saveDialog
+            SavePresetDialog(remember(type) { suggestedName(type) }, onDismiss = { saveDialog = -1 }) { savePreset(type, it) }
+        }
         if (sendDialog) SendDialog("$modelName.gcode", moonrakerUrl, onDismiss = { sendDialog = false },
             onUpload = ::send, onConnection = { connectionDialog = true })
         if (connectionDialog) ConnectionDialog(moonrakerUrl, prefs.getString("moonraker_key", "")!!, onDismiss = { connectionDialog = false }) { url, key ->
@@ -419,6 +454,7 @@ class MainActivity : ComponentActivity() {
         if (presetNames[Native.PROCESS] != null) {
             // Orca shows the process settings right in the sidebar.
             ModeSwitch(mode) { mode = it; prefs.edit().putInt("mode", it).apply() }
+            PresetActions(Native.PROCESS)
             SettingsPanel(this, Native.PROCESS, mode, settingsRevision) { settingChanged(Native.PROCESS) }
         }
     }
@@ -438,6 +474,7 @@ class MainActivity : ComponentActivity() {
                         }) { Text("Revert all") }
                         TextButton(onClick = { settingsDialog = -1 }) { Text("Done") }
                     }
+                    PresetActions(type)
                     ModeSwitch(mode) { mode = it; prefs.edit().putInt("mode", it).apply() }
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                         SettingsPanel(this@MainActivity, type, mode, settingsRevision) { settingChanged(type) }

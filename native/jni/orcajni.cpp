@@ -11,6 +11,7 @@
 
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/filesystem.hpp>
+#include <boost/log/trivial.hpp>
 
 #include <exception>
 #include <memory>
@@ -192,6 +193,13 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_loadVendor(JNIEnv *env,
                                                   ForwardCompatibilitySubstitutionRule::EnableSilent, false).second;
         if (bundle->printers.size() <= bundle->printers.num_default_presets())
             throw std::runtime_error("No printers loaded: " + errors);
+        // The user's own presets (Orca's folder when not logged in). Ones based on another vendor's profiles fail to
+        // resolve their parent here and are skipped; they appear when that vendor is loaded.
+        try {
+            bundle->load_user_presets(DEFAULT_USER_FOLDER_NAME, ForwardCompatibilitySubstitutionRule::EnableSilent);
+        } catch (const std::exception &e) {
+            BOOST_LOG_TRIVIAL(warning) << "User presets: " << e.what();
+        }
         std::vector<std::string> names;
         for (const Preset &p : bundle->printers)
             if (p.is_system)
@@ -253,7 +261,7 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_presetNames(JNIEnv *env
     const std::string selected = c->get_selected_preset_name();
     std::vector<std::string> out{selected};
     for (const Preset &p : *c)
-        if (p.is_system && p.is_compatible && p.name != selected)
+        if ((p.is_system || p.is_user()) && p.is_compatible && p.name != selected)
             out.push_back(p.name);
     return to_java(env, out);
 }
@@ -275,10 +283,13 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_presetRows(JNIEnv *env,
         return std::string();
     };
     for (const Preset &p : *c) {
-        if (!p.is_system || !p.is_compatible)
+        if (!(p.is_system || p.is_user()) || !p.is_compatible)
             continue;
         std::string a, b;
-        if (type == 0) {
+        if (p.is_user()) {
+            a = "User presets";
+            b = type == 0 ? p.name : first(p.config, "filament_type");
+        } else if (type == 0) {
             a = first(p.config, "printer_model");
             b = first(p.config, "printer_variant");
             if (!b.empty())
@@ -579,6 +590,47 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_dirtyCount(JNIEnv *, jclass, ji
     std::lock_guard<std::mutex> lock(g_mutex);
     PresetCollection *c = collection(type);
     return c == nullptr ? 0 : jint(c->current_dirty_options().size());
+}
+
+// Saves the edited preset of type as a user preset named name (Orca's "Save as") and selects it.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_savePreset(JNIEnv *env, jclass, jint type, jstring name)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    PresetCollection *c = collection(type);
+    const std::string n = to_string(env, name);
+    if (c == nullptr)
+        return throw_java(env, "No printer selected");
+    if (n.empty() || n.find_first_of("<>:/\\|?*\"") != std::string::npos)
+        return throw_java(env, "The name must not be empty or contain any of <>:/\\|?*\"");
+    if (const Preset *existing = c->find_preset(n, false); existing != nullptr && !existing->is_user())
+        return throw_java(env, "A system preset has this name");
+    const Preset::Type t = type == 0 ? Preset::TYPE_PRINTER : type == 1 ? Preset::TYPE_FILAMENT : Preset::TYPE_PRINT;
+    try {
+        g_bundle->save_changes_for_preset(n, t, {});
+    } catch (const std::exception &e) {
+        throw_java(env, e.what());
+    }
+}
+
+// Deletes the selected user preset (and its file). Returns the preset it was based on, for the caller to select.
+JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_deletePreset(JNIEnv *env, jclass, jint type)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    PresetCollection *c = collection(type);
+    const std::string parent = c == nullptr ? std::string() : c->get_selected_preset().inherits();
+    if (c == nullptr || !c->get_selected_preset().is_user() || !c->delete_current_preset()) {
+        throw_java(env, "Only your own presets can be deleted, and not while other presets are based on them");
+        return nullptr;
+    }
+    return env->NewStringUTF(parent.c_str());
+}
+
+// Whether the selected preset of type is one of the user's own (can be overwritten or deleted).
+JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_isUserPreset(JNIEnv *, jclass, jint type)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    PresetCollection *c = collection(type);
+    return c != nullptr && c->get_selected_preset().is_user();
 }
 
 } // extern "C"
