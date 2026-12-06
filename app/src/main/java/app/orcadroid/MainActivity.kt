@@ -562,6 +562,7 @@ class MainActivity : ComponentActivity() {
                 presetNames[Native.PROCESS]?.let { PresetRow("Process", it, Native.PROCESS, !busy) { pickPreset(Native.PROCESS, "Process") } }
             }
         }
+        if (tab == TAB_PREPARE) ObjectList(scene, !busy)
         scene.pose?.let { ObjectPanel(scene, it) }
         if (presetNames[Native.PROCESS] != null) {
             // Orca shows the process settings right in the sidebar.

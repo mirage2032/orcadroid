@@ -133,6 +133,11 @@ object Native {
     /** "undo count\tredo count". */
     @JvmStatic external fun undoState(): String
 
+    /** Orca's object list: "object\tname\tinstances\toverrides" rows, each followed by "volume\ttype\tname\toverrides" rows. */
+    @JvmStatic external fun objectList(): Array<String>
+
+    @JvmStatic external fun renameObject(obj: Int, name: String)
+
     /** Returns the index of the copy. */
     @JvmStatic external fun duplicateObject(obj: Int): Int
 }

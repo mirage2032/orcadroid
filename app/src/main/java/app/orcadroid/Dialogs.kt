@@ -15,6 +15,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -73,20 +79,25 @@ fun ConnectionDialog(initialUrl: String, initialKey: String, onDismiss: () -> Un
 
 /** Orca's "Save preset" dialog: a name for the user's own copy; [onSave] returns an error to show, or null when saved. */
 @Composable
-fun SavePresetDialog(initialName: String, onDismiss: () -> Unit, onSave: (String) -> String?) {
-    var name by remember { mutableStateOf(initialName) }
+fun SavePresetDialog(initialName: String, onDismiss: () -> Unit, title: String = "Save preset", confirm: String = "Save",
+                     onSave: (String) -> String?) {
+    // Starts with the whole name selected, so typing replaces it (as Orca's name dialogs).
+    var field by remember { mutableStateOf(TextFieldValue(initialName, TextRange(0, initialName.length))) }
+    val name = field.text
     var error by remember { mutableStateOf<String?>(null) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Save preset") },
+        title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(name, { name = it; error = null }, label = { Text("Name") }, singleLine = true)
+                OutlinedTextField(field, { field = it; error = null }, Modifier.focusRequester(focus), label = { Text("Name") }, singleLine = true)
                 error?.let { Text(it, color = androidx.compose.material3.MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {
-            TextButton(enabled = name.isNotBlank(), onClick = { error = onSave(name.trim()); if (error == null) onDismiss() }) { Text("Save") }
+            TextButton(enabled = name.isNotBlank(), onClick = { error = onSave(name.trim()); if (error == null) onDismiss() }) { Text(confirm) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )

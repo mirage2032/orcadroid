@@ -86,6 +86,11 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         redraw()
     }
 
+    fun rename(i: Int, name: String) {
+        Native.renameObject(i, name)
+        changed()
+    }
+
     fun deleteSelected() {
         if (selected < 0) return
         Native.deleteObject(selected)

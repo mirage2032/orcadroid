@@ -595,6 +595,33 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_setInstance(JNIEnv *env,
     return instance_state(env, mo);
 }
 
+// Orca's object list: per object "object\t<name>\t<instances>\t<setting overrides>", followed by one
+// "volume\t<ModelVolumeType>\t<name>\t<setting overrides>" per part, modifier or negative volume.
+// Setting overrides Orca lists under an object or volume; the filament ("extruder") shows in its own column there.
+static size_t overrides(const ModelConfig &config) { return config.size() - (config.has("extruder") ? 1 : 0); }
+
+JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_objectList(JNIEnv *env, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<std::string> rows;
+    for (const ModelObject *mo : g_model.objects) {
+        rows.push_back("object\t" + one_line(mo->name) + '\t' + std::to_string(mo->instances.size()) + '\t' + std::to_string(overrides(mo->config)));
+        for (const ModelVolume *mv : mo->volumes)
+            rows.push_back("volume\t" + std::to_string(int(mv->type())) + '\t' + one_line(mv->name) + '\t' + std::to_string(overrides(mv->config)));
+    }
+    return to_java(env, rows);
+}
+
+// Renames an object (its name labels it in the G-code, for the printer's object exclusion).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_renameObject(JNIEnv *env, jclass, jint obj, jstring name)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size())
+        return throw_java(env, "Bad object index");
+    push_undo();
+    g_model.objects[obj]->name = to_string(env, name);
+}
+
 JNIEXPORT void JNICALL Java_app_orcadroid_Native_deleteObject(JNIEnv *env, jclass, jint obj)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
