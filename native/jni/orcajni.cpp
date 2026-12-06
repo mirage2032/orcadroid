@@ -8,6 +8,10 @@
 #include "libslic3r/BuildVolume.hpp"
 #include "libslic3r/CutUtils.hpp"
 #include "libslic3r/Measure.hpp"
+#include "libslic3r/Emboss.hpp"
+#include "libslic3r/EmbossShape.hpp"
+#include "libslic3r/TextConfiguration.hpp"
+#include <boost/nowide/convert.hpp>
 #include "libslic3r/MeshBoolean.hpp"
 #include "libslic3r/QuadricEdgeCollapse.hpp"
 #include "libslic3r/Geometry.hpp"
@@ -1155,6 +1159,78 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_measure(JNIEnv *env, jcl
     jfloatArray arr = env->NewFloatArray(jsize(out.size()));
     env->SetFloatArrayRegion(arr, 0, jsize(out.size()), out.data());
     return arr;
+}
+
+// ---- Text emboss (Orca's GLGizmoEmboss + EmbossJob): text from a TrueType file becomes a part, negative part or
+// modifier lying on the tapped surface of the object, built as EmbossJob's try_create_mesh does (one shape, no
+// per-glyph projection), placed by create_transformation_onto_surface like Orca's "add text" on a right click.
+// shortcut: creates only; editing an existing text volume (Orca reopens its gizmo) is not done.
+static std::map<std::string, Emboss::FontFileWithCache> g_fonts;
+
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_addText(JNIEnv *env, jclass, jint obj, jstring jtext, jstring jfont, jfloat size,
+                                                         jfloat depth, jint type, jfloat ox, jfloat oy, jfloat oz, jfloat dx,
+                                                         jfloat dy, jfloat dz)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const std::string text = to_string(env, jtext), font_path = to_string(env, jfont);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size())
+        return throw_java(env, "Bad object index"), -1;
+    if (text.empty())
+        return throw_java(env, "Type some text first"), -1;
+    const RayHit hit = ray_hit(Vec3d(ox, oy, oz), Vec3d(dx, dy, dz));
+    if (hit.obj != obj)
+        return throw_java(env, "Tap on the selected object where the text goes"), -1;
+    Emboss::FontFileWithCache &font = g_fonts[font_path];
+    if (!font.has_value()) {
+        font = Emboss::FontFileWithCache(Emboss::create_font_file(font_path.c_str()));
+        if (!font.has_value())
+            return throw_java(env, "Can't load the font"), -1;
+    }
+    EmbossStyle style;
+    style.name = boost::filesystem::path(font_path).stem().string();
+    style.path = font_path;
+    style.type = EmbossStyle::Type::file_path;
+    style.prop.size_in_mm = size;
+    EmbossShape shape;
+    shape.projection.depth = depth;
+    shape.scale = Emboss::get_text_shape_scale(style.prop, *font.font_file);
+    shape.shapes_with_ids = Emboss::text2vshapes(font, boost::nowide::widen(text), style.prop);
+    const ExPolygons shapes = union_with_delta(shape, Emboss::UNION_DELTA, Emboss::UNION_MAX_ITERATIN);
+    if (shapes.empty())
+        return throw_java(env, "The font has no shapes for this text"), -1;
+    // EmbossJob: SAFE_SURFACE_OFFSET 0.015 mm; a raised part starts just under the surface, an engraving reaches down.
+    const bool is_outside = type == int(ModelVolumeType::MODEL_PART);
+    const double offset = is_outside ? -0.015 : 0.015 - depth;
+    Emboss::ProjectTransform project(std::make_unique<Emboss::ProjectZ>(depth / shape.scale),
+                                     Eigen::Translation<double, 3>(0., 0., offset) * Eigen::Scaling(shape.scale));
+    TriangleMesh mesh(Emboss::polygons2model(shapes, project));
+    if (mesh.empty())
+        return throw_java(env, "The text gave an empty shape"), -1;
+    // World position and normal of the hit.
+    ModelObject &mo = *g_model.objects[obj];
+    const ModelVolume &hv = *mo.volumes[hit.vol];
+    const Transform3d world = mo.instances.front()->get_matrix() * hv.get_matrix();
+    const indexed_triangle_set &its = hv.mesh().its;
+    const stl_triangle_vertex_indices &f = its.indices[hit.face];
+    const Vec3d a = world * its.vertices[f[0]].cast<double>(), b = world * its.vertices[f[1]].cast<double>(),
+                c = world * its.vertices[f[2]].cast<double>();
+    const Vec3d normal = (b - a).cross(c - a).normalized();
+    const Vec3d position = Vec3d(ox, oy, oz) + hit.t * Vec3d(dx, dy, dz);
+    const Transform3d surface = Emboss::create_transformation_onto_surface(position, normal, 0.9); // EmbossJob's UP_LIMIT
+    push_undo();
+    ModelVolume *v = mo.add_volume(std::move(mesh), ModelVolumeType(type), false);
+    v->calculate_convex_hull();
+    v->config.set_key_value("extruder", new ConfigOptionInt(0));
+    v->source.is_from_builtin_objects = true;
+    v->name = text;
+    std::replace(v->name.begin(), v->name.end(), '\n', ' ');
+    v->set_transformation(mo.instances.front()->get_matrix().inverse() * surface);
+    v->emboss_shape = shape;
+    v->text_configuration = TextConfiguration{style, text};
+    mo.invalidate_bounding_box();
+    if (is_outside)
+        mo.ensure_on_bed();
+    return jint(mo.volumes.size() - 1);
 }
 
 // Instance 0 state, 31 floats: [0..15] model matrix (column-major, for GL), [16..21] world bbox min/max,

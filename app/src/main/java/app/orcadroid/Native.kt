@@ -193,6 +193,13 @@ object Native {
     /** Orca's mesh boolean on two volumes of [obj]: [op] 0 union, 1 difference, 2 intersection. */
     @JvmStatic external fun meshBoolean(obj: Int, src: Int, tool: Int, op: Int, deleteTool: Boolean)
 
+    /**
+     * Orca's text emboss: [text] in the TrueType file [font], [size] mm tall and [depth] mm deep, as a volume of [type]
+     * (0 part, 1 negative part, 2 modifier) on the surface of [obj] that the world ray hits. Returns the volume index.
+     */
+    @JvmStatic external fun addText(obj: Int, text: String, font: String, size: Float, depth: Float, type: Int,
+                                    ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float): Int
+
     /** Makes the last simplify preview of [obj] its mesh. */
     @JvmStatic external fun simplifyApply(obj: Int)
 

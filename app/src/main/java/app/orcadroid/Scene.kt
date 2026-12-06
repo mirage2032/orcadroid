@@ -70,6 +70,20 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         redraw()
     }
 
+    /** Text tool settings (TextPanel edits them); a tap on the object adds the text there. */
+    var textSpec by mutableStateOf(TextSpec())
+    var textError by mutableStateOf<String?>(null)
+
+    fun textTap(px: Float, py: Float) {
+        val (o, d) = renderer.ray(px, py)
+        val i = selected
+        val t = textSpec
+        textError = runCatching {
+            Native.addText(i, t.text, t.font, t.size, t.depth, t.type, o[0], o[1], o[2], d[0], d[1], d[2])
+            reload(select = i)
+        }.exceptionOrNull()?.message
+    }
+
     fun clearMeasure() {
         measureFeatures = emptyList()
         measureResult = null
@@ -250,3 +264,18 @@ const val GIZMO_CUT = 3
 const val GIZMO_MEASURE = 4
 const val GIZMO_SIMPLIFY = 5
 const val GIZMO_BOOLEAN = 6
+const val GIZMO_TEXT = 7
+
+/** Orca's emboss style, reduced to what the text tool offers: Orca's defaults are 10 mm text, 1 mm deep, a part. */
+data class TextSpec(val text: String = "Text", val font: String = defaultFont(), val size: Float = 10f, val depth: Float = 1f,
+                    val type: Int = 0)
+
+/** TrueType fonts the system ships (Orca lists the OS fonts too). */
+fun systemFonts(): List<java.io.File> =
+    java.io.File("/system/fonts").listFiles { f -> f.name.endsWith(".ttf", true) || f.name.endsWith(".otf", true) }
+        ?.sortedBy { it.name }.orEmpty()
+
+fun defaultFont(): String = systemFonts().let { fonts ->
+    (fonts.firstOrNull { it.name == "Roboto-Regular.ttf" } ?: fonts.firstOrNull { it.name.startsWith("Roboto") } ?: fonts.firstOrNull())
+        ?.path ?: "/system/fonts/Roboto-Regular.ttf"
+}

@@ -314,7 +314,7 @@ class MainActivity : ComponentActivity() {
         }
         // Orca's Move / Rotate / Scale gizmos (keys M, R, S) for the selection.
         if (scene.selected >= 0) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(GIZMO_MOVE to "Move", GIZMO_ROTATE to "Rotate", GIZMO_SCALE to "Scale", GIZMO_CUT to "Cut", GIZMO_MEASURE to "Measure", GIZMO_SIMPLIFY to "Simplify", GIZMO_BOOLEAN to "Boolean").forEach { (g, label) ->
+            listOf(GIZMO_MOVE to "Move", GIZMO_ROTATE to "Rotate", GIZMO_SCALE to "Scale", GIZMO_CUT to "Cut", GIZMO_MEASURE to "Measure", GIZMO_SIMPLIFY to "Simplify", GIZMO_BOOLEAN to "Boolean", GIZMO_TEXT to "Text").forEach { (g, label) ->
                 FilterChip(selected = scene.gizmo == g, onClick = { scene.showGizmo(g) }, label = { Text(label) })
             }
         }
@@ -590,6 +590,7 @@ class MainActivity : ComponentActivity() {
                 GIZMO_MEASURE -> MeasurePanel(scene)
                 GIZMO_SIMPLIFY -> SimplifyPanel(scene)
                 GIZMO_BOOLEAN -> BooleanPanel(scene)
+                GIZMO_TEXT -> TextPanel(scene)
                 else -> ObjectPanel(scene, it)
             }
         }
