@@ -314,7 +314,7 @@ class MainActivity : ComponentActivity() {
         }
         // Orca's Move / Rotate / Scale gizmos (keys M, R, S) for the selection.
         if (scene.selected >= 0) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(GIZMO_MOVE to "Move", GIZMO_ROTATE to "Rotate", GIZMO_SCALE to "Scale", GIZMO_CUT to "Cut", GIZMO_MEASURE to "Measure", GIZMO_SIMPLIFY to "Simplify", GIZMO_BOOLEAN to "Boolean", GIZMO_TEXT to "Text", GIZMO_SVG to "SVG", GIZMO_BRIM to "Brim ears").forEach { (g, label) ->
+            listOf(GIZMO_MOVE to "Move", GIZMO_ROTATE to "Rotate", GIZMO_SCALE to "Scale", GIZMO_FLATTEN to "Lay on face", GIZMO_CUT to "Cut", GIZMO_MEASURE to "Measure", GIZMO_SIMPLIFY to "Simplify", GIZMO_BOOLEAN to "Boolean", GIZMO_TEXT to "Text", GIZMO_SVG to "SVG", GIZMO_BRIM to "Brim ears").forEach { (g, label) ->
                 FilterChip(selected = scene.gizmo == g, onClick = { scene.showGizmo(g) }, label = { Text(label) })
             }
         }
@@ -415,6 +415,7 @@ class MainActivity : ComponentActivity() {
             keyCode == KeyEvent.KEYCODE_S -> { scene.showGizmo(GIZMO_SCALE); true }
             keyCode == KeyEvent.KEYCODE_C && scene.selected >= 0 -> { scene.showGizmo(GIZMO_CUT); true }
             keyCode == KeyEvent.KEYCODE_U && scene.selected >= 0 -> { scene.showGizmo(GIZMO_MEASURE); true }
+            keyCode == KeyEvent.KEYCODE_F && scene.selected >= 0 -> { scene.showGizmo(GIZMO_FLATTEN); true }
             keyCode == KeyEvent.KEYCODE_ESCAPE && scene.selected >= 0 -> { scene.select(-1); true }
             keyCode == KeyEvent.KEYCODE_Z -> { r.fitView(); true }
             keyCode in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_6 -> {
@@ -593,6 +594,13 @@ class MainActivity : ComponentActivity() {
                 GIZMO_TEXT -> TextPanel(scene)
                 GIZMO_SVG -> SvgPanel(scene)
                 GIZMO_BRIM -> BrimEarsPanel(scene)
+                GIZMO_FLATTEN -> androidx.compose.material3.Card(androidx.compose.ui.Modifier.fillMaxWidth()) {
+                    androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(12.dp)) {
+                        Text("Lay on face", style = MaterialTheme.typography.titleSmall)
+                        Text("Tap a flat face of the object to put it on the bed.", style = MaterialTheme.typography.bodySmall)
+                        scene.flattenError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    }
+                }
                 else -> ObjectPanel(scene, it)
             }
         }

@@ -223,6 +223,9 @@ object Native {
     /** SVG volume options: path, then "width depth rotation type" tab separated; empty if not an SVG. */
     @JvmStatic external fun getSvg(obj: Int, vol: Int): Array<String>
 
+    /** Orca's Lay on Face: puts the flat face of [obj] under the world ray on the bed; false when there is none. */
+    @JvmStatic external fun layOnFace(obj: Int, ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float): Boolean
+
     /** Brim ears of [obj]: world x, y, z, radius each. */
     @JvmStatic external fun brimEars(obj: Int): FloatArray
 

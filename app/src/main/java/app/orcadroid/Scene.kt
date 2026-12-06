@@ -188,6 +188,24 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         redraw()
     }
 
+    var flattenError by mutableStateOf<String?>(null)
+
+    /** Lay on face: the tapped flat face goes onto the bed, one undo step, as Orca's click on a highlighted face. */
+    fun flattenTap(px: Float, py: Float) {
+        val i = selected
+        val (o, d) = renderer.ray(px, py)
+        if (!Native.layOnFace(i, o[0], o[1], o[2], d[0], d[1], d[2])) {
+            flattenError = "No flat face there: tap a flat face of the selected object"
+            return
+        }
+        flattenError = null
+        val state = Native.getInstance(i)
+        renderer.setState(i, state)
+        pose = poseOf(state)
+        changed()
+        redraw()
+    }
+
     /** Orca: a click on an ear selects it for deleting; elsewhere on the object it adds one. Here a tap on an ear removes it. */
     fun brimTap(px: Float, py: Float) {
         val i = selected
@@ -412,6 +430,7 @@ const val GIZMO_BOOLEAN = 6
 const val GIZMO_TEXT = 7
 const val GIZMO_SVG = 8
 const val GIZMO_BRIM = 9
+const val GIZMO_FLATTEN = 10
 
 /** Orca's emboss style as the text tool edits it; defaults are Orca's (10 mm text, 1 mm deep, a part, centred). */
 data class TextSpec(val text: String = "Text", val font: String = defaultFont(), val size: Float = 10f, val depth: Float = 1f,

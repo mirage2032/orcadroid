@@ -9,6 +9,7 @@
 #include "libslic3r/CutUtils.hpp"
 #include "libslic3r/Measure.hpp"
 #include "libslic3r/BrimEarsPoint.hpp"
+#include "libslic3r/LayOnFace.hpp"
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/TriangleMeshSlicer.hpp"
 #include "libslic3r/Emboss.hpp"
@@ -1526,6 +1527,31 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_getSvg(JNIEnv *env, jcl
         env->DeleteLocalRef(js);
     }
     return arr;
+}
+
+// Orca's Lay on Face: the flat face of obj (instance 0) under the world ray goes down onto the bed. Returns false when
+// the tap is not on one of Orca's candidate faces (lay_on_face_planes drops small and curved ones).
+// shortcut: the candidate faces are not drawn (Orca highlights the one under the mouse); a tap just tries the face.
+JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_layOnFace(JNIEnv *env, jclass, jint obj, jfloat ox, jfloat oy, jfloat oz,
+                                                               jfloat dx, jfloat dy, jfloat dz)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const Vec3d o(ox, oy, oz), d(dx, dy, dz);
+    const RayHit hit = ray_hit(o, d);
+    if (hit.obj != obj || g_model.objects[obj]->instances.empty())
+        return false;
+    ModelObject &mo = *g_model.objects[obj];
+    const ModelInstance &inst = *mo.instances.front();
+    const Transform3d no_offset = inst.get_matrix_no_offset();
+    const std::vector<LayOnFacePlane> planes = lay_on_face_planes(mo, no_offset);
+    const Vec3d point = inst.get_matrix().inverse() * (o + hit.t * d);
+    // A tap lands on the mesh, so allow a little more than the CLI's 0.01 mm for faces Orca flattens slightly.
+    const int i = find_plane_at_point(planes, no_offset, point, 0.1);
+    if (i < 0)
+        return false;
+    push_undo();
+    lay_on_face(mo, 0, planes[i].normal);
+    return true;
 }
 
 // ---- Brim ears (Orca's GLGizmoBrimEars): points on the object, in its own coordinates, each with a radius; Brim.cpp
