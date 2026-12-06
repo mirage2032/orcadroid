@@ -29,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetScaffold
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -258,6 +259,39 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Orca's Arrange (A): all objects, default settings. */
+    private fun arrange() = modelJob("Arranging…") {
+        val misfits = Native.arrange()
+        if (misfits > 0) "$misfits object(s) did not fit on the plate" else "Arranged"
+    }
+
+    /** Orca's Auto orient (Q): the selected object, or all when none is selected. */
+    private fun orient() {
+        val sel = scene.selected
+        modelJob("Orienting…", keep = sel) { Native.orient(sel); "Oriented" }
+    }
+
+    /** Runs a native model edit off the main thread, then redraws; [keep] stays selected. */
+    private fun modelJob(text: String, keep: Int = -1, work: () -> String) {
+        if (busy || scene.objectCount == 0) return
+        busy = true
+        status = text
+        lifecycleScope.launch {
+            status = withContext(Dispatchers.Default) { runCatching(work).getOrElse { "Failed: ${it.message}" } }
+            scene.reload(select = keep)
+            busy = false
+        }
+    }
+
+    /** Orca's canvas toolbar in Prepare. */
+    @Composable
+    private fun PrepareToolbar() {
+        Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(enabled = !busy, onClick = ::arrange) { Text("Arrange") }
+            FilledTonalButton(enabled = !busy, onClick = ::orient) { Text(if (scene.selected >= 0) "Orient" else "Orient all") }
+        }
+    }
+
     private val canSlice get() = !busy && presetNames[Native.PRINTER] != null && scene.objectCount > 0
     private val canSend get() = !busy && slicedRevision == scene.revision
 
@@ -326,6 +360,8 @@ class MainActivity : ComponentActivity() {
                 else -> false
             }
             keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL -> { scene.deleteSelected(); true }
+            keyCode == KeyEvent.KEYCODE_A && !event.isShiftPressed -> { arrange(); true }
+            keyCode == KeyEvent.KEYCODE_Q -> { orient(); true }
             keyCode == KeyEvent.KEYCODE_ESCAPE && scene.selected >= 0 -> { scene.select(-1); true }
             keyCode == KeyEvent.KEYCODE_Z -> { r.fitView(); true }
             keyCode in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_6 -> {
@@ -400,6 +436,7 @@ class MainActivity : ComponentActivity() {
                         Box(Modifier.weight(1f).fillMaxHeight()) {
                             viewport()
                             if (tab == TAB_PREVIEW) PreviewOverlay(!previewing) { view.requestRender() }
+                            if (tab == TAB_PREPARE && scene.objectCount > 0) PrepareToolbar()
                         }
                     }
                 } else {
@@ -418,6 +455,7 @@ class MainActivity : ComponentActivity() {
                         Box(Modifier.fillMaxSize().padding(bottom = padding.calculateBottomPadding())) {
                             viewport()
                             if (tab == TAB_PREVIEW) PreviewOverlay(!previewing) { view.requestRender() }
+                            if (tab == TAB_PREPARE && scene.objectCount > 0) PrepareToolbar()
                         }
                     }
                 }

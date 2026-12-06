@@ -3,7 +3,10 @@
 #include "config_toggles.hpp"
 #include "preview.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
+#include "libslic3r/GCode/WipeTower.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/ModelArrange.hpp"
+#include "libslic3r/Orient.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/PrintConfig.hpp"
@@ -504,6 +507,129 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_duplicateObject(JNIEnv *env, jc
     mi.set_offset(mi.get_offset() + Vec3d(10., 10., 0.));
     copy->invalidate_bounding_box();
     return jint(g_model.objects.size() - 1);
+}
+
+// Arranges every object on the bed, as Orca's Arrange (A) with its default settings: auto spacing,
+// no rotation. Mirrors init_arrange_params() and ArrangeJob::process() in slic3r/GUI/Jobs/ArrangeJob.cpp.
+// Returns how many objects did not fit (they are put beside the bed, where Orca would add plates).
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_arrange(JNIEnv *env, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    try {
+        const DynamicPrintConfig config = current_config();
+        Print print;
+        print.apply(g_model, config);
+        const PrintConfig &pc = print.config();
+        auto [skirt_offset, skirt_width] = print.object_skirt_offset();
+        (void)skirt_width;
+
+        arrangement::ArrangeParams params;
+        params.clearance_height_to_rod = pc.extruder_clearance_height_to_rod.value;
+        params.clearance_height_to_lid = pc.extruder_clearance_height_to_lid.value;
+        params.clearance_dist_to_rod   = pc.extruder_clearance_dist_to_rod.value;
+        params.clearance_radius        = pc.extruder_clearance_radius.value + skirt_offset * 2;
+        params.object_skirt_offset     = skirt_offset;
+        params.printable_height        = pc.printable_height.value;
+        params.nozzle_height           = pc.nozzle_height.value;
+        params.align_center            = pc.best_object_pos.value;
+        params.is_seq_print            = pc.print_sequence.value == PrintSequence::ByObject;
+        params.min_obj_distance        = 0; // "0 means auto spacing", Orca's default
+        if (params.is_seq_print)
+            params.bed_shrink_x = params.bed_shrink_y = BED_SHRINK_SEQ_PRINT;
+        params.compacted_tower = !params.is_seq_print && wipe_tower_sparse_layers_skipped(pc);
+        // shortcut: belt printers, excluded bed regions and the wipe tower are not kept clear yet; add with plates (Phase D).
+
+        arrangement::ArrangePolygons selected, unselected;
+        ModelInstancePtrs instances;
+        for (ModelObject *mo : g_model.objects)
+            for (ModelInstance *mi : mo->instances) {
+                arrangement::ArrangePolygon ap = get_instance_arrange_poly(mi, config);
+                ap.itemid = int(selected.size());
+                selected.push_back(std::move(ap));
+                instances.push_back(mi);
+            }
+        arrangement::update_arrange_items(selected, unselected, &config, params);
+        const Points bed = get_shrink_bedpts(&config, params);
+        arrangement::arrange(selected, unselected, bed, params);
+
+        const double stride = BoundingBox(bed).size().x() * 1.2; // Orca's plate gap is 1/5 of the plate
+        int misfits = 0;
+        for (size_t i = 0; i < selected.size(); ++i) {
+            arrangement::ArrangePolygon &ap = selected[i];
+            if (ap.bed_idx != 0)
+                ++misfits;
+            if (ap.bed_idx < 0)
+                continue; // could not be placed at all: leave it where it was
+            // shortcut: later beds sit to the right of the bed until multi-plate exists (Phase D).
+            const Vec2d t = ap.translation.cast<double>() + Vec2d(stride * ap.bed_idx, 0.);
+            instances[i]->apply_arrange_result(t, ap.rotation);
+            instances[i]->get_object()->invalidate_bounding_box();
+        }
+        for (ModelObject *mo : g_model.objects)
+            mo->ensure_on_bed();
+        return misfits;
+    } catch (const std::exception &e) {
+        throw_java(env, e.what());
+        return 0;
+    }
+}
+
+// Auto-orients one object (obj >= 0) or all, as Orca's Orient with its default "minimize support area".
+// Mirrors OrientJob::process() and get_orient_mesh() in slic3r/GUI/Jobs/OrientJob.cpp.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_orient(JNIEnv *env, jclass, jint obj)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj >= int(g_model.objects.size()))
+        return throw_java(env, "Bad object index");
+    try {
+        const DynamicPrintConfig config = current_config();
+        orientation::OrientMeshs selected, unselected;
+        for (size_t oi = 0; oi < g_model.objects.size(); ++oi) {
+            ModelObject *mo = g_model.objects[oi];
+            for (ModelInstance *mi : mo->instances) {
+                orientation::OrientMesh om;
+                om.name = mo->name;
+                om.mesh = mo->mesh();
+                om.overhang_angle = mo->config.has("support_threshold_angle") ? mo->config.opt_int("support_threshold_angle")
+                                                                              : config.opt_int("support_threshold_angle");
+                if (config.has("fan_direction") && config.has("auxiliary_fan")) {
+                    const FanDirection dir = config.option<ConfigOptionEnum<FanDirection>>("fan_direction")->value;
+                    if (dir == FanDirection::fdUndefine || !config.opt_bool("auxiliary_fan"))
+                        om.cooling_direction = {0, 0, 0};
+                    else {
+                        om.cooling_direction = {dir == FanDirection::fdRight ? 1.f : -1.f, 0, 0};
+                        om.has_cooling_fan = true;
+                    }
+                }
+                om.setter = [mi](const orientation::OrientMesh &p) {
+                    mi->rotate(p.rotation_matrix);
+                    mi->rotate(p.rotation_matrix_vertical);
+                    mi->get_object()->invalidate_bounding_box();
+                    mi->get_object()->ensure_on_bed();
+                };
+                (obj < 0 || int(oi) == obj ? selected : unselected).push_back(std::move(om));
+            }
+        }
+        // setMinimalSupportAreaPrams() in OrientJob.cpp: Orca's default orient settings (min_area = true).
+        orientation::OrientParams params;
+        params.TAR_A = 0.015f; params.TAR_B = 0.177f; params.RELATIVE_F = 20; params.CONTOUR_F = 0.5f;
+        params.BOTTOM_F = 2.5f; params.BOTTOM_HULL_F = 0.1f; params.TAR_C = 0.1f; params.TAR_D = 1;
+        params.TAR_E = 0.0115f; params.FIRST_LAY_H = 0.2f; params.VECTOR_TOL = -0.00083f; params.NEGL_FACE_SIZE = 0.01f;
+        params.ASCENT = -0.5f; params.PLAFOND_ADV = 0.0599f; params.CONTOUR_AMOUNT = 0.0182427f; params.OV_H = 2.574f;
+        params.height_offset = 2.3728f; params.height_log = 0.041375f; params.height_log_k = 1.9325457f;
+        params.LAF_MAX = 0.999f; params.LAF_MIN = 0.97f; params.TAR_LAF = 0.001f; params.TAR_PROJ_AREA = 0.1f;
+        params.BOTTOM_MIN = 0.1f; params.BOTTOM_MAX = 2000; params.height_to_bottom_hull_ratio_MIN = 1;
+        params.BOTTOM_HULL_MAX = 2000; params.APPERANCE_FACE_SUPP = 3; params.overhang_angle = 60.f;
+        params.use_low_angle_face = true; params.min_volume = false; params.parallel = true;
+        // orient() calls both unconditionally, as Orca's job always sets them.
+        params.progressind = [](unsigned, std::string) {};
+        params.stopcondition = [] { return false; };
+        orientation::orient(selected, unselected, params);
+        for (orientation::OrientMesh &om : selected)
+            om.apply();
+    } catch (const std::exception &e) {
+        throw_java(env, e.what());
+    }
 }
 
 // ---- settings editor ----

@@ -112,6 +112,12 @@ object Native {
 
     @JvmStatic external fun deleteObject(obj: Int)
 
+    /** Orca's Arrange of all objects; returns how many did not fit on the bed. */
+    @JvmStatic external fun arrange(): Int
+
+    /** Orca's auto-orient of object [obj], or of all objects when -1. */
+    @JvmStatic external fun orient(obj: Int)
+
     /** Returns the index of the copy. */
     @JvmStatic external fun duplicateObject(obj: Int): Int
 }
