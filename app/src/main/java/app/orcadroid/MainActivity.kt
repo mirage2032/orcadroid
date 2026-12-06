@@ -435,7 +435,7 @@ class MainActivity : ComponentActivity() {
                         }
                         Box(Modifier.weight(1f).fillMaxHeight()) {
                             viewport()
-                            if (tab == TAB_PREVIEW) PreviewOverlay(!previewing) { view.requestRender() }
+                            if (tab == TAB_PREVIEW) PreviewOverlay(!previewing) { action -> view.queueEvent { action(); view.requestRender() } }
                             if (tab == TAB_PREPARE && scene.objectCount > 0) PrepareToolbar()
                         }
                     }
@@ -454,7 +454,7 @@ class MainActivity : ComponentActivity() {
                     ) { padding ->
                         Box(Modifier.fillMaxSize().padding(bottom = padding.calculateBottomPadding())) {
                             viewport()
-                            if (tab == TAB_PREVIEW) PreviewOverlay(!previewing) { view.requestRender() }
+                            if (tab == TAB_PREVIEW) PreviewOverlay(!previewing) { action -> view.queueEvent { action(); view.requestRender() } }
                             if (tab == TAB_PREPARE && scene.objectCount > 0) PrepareToolbar()
                         }
                     }

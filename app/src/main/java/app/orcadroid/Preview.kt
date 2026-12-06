@@ -64,10 +64,11 @@ fun formatTime(seconds: Float): String {
 
 /**
  * Orca's preview controls over the 3D view: layer range (right), moves of the top layer (bottom), colour scheme and legend.
- * [redraw] asks the GL view for a frame after each change.
+ * [onGl] runs a change on the GL thread (libvgcode uploads GL data in its setters) and asks for a frame; the sliders
+ * show the new value at once and the polling below picks up what the viewer made of it.
  */
 @Composable
-fun PreviewOverlay(stale: Boolean, redraw: () -> Unit) {
+fun PreviewOverlay(stale: Boolean, onGl: (() -> Unit) -> Unit) {
     var state by remember { mutableStateOf(PreviewState.read()) }
     var legend by remember { mutableStateOf(emptyList<List<String>>()) }
     var menu by remember { mutableStateOf(false) }
@@ -100,7 +101,7 @@ fun PreviewOverlay(stale: Boolean, redraw: () -> Unit) {
                 TextButton(onClick = { menu = true }) { Text((VIEW_TYPES.firstOrNull { it.first == state.viewType }?.second ?: "Colours") + " ▾") }
                 DropdownMenu(menu, onDismissRequest = { menu = false }) {
                     VIEW_TYPES.forEach { (t, name) ->
-                        DropdownMenuItem(text = { Text(name) }, onClick = { menu = false; Native.previewSetViewType(t); redraw() })
+                        DropdownMenuItem(text = { Text(name) }, onClick = { menu = false; onGl { Native.previewSetViewType(t) } })
                     }
                 }
             }
@@ -122,7 +123,11 @@ fun PreviewOverlay(stale: Boolean, redraw: () -> Unit) {
                 modifier = Modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), RoundedCornerShape(4.dp)).padding(4.dp))
             RangeSlider(
                 value = state.low.toFloat()..state.high.toFloat(),
-                onValueChange = { r -> Native.previewSetLayers(r.start.toInt(), r.endInclusive.toInt()); state = PreviewState.read(); redraw() },
+                onValueChange = { r ->
+                    val lo = r.start.toInt(); val hi = r.endInclusive.toInt()
+                    state = state.copy(low = lo, high = hi)
+                    onGl { Native.previewSetLayers(lo, hi) }
+                },
                 valueRange = 0f..last.toFloat(),
                 modifier = Modifier.vertical().width(360.dp),
             )
@@ -131,7 +136,7 @@ fun PreviewOverlay(stale: Boolean, redraw: () -> Unit) {
         // Moves within the top layer (bottom).
         if (state.movesLast > state.movesFirst) Slider(
             value = state.moveShown.toFloat().coerceIn(state.movesFirst.toFloat(), state.movesLast.toFloat()),
-            onValueChange = { Native.previewSetMove(it.toInt()); state = PreviewState.read(); redraw() },
+            onValueChange = { v -> state = state.copy(moveShown = v.toInt()); onGl { Native.previewSetMove(v.toInt()) } },
             valueRange = state.movesFirst.toFloat()..state.movesLast.toFloat(),
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 16.dp, end = 72.dp, bottom = 8.dp),
         )

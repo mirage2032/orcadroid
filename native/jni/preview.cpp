@@ -47,6 +47,11 @@ void ensure_loaded()
         const char *version = reinterpret_cast<const char *>(glGetString(GL_VERSION));
         g_viewer->init(version != nullptr ? version : "OpenGL ES 3.0");
         g_viewer->set_view_type(libvgcode::EViewType::FeatureType);
+        // Orca's AppConfig defaults: the moves slider scrubs the top layer only (seq_top_layer_only = 1),
+        // lower layers stay fully shown and undimmed (preview_dim_previous_layers = 0).
+        if (!g_viewer->is_top_layer_only_view_range())
+            g_viewer->toggle_top_layer_only_view_range();
+        g_viewer->set_dim_previous_layers(false);
     }
     if (g_pending && g_result) {
         g_pending = false;
@@ -130,6 +135,8 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_previewState(JNIEnv *env, jc
     ss << '\t' << g_error;
     return env->NewStringUTF(ss.str().c_str());
 }
+
+// The setters below upload GL data in libvgcode: call them on the GL thread.
 
 // Shows layers low..high (0-based, inclusive), like Orca's vertical slider.
 JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewSetLayers(JNIEnv *, jclass, jint low, jint high)
