@@ -46,7 +46,7 @@ fun TextPanel(scene: Scene) {
         scene.updateTextSpec(spec)
     }
     val volumes = remember(scene.selected, scene.revision) { readObjectList().getOrNull(scene.selected)?.volumes.orEmpty() }
-    Card(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth()) { // inside the floating tool card, which has the frame and title
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (editing) "Edit text: ${volumes.getOrNull(scene.textTarget)?.name.orEmpty()}" else "Text",

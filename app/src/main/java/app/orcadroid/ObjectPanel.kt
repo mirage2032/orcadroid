@@ -30,9 +30,8 @@ import kotlin.math.PI
 @Composable
 fun ObjectPanel(scene: Scene, pose: Pose, modifier: Modifier = Modifier) {
     val deg = (180 / PI).toFloat()
-    Card(modifier.fillMaxWidth()) {
+    Column(modifier.fillMaxWidth()) { // inside the floating tool card, which has the frame and title
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Object", style = MaterialTheme.typography.titleSmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 NumField("X mm", pose.x, Modifier.weight(1f)) { scene.applyPose(pose.copy(x = it)) }
                 NumField("Y mm", pose.y, Modifier.weight(1f)) { scene.applyPose(pose.copy(y = it)) }

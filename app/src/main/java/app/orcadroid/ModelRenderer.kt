@@ -207,6 +207,9 @@ class ModelRenderer : GLSurfaceView.Renderer {
         val proj = FloatArray(16)
         Matrix.setLookAtM(view, 0, eye[0], eye[1], eye[2], target[0], target[1], target[2], 0f, 0f, 1f)
         Matrix.perspectiveM(proj, 0, FOV_Y, width.toFloat() / height, max(1f, distance / 100), distance * 10)
+        // Lens shift: the view's centre moves to the middle of the area the floating UI leaves free.
+        val (right, bottom) = insets
+        if (width > 0 && height > 0) { proj[8] = right / width; proj[9] = -bottom / height }
         view to proj
     }
 
@@ -214,6 +217,9 @@ class ModelRenderer : GLSurfaceView.Renderer {
         val (view, proj) = viewAndProj()
         return FloatArray(16).also { Matrix.multiplyMM(it, 0, proj, 0, view, 0) }
     }
+
+    /** Pixels covered by floating UI on the right (tool rail) and bottom (tool card); the camera centres on the rest. */
+    @Volatile var insets = 0f to 0f
 
     /** Preview tab: draw the sliced toolpaths (Orca's libvgcode) instead of the objects. */
     @Volatile var preview = false
@@ -556,6 +562,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
             }
             return
         }
+        if (gizmo != GIZMO_MOVE) return // Simplify, Boolean: no handles, as in Orca
         glBindBuffer(GL_ARRAY_BUFFER, arrowVbo)
         glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
         glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)

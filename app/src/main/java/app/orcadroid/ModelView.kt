@@ -100,7 +100,8 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 mode = when {
                     panButtons != 0 -> Mode.PAN
                     axis >= 0 && renderer.gizmo == GIZMO_CUT -> Mode.DRAG_CUT
-                    renderer.gizmo == GIZMO_CUT || renderer.gizmo == GIZMO_MEASURE || renderer.gizmo == GIZMO_TEXT || renderer.gizmo == GIZMO_SVG || renderer.gizmo == GIZMO_BRIM || renderer.gizmo == GIZMO_FLATTEN -> Mode.ORBIT // the object stays put
+                    renderer.gizmo == GIZMO_CUT || renderer.gizmo == GIZMO_MEASURE || renderer.gizmo == GIZMO_TEXT || renderer.gizmo == GIZMO_SVG || renderer.gizmo == GIZMO_BRIM || renderer.gizmo == GIZMO_FLATTEN ||
+                        renderer.gizmo == GIZMO_SIMPLIFY || renderer.gizmo == GIZMO_BOOLEAN -> Mode.ORBIT // the object stays put
                     axis >= 0 && renderer.gizmo == GIZMO_ROTATE -> Mode.DRAG_ROTATE
                     axis >= 0 && renderer.gizmo == GIZMO_SCALE -> Mode.DRAG_SCALE
                     axis >= 0 -> Mode.DRAG_AXIS

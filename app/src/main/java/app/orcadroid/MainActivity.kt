@@ -36,6 +36,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -637,18 +638,32 @@ class MainActivity : ComponentActivity() {
         val viewport = remember { movableContentOf { AndroidView(factory = { view }, modifier = Modifier.fillMaxSize()) } }
         // The 3D view with what floats over it: plates on top, status and the tool's controls at the bottom.
         val canvas = @Composable {
+            // The camera centres on the part of the view the rail and the tool card leave free.
+            var railW by remember { mutableIntStateOf(0) }
+            var cardH by remember { mutableIntStateOf(0) }
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            val pad = with(density) { 8.dp.toPx() }
+            val prepare = tab == TAB_PREPARE
+            // Animated, so the model glides when the card opens or closes instead of jumping.
+            val right by androidx.compose.animation.core.animateFloatAsState(if (prepare) railW + pad else 0f, label = "insetRight")
+            val bottom by androidx.compose.animation.core.animateFloatAsState(if (prepare && scene.pose != null) cardH + pad else 0f, label = "insetBottom")
+            val insets = right to bottom
+            androidx.compose.runtime.SideEffect {
+                if (scene.renderer.insets != insets) { scene.renderer.insets = insets; view.requestRender() }
+            }
             Box(Modifier.fillMaxSize()) {
                 viewport()
                 if (tab == TAB_PREVIEW) PreviewOverlay(!previewing) { action -> view.queueEvent { action(); view.requestRender() } }
                 if (tab == TAB_PREPARE && (scene.objectCount > 0 || scene.undoSteps.first > 0)) PlateBar()
                 if (tab == TAB_PREPARE && scene.selected >= 0 && scene.gizmo == GIZMO_MEASURE) MeasureLabels(scene)
                 if (tab == TAB_PREPARE && scene.selected >= 0 && scene.gizmo == GIZMO_CUT) CutLabel(scene)
-                if (tab == TAB_PREPARE) ToolRail(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 6.dp, bottom = 8.dp))
+                if (tab == TAB_PREPARE) ToolRail(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 6.dp, bottom = 8.dp)
+                    .onSizeChanged { railW = it.width })
                 // Left of the rail, so the two never overlap.
                 Column(Modifier.align(Alignment.BottomStart).widthIn(max = 560.dp).padding(start = 8.dp, top = 8.dp, bottom = 8.dp,
                     end = if (tab == TAB_PREPARE) 66.dp else 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!wide) StatusBubble(Modifier)
-                    if (tab == TAB_PREPARE) ToolCard(Modifier.fillMaxWidth())
+                    if (tab == TAB_PREPARE) ToolCard(Modifier.fillMaxWidth().onSizeChanged { cardH = it.height })
                 }
             }
         }

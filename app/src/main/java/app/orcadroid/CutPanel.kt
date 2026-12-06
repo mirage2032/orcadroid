@@ -46,9 +46,8 @@ fun CutPanel(scene: Scene) {
     var error by remember { mutableStateOf<String?>(null) }
     // Live preview on the model: dropped halves turn grey ("to parts" keeps both).
     androidx.compose.runtime.LaunchedEffect(keepUpper, keepLower, toParts) { scene.setCutKeep(toParts || keepUpper, toParts || keepLower) }
-    Card(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth()) { // inside the floating tool card, which has the frame and title
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Cut", style = MaterialTheme.typography.titleSmall)
             if (scene.editingConnectors) { ConnectorsEditor(scene); return@Column }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("Planar", "Dovetail").forEachIndexed { i, label ->

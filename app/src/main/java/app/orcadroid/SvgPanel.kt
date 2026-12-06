@@ -57,7 +57,7 @@ fun SvgPanel(scene: Scene) {
             .onSuccess { spec = spec.copy(path = it, width = 0f) } // a new file starts at its own size
             .onFailure { scene.svgError = it.message }
     }
-    Card(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth()) { // inside the floating tool card, which has the frame and title
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (editing) "Edit SVG" else "SVG", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)

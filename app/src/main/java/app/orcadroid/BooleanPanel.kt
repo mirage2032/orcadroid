@@ -35,9 +35,8 @@ fun BooleanPanel(scene: Scene) {
     var tool by remember(obj, scene.revision) { mutableIntStateOf(1) }
     var deleteInput by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
-    Card(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth()) { // inside the floating tool card, which has the frame and title
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Mesh Boolean", style = MaterialTheme.typography.titleSmall)
             if (volumes.size < 2) {
                 // Orca offers the tool only for an object with more than one part.
                 Text("The object needs two or more parts: add one from the object list (Add ▾).")

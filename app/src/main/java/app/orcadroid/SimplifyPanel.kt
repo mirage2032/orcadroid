@@ -62,9 +62,8 @@ fun SimplifyPanel(scene: Scene) {
             error = null
         }.onFailure { error = it.message }
     }
-    Card(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth()) { // inside the floating tool card, which has the frame and title
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Simplify", style = MaterialTheme.typography.titleSmall)
             counts?.let { (before, after) -> Text("Original: $before triangles. Simplified: $after triangles.") }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 RadioButton(!useCount, { useCount = false })

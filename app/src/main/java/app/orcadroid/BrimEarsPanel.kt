@@ -34,9 +34,8 @@ fun BrimEarsPanel(scene: Scene) {
     var maxAngle by remember { mutableFloatStateOf(125f) }
     var detection by remember { mutableFloatStateOf(1f) }
     val painted = remember(obj, scene.revision) { brimType(obj).contains("paint", ignoreCase = true) }
-    Card(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth()) { // inside the floating tool card, which has the frame and title
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Brim ears", style = MaterialTheme.typography.titleSmall)
             Text("Tap the object near the bed to add an ear; tap an ear to remove it. ${scene.brimEarCount} ear(s).",
                 style = MaterialTheme.typography.bodySmall)
             NumField("Brim ear radius mm", scene.brimRadius, Modifier.fillMaxWidth()) { if (it > 0f) scene.brimRadius = it.coerceIn(0.1f, 100f) }
