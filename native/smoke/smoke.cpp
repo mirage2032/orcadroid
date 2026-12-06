@@ -5,6 +5,9 @@
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/Utils.hpp"
+
+#include <boost/filesystem.hpp>
 
 #include <cstdio>
 #include <exception>
@@ -20,6 +23,11 @@ int main(int argc, char **argv)
         return 2;
     }
     try {
+        // Orca's apps set these at startup; Android has no /tmp.
+        set_data_dir("orca-data");
+        boost::filesystem::create_directories("orca-tmp");
+        set_temporary_dir(boost::filesystem::absolute("orca-tmp").string());
+
         DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
         Model model = Model::read_from_file(argv[1], nullptr, nullptr, LoadStrategy::LoadModel | LoadStrategy::AddDefaultInstances);
         model.center_instances_around_point(Vec2d(100., 100.));
@@ -32,9 +40,11 @@ int main(int argc, char **argv)
         print.set_status_silent();
         print.process();
         GCodeProcessorResult result;
-        print.export_gcode(argv[2], &result, nullptr);
+        // Orca creates the parent folder of the output, which must not be empty.
+        const std::string out = boost::filesystem::absolute(argv[2]).string();
+        print.export_gcode(out, &result, nullptr);
 
-        std::ifstream in(argv[2]);
+        std::ifstream in(out);
         std::string line;
         size_t layers = 0;
         while (std::getline(in, line))
