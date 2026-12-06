@@ -109,7 +109,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
     fun count(): Int = synchronized(lock) { objs.size }
 
     /** View-projection matrix for the current camera. */
-    fun viewProj(): FloatArray = synchronized(lock) {
+    /** Camera view and projection matrices (column-major). */
+    fun viewAndProj(): Pair<FloatArray, FloatArray> = synchronized(lock) {
         val p = Math.toRadians(pitch.toDouble())
         val y = Math.toRadians(yaw.toDouble())
         val eye = floatArrayOf(
@@ -121,8 +122,16 @@ class ModelRenderer : GLSurfaceView.Renderer {
         val proj = FloatArray(16)
         Matrix.setLookAtM(view, 0, eye[0], eye[1], eye[2], target[0], target[1], target[2], 0f, 0f, 1f)
         Matrix.perspectiveM(proj, 0, FOV_Y, width.toFloat() / height, max(1f, distance / 100), distance * 10)
-        FloatArray(16).also { Matrix.multiplyMM(it, 0, proj, 0, view, 0) }
+        view to proj
     }
+
+    fun viewProj(): FloatArray {
+        val (view, proj) = viewAndProj()
+        return FloatArray(16).also { Matrix.multiplyMM(it, 0, proj, 0, view, 0) }
+    }
+
+    /** Preview tab: draw the sliced toolpaths (Orca's libvgcode) instead of the objects. */
+    @Volatile var preview = false
 
     /** World-space ray (origin, direction) through a screen pixel. */
     fun ray(px: Float, py: Float): Pair<FloatArray, FloatArray> {
@@ -187,6 +196,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
             objs.forEach { it.vbo = 0 }
         }
         arrowVbo = upload(arrowMesh().also { arrowVertices = it.size / 6 })
+        Native.previewSurfaceCreated()
         glEnable(GL_DEPTH_TEST)
         glClearColor(0.92f, 0.92f, 0.94f, 1f)
     }
@@ -237,6 +247,14 @@ class ModelRenderer : GLSurfaceView.Renderer {
         glDisableVertexAttribArray(1)
         glVertexAttrib3f(1, 0f, 0f, 1f)
         glDrawArrays(GL_LINES, 0, bedLineVertices)
+
+        if (preview) {
+            val (view, proj) = viewAndProj()
+            Native.previewRender(view, proj)
+            glBindVertexArray(0) // libvgcode leaves its own vertex array and program bound
+            glEnable(GL_DEPTH_TEST)
+            return
+        }
 
         // Objects: lit triangles, selected one highlighted.
         glUniform1f(uLit, 1f)

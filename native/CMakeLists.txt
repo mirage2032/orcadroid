@@ -42,9 +42,21 @@ string(SUBSTRING "${_cm_src}" ${_cm_begin} ${_cm_len} _cm_body)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/toggle.tmp" "${_cm_body}")
 configure_file("${CMAKE_CURRENT_BINARY_DIR}/generated/toggle.tmp" "${CMAKE_CURRENT_BINARY_DIR}/generated/toggle_print_fff_options.inc" COPYONLY)
 
+# Orca's G-code preview renderer, OpenGL ES backend (Orca builds it only with its GUI).
+set(SLIC3R_OPENGL_ES ON)
+add_subdirectory(OrcaSlicer/src/libvgcode "${CMAKE_CURRENT_BINARY_DIR}/libvgcode" EXCLUDE_FROM_ALL)
+# glad loads GLES through Android's own EGL instead of its generated egl loader.
+target_compile_definitions(libvgcode PRIVATE GLAD_GLES2_USE_SYSTEM_EGL=1)
+
 # The app's JNI library (System.loadLibrary("orcadroid")).
-add_library(orcadroid SHARED jni/orcajni.cpp jni/config_toggles.cpp)
-target_include_directories(orcadroid PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+add_library(orcadroid SHARED jni/orcajni.cpp jni/config_toggles.cpp jni/preview.cpp
+    OrcaSlicer/src/slic3r/GUI/LibVGCode/LibVGCodeWrapper.cpp)
+target_include_directories(orcadroid BEFORE PRIVATE jni/shim) # wx-free stand-ins win over Orca's GUI headers
+target_include_directories(orcadroid PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    # LibVGCodeWrapper includes <../../src/libvgcode/...>, relative to a directory two levels below OrcaSlicer/.
+    OrcaSlicer/src/libvgcode)
+target_compile_definitions(orcadroid PRIVATE ENABLE_OPENGL_ES)
+target_link_libraries(orcadroid PRIVATE libvgcode EGL GLESv3)
 target_link_libraries(orcadroid PRIVATE orca_glue log)
 # 16 KB page-size devices (and Play) require it; NDK r27 still defaults to 4 KB.
 target_link_options(orcadroid PRIVATE "-Wl,-z,max-page-size=16384")

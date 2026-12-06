@@ -1,0 +1,139 @@
+package app.orcadroid
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RangeSlider
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import java.util.Locale
+
+/** Snapshot of the native preview (see Native.previewState). */
+data class PreviewState(val layers: Int, val low: Int, val high: Int, val movesFirst: Int, val movesLast: Int, val moveShown: Int,
+                        val viewType: Int, val seconds: Float, val error: String) {
+    companion object {
+        fun read(): PreviewState {
+            val f = Native.previewState().split('\t')
+            return PreviewState(f[0].toInt(), f[1].toInt(), f[2].toInt(), f[3].toInt(), f[4].toInt(), f[5].toInt(), f[6].toInt(),
+                f[7].toFloat(), f.getOrElse(8) { "" })
+        }
+    }
+}
+
+/** Orca's colour schemes (libvgcode::EViewType ordinals) offered in the menu. */
+private val VIEW_TYPES = listOf(1 to "Line type", 5 to "Layer height", 6 to "Line width", 3 to "Speed", 7 to "Volumetric flow rate",
+    9 to "Layer time", 11 to "Fan speed", 12 to "Temperature", 14 to "Acceleration", 2 to "Filament")
+
+/** Rotates a horizontal control to vertical (swaps the layout axes), for Orca's vertical layer slider. */
+private fun Modifier.vertical() = layout { measurable, constraints ->
+    val placeable = measurable.measure(Constraints(minWidth = constraints.minHeight, maxWidth = constraints.maxHeight,
+        minHeight = constraints.minWidth, maxHeight = constraints.maxWidth))
+    layout(placeable.height, placeable.width) { placeable.placeWithLayer(-(placeable.width - placeable.height) / 2, (placeable.width - placeable.height) / 2) { rotationZ = -90f } }
+}
+
+fun formatTime(seconds: Float): String {
+    val s = seconds.toLong()
+    return if (s >= 3600) "${s / 3600}h ${s % 3600 / 60}m" else if (s >= 60) "${s / 60}m ${s % 60}s" else "${s}s"
+}
+
+/**
+ * Orca's preview controls over the 3D view: layer range (right), moves of the top layer (bottom), colour scheme and legend.
+ * [redraw] asks the GL view for a frame after each change.
+ */
+@Composable
+fun PreviewOverlay(stale: Boolean, redraw: () -> Unit) {
+    var state by remember { mutableStateOf(PreviewState.read()) }
+    var legend by remember { mutableStateOf(emptyList<List<String>>()) }
+    var menu by remember { mutableStateOf(false) }
+    // The legend covers most of a phone's view: start it folded there, open on tablets like Orca.
+    val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
+    var showLegend by remember { mutableStateOf(wide) }
+    // The GL thread loads a new slice on its next frame and recomputes move ranges as sliders change: keep polling.
+    LaunchedEffect(Unit) {
+        while (true) {
+            val s = PreviewState.read()
+            if (s != state) { state = s; legend = Native.previewLegend().map { it.split('\t') } }
+            delay(150)
+        }
+    }
+    Box(Modifier.fillMaxSize()) {
+        if (stale || state.layers == 0) {
+            Surface(Modifier.align(Alignment.Center), shape = RoundedCornerShape(8.dp), tonalElevation = 2.dp) {
+                Text(when {
+                    state.error.isNotEmpty() -> "Preview failed: ${state.error}"
+                    stale -> "Slice the plate to see the preview."
+                    else -> "Loading preview…"
+                }, Modifier.padding(16.dp))
+            }
+            return@Box
+        }
+        // Colour scheme and legend (top left).
+        Column(Modifier.align(Alignment.TopStart).padding(8.dp).width(220.dp)
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), RoundedCornerShape(8.dp)).padding(8.dp)) {
+            Box {
+                TextButton(onClick = { menu = true }) { Text((VIEW_TYPES.firstOrNull { it.first == state.viewType }?.second ?: "Colours") + " ▾") }
+                DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                    VIEW_TYPES.forEach { (t, name) ->
+                        DropdownMenuItem(text = { Text(name) }, onClick = { menu = false; Native.previewSetViewType(t); redraw() })
+                    }
+                }
+            }
+            Text("Total ${formatTime(state.seconds)}", style = MaterialTheme.typography.labelMedium)
+            TextButton(onClick = { showLegend = !showLegend }) { Text(if (showLegend) "Hide legend" else "Legend") }
+            if (showLegend) for (row in legend) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.size(12.dp).background(Color(android.graphics.Color.parseColor(row[1]))))
+                    Text(row[0], Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                    if (row.getOrElse(2) { "" }.isNotEmpty()) Text(formatTime(row[2].toFloat()), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+        // Layer range (right), labelled with the top layer and its height like Orca's slider.
+        val last = (state.layers - 1).coerceAtLeast(1)
+        Column(Modifier.align(Alignment.CenterEnd).padding(end = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("${state.high + 1}\n${String.format(Locale.US, "%.2f", Native.previewLayerZ(state.high))}",
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), RoundedCornerShape(4.dp)).padding(4.dp))
+            RangeSlider(
+                value = state.low.toFloat()..state.high.toFloat(),
+                onValueChange = { r -> Native.previewSetLayers(r.start.toInt(), r.endInclusive.toInt()); state = PreviewState.read(); redraw() },
+                valueRange = 0f..last.toFloat(),
+                modifier = Modifier.vertical().width(360.dp),
+            )
+            Text("${state.low + 1}", style = MaterialTheme.typography.labelSmall)
+        }
+        // Moves within the top layer (bottom).
+        if (state.movesLast > state.movesFirst) Slider(
+            value = state.moveShown.toFloat().coerceIn(state.movesFirst.toFloat(), state.movesLast.toFloat()),
+            onValueChange = { Native.previewSetMove(it.toInt()); state = PreviewState.read(); redraw() },
+            valueRange = state.movesFirst.toFloat()..state.movesLast.toFloat(),
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 16.dp, end = 72.dp, bottom = 8.dp),
+        )
+    }
+}

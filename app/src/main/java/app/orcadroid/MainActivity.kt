@@ -85,6 +85,8 @@ class MainActivity : ComponentActivity() {
     /** Opens the system file picker; set by the composition (it owns the launcher). */
     private var openFile: () -> Unit = {}
     private var copied = -1 // object index remembered by Ctrl+C
+    /** Prepare, Preview or Device (Orca's top tabs). */
+    private var tab by mutableIntStateOf(TAB_PREPARE)
     /** Orca's Simple/Advanced/Expert mode (index into MODES). */
     private var mode by mutableIntStateOf(0)
     /** Bumped when presets are switched, so settings panels reload their values. */
@@ -118,9 +120,12 @@ class MainActivity : ComponentActivity() {
             busy = false
         }
         handleViewIntent(intent)
-        // Debug builds only: `am start --es model <path in app storage>` loads a model without the picker (for adb testing).
+        // Debug builds only: `am start --es model <path in app storage> [--ez slice true]` loads (and slices) a model
+        // without the picker or taps, for adb testing on devices nobody may tap remotely.
         val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
-        intent.getStringExtra("model")?.takeIf { debuggable }?.let { path -> load { File(path) } }
+        intent.getStringExtra("model")?.takeIf { debuggable }?.let { path ->
+            load(then = if (intent.getBooleanExtra("slice", false)) ::slice else null) { File(path) }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -234,7 +239,7 @@ class MainActivity : ComponentActivity() {
 
     // ---- model, slicing, output ----
 
-    private fun load(file: () -> File) {
+    private fun load(then: (() -> Unit)? = null, file: () -> File) {
         busy = true
         status = "Loading…"
         lifecycleScope.launch {
@@ -249,6 +254,7 @@ class MainActivity : ComponentActivity() {
             }
             scene.reload()
             busy = false
+            then?.invoke()
         }
     }
 
@@ -277,6 +283,7 @@ class MainActivity : ComponentActivity() {
             progress = null
             status = result.getOrElse { if (it.message == "Canceled") "Slicing canceled" else "Failed: ${it.message}" }
             slicedRevision = if (result.isSuccess) revision else -1
+            if (result.isSuccess) tab = TAB_PREVIEW // Orca shows the result right after slicing
             busy = false
         }
     }
@@ -356,20 +363,30 @@ class MainActivity : ComponentActivity() {
         openFile = { openDocument.launch(arrayOf("*/*")) }
         val save = { saveDocument.launch("$modelName.gcode") }
         val wide = LocalConfiguration.current.screenWidthDp >= 600
-        var tab by rememberSaveable { mutableIntStateOf(0) }
+        val previewing = tab == TAB_PREVIEW && slicedRevision == scene.revision
+        androidx.compose.runtime.SideEffect {
+            if (scene.renderer.preview != previewing) {
+                scene.renderer.preview = previewing
+                if (previewing) scene.select(-1) // objects are not editable in the preview
+                view.requestRender()
+            }
+        }
         // One GL view for both layouts: moved, not recreated, when the layout switches (rotation, fold).
         val viewport = remember { movableContentOf { AndroidView(factory = { view }, modifier = Modifier.fillMaxSize()) } }
 
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SingleChoiceSegmentedButtonRow {
-                    listOf("Prepare", "Device").forEachIndexed { i, label ->
-                        SegmentedButton(selected = tab == i, onClick = { tab = i }, shape = SegmentedButtonDefaults.itemShape(i, 2)) { Text(label) }
+                // Tabs take the leftover width on phones; Open keeps its one line.
+                SingleChoiceSegmentedButtonRow(if (wide) Modifier else Modifier.weight(1f)) {
+                    listOf("Prepare", "Preview", "Device").forEachIndexed { i, label ->
+                        SegmentedButton(selected = tab == i, onClick = { tab = i }, shape = SegmentedButtonDefaults.itemShape(i, 3), icon = {}) { Text(label, maxLines = 1, softWrap = false) }
                     }
                 }
-                Spacer(Modifier.weight(1f))
-                OutlinedButton(enabled = !busy, onClick = openFile) { Text("Open") }
+                if (wide) Spacer(Modifier.weight(1f))
+                OutlinedButton(enabled = !busy, onClick = openFile, contentPadding = PaddingValues(horizontal = 14.dp)) {
+                    Text("Open", maxLines = 1, softWrap = false)
+                }
                 if (wide) ActionButtons(save)
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -380,7 +397,10 @@ class MainActivity : ComponentActivity() {
                             StatusLine()
                             SidebarContent()
                         }
-                        Box(Modifier.weight(1f).fillMaxHeight()) { viewport() }
+                        Box(Modifier.weight(1f).fillMaxHeight()) {
+                            viewport()
+                            if (tab == TAB_PREVIEW) PreviewOverlay(!previewing) { view.requestRender() }
+                        }
                     }
                 } else {
                     BottomSheetScaffold(
@@ -394,9 +414,14 @@ class MainActivity : ComponentActivity() {
                                 Spacer(Modifier.padding(8.dp))
                             }
                         },
-                    ) { padding -> Box(Modifier.fillMaxSize().padding(bottom = padding.calculateBottomPadding())) { viewport() } }
+                    ) { padding ->
+                        Box(Modifier.fillMaxSize().padding(bottom = padding.calculateBottomPadding())) {
+                            viewport()
+                            if (tab == TAB_PREVIEW) PreviewOverlay(!previewing) { view.requestRender() }
+                        }
+                    }
                 }
-                if (tab == 1) DeviceTab(deviceUrl(moonrakerUrl), onSetup = { connectionDialog = true })
+                if (tab == TAB_DEVICE) DeviceTab(deviceUrl(moonrakerUrl), onSetup = { connectionDialog = true })
             }
         }
 
@@ -513,3 +538,7 @@ class MainActivity : ComponentActivity() {
         return file
     }
 }
+
+private const val TAB_PREPARE = 0
+private const val TAB_PREVIEW = 1
+private const val TAB_DEVICE = 2

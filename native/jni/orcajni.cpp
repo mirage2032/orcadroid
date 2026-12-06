@@ -1,6 +1,7 @@
 // JNI bridge: app.orcadroid.Native <-> libslic3r.
 // One model + print held natively; Kotlin calls these from a single background thread.
 #include "config_toggles.hpp"
+#include "preview.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Print.hpp"
@@ -367,11 +368,13 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
             ~Active() { std::lock_guard<std::mutex> l(g_progress_mutex); g_active_print = nullptr; }
         } active(&print);
         print.process();
-        GCodeProcessorResult result;
-        print.export_gcode(to_string(env, outPath), &result, nullptr);
-        const auto &mode = result.print_statistics.modes[size_t(PrintEstimatedStatistics::ETimeMode::Normal)];
+        auto result = std::make_shared<GCodeProcessorResult>(); // kept by the preview
+        print.export_gcode(to_string(env, outPath), result.get(), nullptr);
+        const auto &mode = result->print_statistics.modes[size_t(PrintEstimatedStatistics::ETimeMode::Normal)];
         std::string summary = "layers=" + std::to_string(print.objects().front()->layer_count()) +
                               " seconds=" + std::to_string(int(mode.time));
+        const auto *colors = config.option<ConfigOptionStrings>("filament_colour");
+        preview_set_result(result, colors != nullptr ? colors->values : std::vector<std::string>{});
         return env->NewStringUTF(summary.c_str());
     } catch (const CanceledException &) {
         throw_java(env, "Canceled");

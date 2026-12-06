@@ -57,6 +57,27 @@ object Native {
     /** Orca's off rules for the edited preset: "key\u001efield on\u001eline shown\u001ereason" per switched-off key. */
     @JvmStatic external fun settingToggles(type: Int): Array<String>
 
+    // ---- G-code preview (Orca's libvgcode); render/surface calls on the GL thread ----
+
+    @JvmStatic external fun previewSurfaceCreated()
+
+    @JvmStatic external fun previewRender(view: FloatArray, projection: FloatArray)
+
+    /** "layers\tlow\thigh\tmoves first\tmoves last\tmove shown\tview type\tseconds\terror"; layers 0 before data loads. */
+    @JvmStatic external fun previewState(): String
+
+    @JvmStatic external fun previewSetLayers(low: Int, high: Int)
+
+    @JvmStatic external fun previewSetMove(last: Int)
+
+    /** libvgcode::EViewType ordinal. */
+    @JvmStatic external fun previewSetViewType(type: Int)
+
+    @JvmStatic external fun previewLayerZ(layer: Int): Float
+
+    /** "label\t#RRGGBB\tseconds" rows for the current colour scheme. */
+    @JvmStatic external fun previewLegend(): Array<String>
+
     const val PRINTER = 0
     const val FILAMENT = 1
     const val PROCESS = 2

@@ -1,0 +1,205 @@
+// G-code preview with Orca's own renderer (libvgcode) and its result converter (LibVGCodeWrapper).
+// GL calls run on the app's GL thread (previewRender, previewSurfaceCreated); queries and settings may come from the
+// UI thread, so everything touching the viewer holds g_preview_mutex.
+#include "preview.hpp"
+
+#include "slic3r/GUI/3DScene.hpp"
+#include "slic3r/GUI/LibVGCode/LibVGCodeWrapper.hpp"
+
+#include <jni.h>
+#include <GLES3/gl3.h>
+#include <boost/log/trivial.hpp>
+
+#include <cstdio>
+#include <memory>
+#include <mutex>
+#include <sstream>
+
+// Copied from slic3r/GUI/3DScene.cpp (wx file): filament colours as Orca renders them.
+Slic3r::ColorRGBA adjust_color_for_rendering(const Slic3r::ColorRGBA &colors)
+{
+    const float FullyTransparentMaterialThreshold = 0.1f, FULL_BLACK_THRESHOLD = 0.2f;
+    const float alpha = std::max(colors.a(), FullyTransparentMaterialThreshold);
+    if (colors.r() < FULL_BLACK_THRESHOLD && colors.g() < FULL_BLACK_THRESHOLD && colors.b() < FULL_BLACK_THRESHOLD) {
+        const float grey = FULL_BLACK_THRESHOLD + 0.3f * (1.0f - alpha);
+        return {grey, grey, grey, alpha};
+    }
+    return {colors.r(), colors.g(), colors.b(), alpha};
+}
+
+namespace {
+std::mutex g_preview_mutex;
+std::unique_ptr<libvgcode::Viewer> g_viewer;
+// Last slice, kept to rebuild the preview after the GL context is recreated.
+std::shared_ptr<Slic3r::GCodeProcessorResult> g_result;
+std::vector<std::string> g_colors;
+bool g_pending = false;   // g_result not yet loaded into g_viewer
+bool g_loaded = false;    // g_viewer holds data
+std::string g_error;      // last init/load failure, for the UI
+
+void throw_java(JNIEnv *env, const std::string &msg) { env->ThrowNew(env->FindClass("java/lang/RuntimeException"), msg.c_str()); }
+
+// GL thread, g_preview_mutex held.
+void ensure_loaded()
+{
+    if (!g_viewer) {
+        g_viewer = std::make_unique<libvgcode::Viewer>();
+        const char *version = reinterpret_cast<const char *>(glGetString(GL_VERSION));
+        g_viewer->init(version != nullptr ? version : "OpenGL ES 3.0");
+        g_viewer->set_view_type(libvgcode::EViewType::FeatureType);
+    }
+    if (g_pending && g_result) {
+        g_pending = false;
+        g_viewer->reset();
+        g_viewer->load(libvgcode::convert(*g_result, g_colors, g_colors, *g_viewer));
+        g_loaded = true;
+        // Orca opens the preview on the whole print with every move of the top layer shown.
+        g_viewer->set_layers_view_range(0, uint32_t(g_viewer->get_layers_count() - 1));
+    }
+}
+
+libvgcode::Mat4x4 to_mat(JNIEnv *env, jfloatArray a)
+{
+    libvgcode::Mat4x4 m{};
+    env->GetFloatArrayRegion(a, 0, 16, m.data());
+    return m;
+}
+
+std::string hex(const libvgcode::Color &c)
+{
+    char buf[8];
+    std::snprintf(buf, sizeof(buf), "#%02X%02X%02X", int(c[0] * 255.f + .5f), int(c[1] * 255.f + .5f), int(c[2] * 255.f + .5f));
+    return buf;
+}
+} // namespace
+
+void preview_set_result(std::shared_ptr<Slic3r::GCodeProcessorResult> result, std::vector<std::string> filament_colors)
+{
+    std::lock_guard<std::mutex> lock(g_preview_mutex);
+    g_result = std::move(result);
+    g_colors = std::move(filament_colors);
+    g_pending = true;
+}
+
+extern "C" {
+
+// A new GL context: the old viewer's GL objects are gone with the old one.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewSurfaceCreated(JNIEnv *, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_preview_mutex);
+    // shortcut: leaks the old viewer's CPU copy (its destructor would delete GL names that now belong to the new context);
+    // fine for rare context losses, upgrade if Android starts recreating contexts often.
+    (void) g_viewer.release();
+    g_loaded = false;
+    g_pending = g_result != nullptr;
+}
+
+// Draws the toolpaths with the app camera's column-major view and projection matrices. GL thread.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewRender(JNIEnv *env, jclass, jfloatArray view, jfloatArray projection)
+{
+    std::lock_guard<std::mutex> lock(g_preview_mutex);
+    try {
+        ensure_loaded();
+        if (g_loaded) {
+            g_viewer->render(to_mat(env, view), to_mat(env, projection));
+            if (g_viewer->has_translucent_toolpaths())
+                g_viewer->render_translucent(to_mat(env, view), to_mat(env, projection));
+        }
+        g_error.clear();
+    } catch (const std::exception &e) {
+        if (g_error != e.what())
+            BOOST_LOG_TRIVIAL(error) << "Preview: " << e.what();
+        g_error = e.what();
+        g_pending = false;
+    }
+}
+
+// "layers\tlow\thigh\tmoves first\tmoves last\tmove shown\tview type\testimated seconds\terror"; layers 0 when nothing is loaded.
+JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_previewState(JNIEnv *env, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_preview_mutex);
+    std::ostringstream ss;
+    if (g_viewer && g_loaded) {
+        const auto &layers = g_viewer->get_layers_view_range();
+        const auto &enabled = g_viewer->get_view_enabled_range();
+        const auto &visible = g_viewer->get_view_visible_range();
+        ss << g_viewer->get_layers_count() << '\t' << layers[0] << '\t' << layers[1] << '\t' << enabled[0] << '\t' << enabled[1]
+           << '\t' << visible[1] << '\t' << int(g_viewer->get_view_type()) << '\t' << g_viewer->get_estimated_time();
+    } else
+        ss << "0\t0\t0\t0\t0\t0\t0\t0";
+    ss << '\t' << g_error;
+    return env->NewStringUTF(ss.str().c_str());
+}
+
+// Shows layers low..high (0-based, inclusive), like Orca's vertical slider.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewSetLayers(JNIEnv *, jclass, jint low, jint high)
+{
+    std::lock_guard<std::mutex> lock(g_preview_mutex);
+    if (g_viewer && g_loaded && g_viewer->get_layers_count() > 0) {
+        const auto last = uint32_t(g_viewer->get_layers_count() - 1);
+        const auto lo = std::min(uint32_t(std::max(low, 0)), last);
+        g_viewer->set_layers_view_range(lo, std::clamp(uint32_t(std::max(high, 0)), lo, last));
+    }
+}
+
+// Shows the top layer's moves up to vertex id last (between the "moves first/last" of previewState), like Orca's
+// horizontal slider.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewSetMove(JNIEnv *, jclass, jint last)
+{
+    std::lock_guard<std::mutex> lock(g_preview_mutex);
+    if (g_viewer && g_loaded) {
+        const auto &enabled = g_viewer->get_view_enabled_range();
+        using V = libvgcode::Interval::value_type;
+        g_viewer->set_view_visible_range(enabled[0], std::clamp(V(std::max(last, 0)), enabled[0], enabled[1]));
+    }
+}
+
+// Colour scheme: libvgcode::EViewType (feature type, height, width, speed, ...).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewSetViewType(JNIEnv *, jclass, jint type)
+{
+    std::lock_guard<std::mutex> lock(g_preview_mutex);
+    if (g_viewer && type >= 0 && type < int(libvgcode::EViewType::COUNT))
+        g_viewer->set_view_type(libvgcode::EViewType(type));
+}
+
+// Height of layer i in mm.
+JNIEXPORT jfloat JNICALL Java_app_orcadroid_Native_previewLayerZ(JNIEnv *, jclass, jint layer)
+{
+    std::lock_guard<std::mutex> lock(g_preview_mutex);
+    if (!g_viewer || !g_loaded || layer < 0 || size_t(layer) >= g_viewer->get_layers_count())
+        return 0.f;
+    return g_viewer->get_layer_z(size_t(layer));
+}
+
+// Legend for the current colour scheme: "label\t#RRGGBB\tseconds" per feature type, or "value\t#RRGGBB\t" per step
+// of a value range (height, speed, ...).
+JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_previewLegend(JNIEnv *env, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_preview_mutex);
+    std::vector<std::string> rows;
+    if (g_viewer && g_loaded) {
+        if (g_viewer->get_view_type() == libvgcode::EViewType::FeatureType) {
+            for (libvgcode::EGCodeExtrusionRole role : g_viewer->get_extrusion_roles()) {
+                const std::string name = Slic3r::ExtrusionEntity::role_to_string(libvgcode::convert(role));
+                rows.push_back(name + '\t' + hex(g_viewer->get_extrusion_role_color(role)) + '\t' +
+                               std::to_string(int(g_viewer->get_extrusion_role_estimated_time(role))));
+            }
+        } else {
+            const libvgcode::ColorRange &range = g_viewer->get_color_range(g_viewer->get_view_type());
+            for (float v : range.get_values()) {
+                char buf[32];
+                std::snprintf(buf, sizeof(buf), "%.2f", v);
+                rows.push_back(std::string(buf) + '\t' + hex(range.get_color_at(v)) + '\t');
+            }
+        }
+    }
+    jobjectArray arr = env->NewObjectArray(jsize(rows.size()), env->FindClass("java/lang/String"), nullptr);
+    for (size_t i = 0; i < rows.size(); ++i) {
+        jstring s = env->NewStringUTF(rows[i].c_str());
+        env->SetObjectArrayElement(arr, jsize(i), s);
+        env->DeleteLocalRef(s);
+    }
+    return arr;
+}
+
+} // extern "C"

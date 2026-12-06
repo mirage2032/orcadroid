@@ -47,6 +47,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
 
     private val detector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            if (renderer.preview) return true // toolpaths are not selectable
             if (renderer.axisAt(e.x, e.y) >= 0) return true // a tap on a gizmo arrow keeps the selection
             val hit = renderer.pick(e.x, e.y)
             scene.select(if (hit == scene.selected) -1 else hit)
@@ -60,7 +61,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
         }
 
         override fun onLongPress(e: MotionEvent) {
-            if (moved) return
+            if (moved || renderer.preview) return
             val hit = renderer.pick(e.x, e.y)
             if (hit >= 0) {
                 performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
