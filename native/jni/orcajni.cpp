@@ -31,6 +31,7 @@
 #include <mutex>
 #include <array>
 #include <deque>
+#include <limits>
 #include <string>
 
 using namespace Slic3r;
@@ -684,6 +685,61 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_deleteVolume(JNIEnv *env, jclas
     mo.invalidate_bounding_box();
     if (part)
         mo.ensure_on_bed();
+}
+
+// Object whose printable parts the world ray o + t*d hits first (Orca picks by mesh, not by bounding box), or -1.
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_pick(JNIEnv *, jclass, jfloat ox, jfloat oy, jfloat oz, jfloat dx, jfloat dy, jfloat dz)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const Vec3d o(ox, oy, oz), d(dx, dy, dz);
+    int best = -1;
+    double best_t = std::numeric_limits<double>::max();
+    for (size_t oi = 0; oi < g_model.objects.size(); ++oi) {
+        const ModelObject &mo = *g_model.objects[oi];
+        if (mo.instances.empty())
+            continue;
+        // Cheap reject on the world bounding box first.
+        const BoundingBoxf3 bb = mo.instance_bounding_box(0);
+        double t0 = 0., t1 = std::numeric_limits<double>::max();
+        bool miss = false;
+        for (int k = 0; k < 3 && !miss; ++k) {
+            if (std::abs(d[k]) < 1e-12) { miss = o[k] < bb.min[k] || o[k] > bb.max[k]; continue; }
+            double a = (bb.min[k] - o[k]) / d[k], b = (bb.max[k] - o[k]) / d[k];
+            if (a > b) std::swap(a, b);
+            t0 = std::max(t0, a); t1 = std::min(t1, b);
+            miss = t0 > t1 || t0 > best_t;
+        }
+        if (miss)
+            continue;
+        for (const ModelVolume *mv : mo.volumes) {
+            if (!mv->is_model_part())
+                continue;
+            // The ray in the mesh's own coordinates; t stays the same parameter along it.
+            const Transform3d inv = (mo.instances.front()->get_matrix() * mv->get_matrix()).inverse();
+            const Vec3d lo = inv * o, ld = inv.linear() * d;
+            const indexed_triangle_set &its = mv->mesh().its;
+            for (const stl_triangle_vertex_indices &f : its.indices) {
+                // Moller-Trumbore, both faces.
+                const Vec3d a = its.vertices[f[0]].cast<double>(), e1 = its.vertices[f[1]].cast<double>() - a,
+                            e2 = its.vertices[f[2]].cast<double>() - a;
+                const Vec3d p = ld.cross(e2);
+                const double det = e1.dot(p);
+                if (std::abs(det) < 1e-12)
+                    continue;
+                const Vec3d s = lo - a;
+                const double u = s.dot(p) / det;
+                if (u < 0. || u > 1.)
+                    continue;
+                const Vec3d q = s.cross(e1);
+                const double v = ld.dot(q) / det;
+                if (v < 0. || u + v > 1.)
+                    continue;
+                const double t = e2.dot(q) / det;
+                if (t > 0. && t < best_t) { best_t = t; best = int(oi); }
+            }
+        }
+    }
+    return best;
 }
 
 // Instance 0 state, 29 floats: [0..15] model matrix (column-major, for GL), [16..21] world bbox min/max,

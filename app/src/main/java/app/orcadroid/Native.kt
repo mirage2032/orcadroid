@@ -144,6 +144,9 @@ object Native {
     /** Orca's Add Part / Negative Part / Modifier / Support Blocker / Support Enforcer ([type], ModelVolumeType) > [shape]. */
     @JvmStatic external fun addVolume(obj: Int, type: Int, shape: String): Int
 
+    /** Object whose parts the world ray origin + t * dir hits first, or -1 (Orca picks by mesh). */
+    @JvmStatic external fun pick(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float): Int
+
     /** Position of volume [vol] of [obj] in world coordinates (mm). */
     @JvmStatic external fun getVolumePosition(obj: Int, vol: Int): FloatArray
 

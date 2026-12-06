@@ -153,19 +153,10 @@ class ModelRenderer : GLSurfaceView.Renderer {
         return near to floatArrayOf(far[0] - near[0], far[1] - near[1], far[2] - near[2])
     }
 
-    /** Index of the nearest object whose world bounding box the ray hits, or -1. */
+    /** Index of the object under the screen point (triangle-accurate, native), or -1. */
     fun pick(px: Float, py: Float): Int {
         val (o, d) = ray(px, py)
-        var best = -1
-        var bestT = Float.MAX_VALUE
-        synchronized(lock) {
-            objs.forEachIndexed { i, obj ->
-                // shortcut: bounding-box picking; overlapping/hollow objects may pick the wrong one, use triangle tests if that matters.
-                val t = rayBox(o, d, obj.state, 16)
-                if (t in 0f..<bestT) { bestT = t; best = i }
-            }
-        }
-        return best
+        return Native.pick(o[0], o[1], o[2], d[0], d[1], d[2])
     }
 
     fun setBed(minX: Float, minY: Float, maxX: Float, maxY: Float) = synchronized(lock) {
@@ -429,26 +420,5 @@ void main() {
     outColor = vec4(c.rgb * mix(1.0, 0.35 + 0.65 * d, uLit), c.a);
 }
 """
-
-        /** Slab test: distance along the ray to an AABB stored as min xyz, max xyz at [off], or -1. */
-        fun rayBox(o: FloatArray, d: FloatArray, box: FloatArray, off: Int): Float {
-            var tMin = -Float.MAX_VALUE
-            var tMax = Float.MAX_VALUE
-            for (k in 0..2) {
-                val lo = box[off + k]
-                val hi = box[off + 3 + k]
-                if (kotlin.math.abs(d[k]) < 1e-9f) {
-                    if (o[k] < lo || o[k] > hi) return -1f
-                } else {
-                    var t1 = (lo - o[k]) / d[k]
-                    var t2 = (hi - o[k]) / d[k]
-                    if (t1 > t2) t1 = t2.also { t2 = t1 }
-                    tMin = max(tMin, t1)
-                    tMax = minOf(tMax, t2)
-                    if (tMin > tMax) return -1f
-                }
-            }
-            return if (tMax < 0f) -1f else max(tMin, 0f)
-        }
     }
 }
