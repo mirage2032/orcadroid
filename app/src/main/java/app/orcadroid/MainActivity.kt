@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -30,6 +31,7 @@ import java.io.File
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Native.init(filesDir.absolutePath, cacheDir.absolutePath)
         setContent { MaterialTheme { Surface(Modifier.fillMaxSize()) { SliceScreen() } } }
     }
 
@@ -57,7 +59,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.safeDrawingPadding().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Button(enabled = !busy, onClick = { picker.launch(arrayOf("*/*")) }) { Text("Open model") }
             Text(status)
         }

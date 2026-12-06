@@ -4,6 +4,7 @@
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/Utils.hpp"
 
 #include <jni.h>
 
@@ -33,6 +34,14 @@ void throw_java(JNIEnv *env, const char *msg)
 
 extern "C" {
 
+// Must be called once before anything else: Orca writes logs/data and temp files here (Android has no /tmp).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_init(JNIEnv *env, jclass, jstring dataDir, jstring tmpDir)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    set_data_dir(to_string(env, dataDir));
+    set_temporary_dir(to_string(env, tmpDir));
+}
+
 // Loads STL/OBJ/3MF, centers it on a 200x200 bed. Returns the object count.
 JNIEXPORT jint JNICALL Java_app_orcadroid_Native_loadModel(JNIEnv *env, jclass, jstring path)
 {
@@ -60,6 +69,8 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
         if (g_model.objects.empty())
             throw std::runtime_error("No model loaded");
         DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+        // shortcut: Orca's bare defaults fail validation (relative E without G92 E0); replaced by printer presets in Phase 3.
+        config.set_deserialize_strict({{"layer_change_gcode", "G92 E0"}});
         Print print;
         print.apply(g_model, config);
         std::string err = print.validate().string;

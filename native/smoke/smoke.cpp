@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <exception>
 #include <fstream>
+#include <stdexcept>
 #include <string>
 
 using namespace Slic3r;
@@ -29,6 +30,7 @@ int main(int argc, char **argv)
         set_temporary_dir(boost::filesystem::absolute("orca-tmp").string());
 
         DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+        config.set_deserialize_strict({{"layer_change_gcode", "G92 E0"}}); // same as orcajni.cpp until presets
         Model model = Model::read_from_file(argv[1], nullptr, nullptr, LoadStrategy::LoadModel | LoadStrategy::AddDefaultInstances);
         model.center_instances_around_point(Vec2d(100., 100.));
         for (ModelObject *mo : model.objects)
@@ -36,7 +38,8 @@ int main(int argc, char **argv)
 
         Print print;
         print.apply(model, config);
-        print.validate();
+        if (std::string err = print.validate().string; !err.empty())
+            throw std::runtime_error(err);
         print.set_status_silent();
         print.process();
         GCodeProcessorResult result;

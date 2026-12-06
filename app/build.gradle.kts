@@ -5,13 +5,16 @@ plugins {
 
 android {
     namespace = "app.orcadroid"
-    compileSdk = 35
+    // Compose BOM 2026.12 needs the 37.1 minor SDK (platforms;android-37.1).
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
     ndkVersion = "27.2.12479018"
 
     defaultConfig {
         applicationId = "app.orcadroid"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
         ndk { abiFilters += "arm64-v8a" }

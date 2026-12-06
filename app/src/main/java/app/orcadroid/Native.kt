@@ -6,6 +6,9 @@ object Native {
         System.loadLibrary("orcadroid")
     }
 
+    /** Call once before anything else, with absolute app-private directories. */
+    @JvmStatic external fun init(dataDir: String, tmpDir: String)
+
     /** Loads STL/OBJ/3MF from a local path; returns the object count. Throws RuntimeException on failure. */
     @JvmStatic external fun loadModel(path: String): Int
 
