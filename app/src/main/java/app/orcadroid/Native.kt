@@ -19,7 +19,10 @@ object Native {
     @JvmStatic external fun loadVendor(vendor: String): Array<String>
 
     /** Selects a preset of [type] (PRINTER, FILAMENT, PROCESS); false if unknown. A printer change re-picks the others. */
-    @JvmStatic external fun selectPreset(type: Int, name: String): Boolean
+    @JvmStatic external fun selectPreset(type: Int, name: String, transfer: Boolean = false): Boolean
+
+    /** Whether unsaved edits of [type] may move to preset [name] (Orca: not for printers, nor across filament types). */
+    @JvmStatic external fun canTransfer(type: Int, name: String): Boolean
 
     /** Presets of [type] compatible with the selection, the selected one first. */
     @JvmStatic external fun presetNames(type: Int): Array<String>

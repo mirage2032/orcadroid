@@ -105,6 +105,10 @@ class MainActivity : ComponentActivity() {
     private var settingsDialog by mutableIntStateOf(-1)
     /** Preset type being saved under a new name, or -1. */
     private var saveDialog by mutableIntStateOf(-1)
+    /** Runs after the save dialog saved (a preset switch waiting on "Save"). */
+    private var afterSave: (() -> Unit)? = null
+    /** A preset switch that would drop unsaved edits: Orca's UnsavedChangesDialog asks first. */
+    private var unsaved by mutableStateOf<PendingSwitch?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge() // status bar icons follow the light theme instead of white on white
@@ -208,7 +212,13 @@ class MainActivity : ComponentActivity() {
         if (type == Native.PRINTER) { scene.refreshBed(); settingsRevision++ } // process rules read printer settings
     }
 
+    /** A new printer loads its maker's profiles, which drops every edit: ask before that (no transfer for printers). */
     private fun pickPrinter() {
+        if (dirty.sum() == 0) pickPrinterMaker()
+        else unsaved = PendingSwitch(Native.PRINTER, "another printer", dirty.sum(), false) { pickPrinterMaker() }
+    }
+
+    private fun pickPrinterMaker() {
         picker = Picker("Printer maker", flatRows(Native.listVendors())) { vendor ->
             busy = true
             status = "Loading $vendor profiles…"
@@ -239,10 +249,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun pickPreset(type: Int, title: String) {
-        picker = Picker(title, presetRows(type)) { name ->
-            Native.selectPreset(type, name)
-            refreshPresets()
-        }
+        picker = Picker(title, presetRows(type)) { name -> switchPreset(type, name) { Native.selectPreset(type, name, it) } }
+    }
+
+    /**
+     * Selects a preset, first asking what to do with unsaved edits it would drop (Tab::may_discard_current_dirty_preset).
+     * [select] gets "transfer".
+     */
+    private fun switchPreset(type: Int, name: String, select: (Boolean) -> Unit) {
+        if (dirty[type] == 0 || name == presetNames[type]) { select(false); refreshPresets(); return }
+        unsaved = PendingSwitch(type, name, dirty[type], Native.canTransfer(type, name), select)
     }
 
     // ---- model, slicing, output ----
@@ -544,7 +560,32 @@ class MainActivity : ComponentActivity() {
         if (settingsDialog >= 0) SettingsDialog(settingsDialog)
         if (saveDialog >= 0) {
             val type = saveDialog
-            SavePresetDialog(remember(type) { suggestedName(type) }, onDismiss = { saveDialog = -1 }) { savePreset(type, it) }
+            var saved by remember(type) { mutableStateOf(false) }
+            androidx.compose.runtime.key(type) {
+                SavePresetDialog(remember(type) { suggestedName(type) }, onDismiss = {
+                    // Closing after a save continues a waiting preset switch; Cancel abandons it.
+                    val next = afterSave.takeIf { saved }
+                    saveDialog = -1
+                    afterSave = null
+                    next?.invoke()
+                }) { name -> savePreset(type, name).also { saved = it == null } }
+            }
+        }
+        unsaved?.let { u ->
+            UnsavedChangesDialog(u, presetNames[u.type].orEmpty(), onDismiss = { unsaved = null },
+                onSave = {
+                    unsaved = null
+                    // Each modified preset in turn (a printer switch drops all three), then the switch.
+                    val types = if (u.type == Native.PRINTER) (0..2).filter { dirty[it] > 0 } else listOf(u.type)
+                    fun saveNext(rest: List<Int>) {
+                        if (rest.isEmpty()) { u.select(false); refreshPresets(); return }
+                        afterSave = { saveNext(rest.drop(1)) }
+                        saveDialog = rest.first()
+                    }
+                    saveNext(types)
+                },
+                onTransfer = { unsaved = null; u.select(true); refreshPresets() },
+                onDiscard = { unsaved = null; u.select(false); refreshPresets() })
         }
         if (sendDialog) SendDialog("$modelName.gcode", moonrakerUrl, onDismiss = { sendDialog = false },
             onUpload = ::send, onConnection = { connectionDialog = true })

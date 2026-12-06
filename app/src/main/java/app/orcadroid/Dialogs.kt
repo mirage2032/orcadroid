@@ -102,3 +102,33 @@ fun SavePresetDialog(initialName: String, onDismiss: () -> Unit, title: String =
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
+
+/** A preset switch waiting on the unsaved-changes question. */
+class PendingSwitch(val type: Int, val name: String, val changes: Int, val canTransfer: Boolean, val select: (transfer: Boolean) -> Unit)
+
+/**
+ * Orca's UnsavedChangesDialog: the selected preset has edits the switch would drop. Save them as a preset, transfer them
+ * to the new one (not for printers, nor across filament types), or discard them.
+ */
+@Composable
+fun UnsavedChangesDialog(u: PendingSwitch, current: String, onDismiss: () -> Unit, onSave: () -> Unit, onTransfer: () -> Unit,
+                         onDiscard: () -> Unit) {
+    val what = if (u.type == Native.PRINTER) "The current printer, process and filament presets have"
+        else "Preset \"$current\" has"
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Unsaved changes") },
+        text = {
+            Text("$what ${u.changes} unsaved change(s). Switching to ${if (u.type == Native.PRINTER) u.name else "\"${u.name}\""} would lose them." +
+                if (u.canTransfer) "\n\nTransfer keeps the changed values on the new preset." else "")
+        },
+        confirmButton = {
+            Column(horizontalAlignment = androidx.compose.ui.Alignment.End) {
+                TextButton(onClick = onSave) { Text("Save…") }
+                if (u.canTransfer) TextButton(onClick = onTransfer) { Text("Transfer") }
+                TextButton(onClick = onDiscard) { Text("Discard") }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        },
+    )
+}

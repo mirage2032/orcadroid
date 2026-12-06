@@ -267,7 +267,36 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_loadVendor(JNIEnv *env,
 
 // Selects a preset; type 0 = printer, 1 = filament, 2 = process. A printer change re-picks compatible
 // filament and process presets. Returns false if the name is unknown.
-JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_selectPreset(JNIEnv *env, jclass, jint type, jstring name)
+// Tab::select_preset's no_transfer: printer edits never move to another printer, and filament edits only to a filament
+// of the same filament_type.
+static bool can_transfer(int type, PresetCollection *c, const Preset *to)
+{
+    if (type == 0)
+        return false;
+    if (type == 1) {
+        auto first = [](const DynamicPrintConfig &cfg) {
+            const auto *o = cfg.option<ConfigOptionStrings>("filament_type");
+            return o && !o->values.empty() ? o->values.front() : std::string();
+        };
+        return first(c->get_edited_preset().config) == first(to->config);
+    }
+    return true;
+}
+
+// Whether the edits of the selected preset of [type] may be carried over to [name] (Orca's "Transfer").
+JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_canTransfer(JNIEnv *env, jclass, jint type, jstring name)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    PresetCollection *c = collection(type);
+    const Preset *to = c == nullptr ? nullptr : c->find_preset(to_string(env, name), false);
+    return to != nullptr && can_transfer(type, c, to);
+}
+
+/*
+ * Selects a preset. Unsaved edits of the current one are dropped, or with [transfer] carried over to the new one as
+ * Orca's UnsavedChangesDialog "Transfer" does (Tab::transfer_options), where can_transfer allows it.
+ */
+JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_selectPreset(JNIEnv *env, jclass, jint type, jstring name, jboolean transfer)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     PresetCollection *c = collection(type);
@@ -275,7 +304,15 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_selectPreset(JNIEnv *env, j
     const Preset *found = c == nullptr ? nullptr : c->find_preset(n, false);
     if (found == nullptr || found->is_default) // Orca's bare built-in defaults are not printer profiles
         return JNI_FALSE;
+    std::vector<std::string> moved;
+    DynamicPrintConfig edits;
+    if (transfer && can_transfer(type, c, found)) {
+        moved = c->current_dirty_options();
+        edits = c->get_edited_preset().config;
+    }
     c->select_preset_by_name(n, true);
+    if (!moved.empty())
+        c->get_edited_preset().config.apply_only(edits, moved);
     if (type == 1)
         g_bundle->filament_presets = {n};
     g_bundle->update_compatible(PresetSelectCompatibleType::Always);
