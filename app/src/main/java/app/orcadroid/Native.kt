@@ -223,6 +223,22 @@ object Native {
     /** SVG volume options: path, then "width depth rotation type" tab separated; empty if not an SVG. */
     @JvmStatic external fun getSvg(obj: Int, vol: Int): Array<String>
 
+    /** Brim ears of [obj]: world x, y, z, radius each. */
+    @JvmStatic external fun brimEars(obj: Int): FloatArray
+
+    /** Orca's default ear radius for the current settings (8 first-layer line widths). */
+    @JvmStatic external fun brimEarDefaultRadius(): Float
+
+    /** Adds a brim ear of [radius] mm where the world ray meets [obj]. */
+    @JvmStatic external fun addBrimEar(obj: Int, radius: Float, ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float)
+
+    @JvmStatic external fun removeBrimEar(obj: Int, index: Int)
+
+    @JvmStatic external fun clearBrimEars(obj: Int)
+
+    /** Orca's Auto-generate: ears at the first layer's corners sharper than [maxAngle]°; returns how many were added. */
+    @JvmStatic external fun autoBrimEars(obj: Int, radius: Float, maxAngle: Float, detection: Float): Int
+
     /** Object and volume the world ray hits first, -1 -1 for none. */
     @JvmStatic external fun pickVolume(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float): IntArray
 

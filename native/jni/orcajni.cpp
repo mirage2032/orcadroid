@@ -8,6 +8,9 @@
 #include "libslic3r/BuildVolume.hpp"
 #include "libslic3r/CutUtils.hpp"
 #include "libslic3r/Measure.hpp"
+#include "libslic3r/BrimEarsPoint.hpp"
+#include "libslic3r/ClipperUtils.hpp"
+#include "libslic3r/TriangleMeshSlicer.hpp"
 #include "libslic3r/Emboss.hpp"
 #include "libslic3r/EmbossShape.hpp"
 #include "libslic3r/NSVGUtils.hpp"
@@ -1523,6 +1526,138 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_getSvg(JNIEnv *env, jcl
         env->DeleteLocalRef(js);
     }
     return arr;
+}
+
+// ---- Brim ears (Orca's GLGizmoBrimEars): points on the object, in its own coordinates, each with a radius; Brim.cpp
+// prints an ear at each when the object's brim type is "painted".
+static ModelObject *object_at(jint obj) { return obj >= 0 && size_t(obj) < g_model.objects.size() ? g_model.objects[obj] : nullptr; }
+
+// World x, y, z and radius per ear of obj (instance 0).
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_brimEars(JNIEnv *env, jclass, jint obj)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<float> out;
+    if (ModelObject *mo = object_at(obj); mo && !mo->instances.empty())
+        for (BrimPoint p : mo->brim_points) {
+            const Vec3f w = p.transform(mo->instances.front()->get_matrix());
+            out.insert(out.end(), {w.x(), w.y(), w.z(), p.head_front_radius});
+        }
+    jfloatArray arr = env->NewFloatArray(jsize(out.size()));
+    env->SetFloatArrayRegion(arr, 0, jsize(out.size()), out.data());
+    return arr;
+}
+
+// Orca's default ear radius: 8 first-layer line widths, within 0.1..100 mm.
+JNIEXPORT jfloat JNICALL Java_app_orcadroid_Native_brimEarDefaultRadius(JNIEnv *, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const DynamicPrintConfig cfg = current_config();
+    const double nozzle = cfg.option<ConfigOptionFloats>("nozzle_diameter")->get_at(0);
+    return std::clamp(float(cfg.get_abs_value("initial_layer_line_width", nozzle) * 8.), 0.1f, 100.f);
+}
+
+// An ear where the world ray meets obj (Orca adds one where the mouse clicks the object).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_addBrimEar(JNIEnv *env, jclass, jint obj, jfloat radius, jfloat ox, jfloat oy, jfloat oz,
+                                                            jfloat dx, jfloat dy, jfloat dz)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    ModelObject *mo = object_at(obj);
+    const Vec3d o(ox, oy, oz), d(dx, dy, dz);
+    const RayHit hit = ray_hit(o, d);
+    if (!mo || hit.obj != obj)
+        return throw_java(env, "Tap the selected object near the bed where an ear goes");
+    push_undo();
+    const Vec3d local = mo->instances.front()->get_matrix().inverse() * (o + hit.t * d);
+    mo->brim_points.emplace_back(local.cast<float>(), std::clamp(float(radius), 0.1f, 100.f));
+}
+
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_removeBrimEar(JNIEnv *, jclass, jint obj, jint index)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (ModelObject *mo = object_at(obj); mo && index >= 0 && size_t(index) < mo->brim_points.size()) {
+        push_undo();
+        mo->brim_points.erase(mo->brim_points.begin() + index);
+    }
+}
+
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_clearBrimEars(JNIEnv *, jclass, jint obj)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (ModelObject *mo = object_at(obj); mo && !mo->brim_points.empty()) {
+        push_undo();
+        mo->brim_points.clear();
+    }
+}
+
+// GLGizmoBrimEars::generate_points (a gizmo member upstream, copied): corners sharper than max_angle, after
+// simplifying the outline by the detection length.
+static Points brim_ear_points(Polygon poly, float detection_length, float max_angle, bool is_outer)
+{
+    const coordf_t angle_threshold = (180 - max_angle) * PI / 180.0;
+    if (detection_length > 0) {
+        Points points = poly.points;
+        points.push_back(points.front());
+        points = MultiPoint::_douglas_peucker(points, detection_length / SCALING_FACTOR);
+        if (points.size() > 4)
+            points.erase(points.end() - 1);
+        poly.points = points;
+    }
+    return is_outer ? poly.convex_points(angle_threshold) : poly.concave_points(angle_threshold);
+}
+
+// Orca's Auto-generate: the object's first layer (GLGizmoBrimEars::first_layer_slicer, at 0.1 mm) gets an ear at
+// each sharp corner; returns how many were added.
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_autoBrimEars(JNIEnv *env, jclass, jint obj, jfloat radius, jfloat maxAngle,
+                                                             jfloat detection)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    ModelObject *mo = object_at(obj);
+    if (!mo || mo->instances.empty())
+        return throw_java(env, "Bad object index"), 0;
+    const Transform3d inst = mo->instances.front()->get_matrix();
+    MeshSlicingParamsEx params;
+    params.mode = MeshSlicingParams::SlicingMode::Regular;
+    params.closing_radius = 0.1f;
+    params.extra_offset = 0.05f;
+    params.resolution = 0.01;
+    ExPolygons part_ex, negative_ex;
+    for (const ModelVolume *v : mo->volumes) {
+        if (!v->is_model_part() && !v->is_negative_volume())
+            continue;
+        indexed_triangle_set its = v->mesh().its;
+        if (its.indices.empty())
+            continue;
+        MeshSlicingParamsEx p(params);
+        p.trafo = p.trafo * inst * v->get_matrix();
+        if (p.trafo.rotation().determinant() < 0.)
+            its_flip_triangles(its);
+        ExPolygons layer = slice_mesh_ex(its, std::vector<float>{0.1f}, p).front();
+        if (v->is_model_part())
+            part_ex = union_ex(part_ex, layer);
+        else
+            negative_ex = union_ex(negative_ex, layer);
+    }
+    const ExPolygons first_layer = diff_ex(part_ex, negative_ex);
+    Points ears;
+    for (const ExPolygon &e : first_layer) {
+        append(ears, brim_ear_points(e.contour, detection, maxAngle, true));
+        Polygons holes = e.holes;
+        polygons_reverse(holes);
+        for (const Polygon &h : holes)
+            append(ears, brim_ear_points(h, detection, maxAngle, false));
+    }
+    push_undo();
+    int added = 0;
+    for (const Point &p : ears) {
+        const Vec3d local = inst.inverse() * Vec3d(unscale<double>(p.x()), unscale<double>(p.y()), -0.0001);
+        const BrimPoint bp(local.cast<float>(), std::clamp(float(radius), 0.1f, 100.f));
+        // Orca's add_point_to_cache skips duplicates.
+        if (std::find(mo->brim_points.begin(), mo->brim_points.end(), bp) == mo->brim_points.end()) {
+            mo->brim_points.push_back(bp);
+            ++added;
+        }
+    }
+    return added;
 }
 
 // A text volume's options in TextArgs order: text, font, then "size depth boldness skew angle char_gap line_gap

@@ -52,6 +52,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
             if (renderer.gizmo == GIZMO_MEASURE && scene.selected >= 0) { scene.measureTap(e.x, e.y); return true }
             if (renderer.gizmo == GIZMO_TEXT && scene.selected >= 0) { scene.textTap(e.x, e.y); return true }
             if (renderer.gizmo == GIZMO_SVG && scene.selected >= 0) { scene.svgTap(e.x, e.y); return true }
+            if (renderer.gizmo == GIZMO_BRIM && scene.selected >= 0) { scene.brimTap(e.x, e.y); return true }
             if (renderer.axisAt(e.x, e.y) >= 0) return true // a tap on a gizmo arrow keeps the selection
             val hit = renderer.pick(e.x, e.y)
             scene.select(if (hit == scene.selected) -1 else hit)
@@ -97,7 +98,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 mode = when {
                     panButtons != 0 -> Mode.PAN
                     axis >= 0 && renderer.gizmo == GIZMO_CUT -> Mode.DRAG_CUT
-                    renderer.gizmo == GIZMO_CUT || renderer.gizmo == GIZMO_MEASURE || renderer.gizmo == GIZMO_TEXT || renderer.gizmo == GIZMO_SVG -> Mode.ORBIT // the object stays put
+                    renderer.gizmo == GIZMO_CUT || renderer.gizmo == GIZMO_MEASURE || renderer.gizmo == GIZMO_TEXT || renderer.gizmo == GIZMO_SVG || renderer.gizmo == GIZMO_BRIM -> Mode.ORBIT // the object stays put
                     axis >= 0 && renderer.gizmo == GIZMO_ROTATE -> Mode.DRAG_ROTATE
                     axis >= 0 && renderer.gizmo == GIZMO_SCALE -> Mode.DRAG_SCALE
                     axis >= 0 -> Mode.DRAG_AXIS

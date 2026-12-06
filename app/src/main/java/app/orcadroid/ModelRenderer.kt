@@ -44,6 +44,10 @@ class ModelRenderer : GLSurfaceView.Renderer {
     private var measurePlaneVbos: List<Pair<Int, Int>> = emptyList()
     private var measureDirty = false
 
+    // Brim ears of the selected object (world x, y, z, radius each), drawn in the brim ears tool.
+    @Volatile private var brimEars = FloatArray(0)
+    fun setBrimEars(e: FloatArray) { brimEars = e }
+
     fun setMeasure(features: List<FloatArray>, result: FloatArray?) = synchronized(lock) {
         measureFeatures = features
         measureResult = result
@@ -453,6 +457,17 @@ class ModelRenderer : GLSurfaceView.Renderer {
                 Matrix.scaleM(m, 0, r, r, r)
                 color(axis)
                 draw(m, ringVertices)
+            }
+            return
+        }
+        if (gizmo == GIZMO_BRIM) {
+            // Orca draws each ear as a disc on the bed; here a ring of the ear's radius.
+            val e = brimEars
+            glBindBuffer(GL_ARRAY_BUFFER, ringVbo); attribs()
+            glUniform3f(uColor, 0.1f, 0.6f, 0.95f)
+            for (k in 0 until e.size / 4) {
+                val r = e[4 * k + 3]
+                draw(frame(floatArrayOf(e[4 * k], e[4 * k + 1], 0.05f), floatArrayOf(0f, 0f, 1f), r, r), ringVertices)
             }
             return
         }

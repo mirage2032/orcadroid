@@ -43,6 +43,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         if (g == GIZMO_CUT) resetCut() else renderer.cutPlane = null
         if (g != GIZMO_TEXT) textTarget = -1
         if (g != GIZMO_SVG) svgTarget = -1
+        if (g == GIZMO_BRIM) refreshEars() else renderer.setBrimEars(FloatArray(0))
         clearMeasure()
         redraw()
     }
@@ -165,6 +166,50 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         svgError = runCatching {
             Native.updateSvg(i, v, s.path, s.floats(), s.type, svgEdits++ == 0)
             reload(select = i)
+        }.exceptionOrNull()?.message
+    }
+
+    /** Brim ears tool: radius for new ears (Orca's default until changed), the selected object's ears. */
+    var brimRadius by mutableStateOf(0f)
+    var brimError by mutableStateOf<String?>(null)
+    var brimEarCount by mutableIntStateOf(0)
+        private set
+
+    private fun refreshEarsFor(i: Int) {
+        val e = if (i >= 0) Native.brimEars(i) else FloatArray(0)
+        brimEarCount = e.size / 4
+        renderer.setBrimEars(e)
+    }
+
+    fun refreshEars() {
+        val e = if (selected >= 0) Native.brimEars(selected) else FloatArray(0)
+        brimEarCount = e.size / 4
+        renderer.setBrimEars(e)
+        redraw()
+    }
+
+    /** Orca: a click on an ear selects it for deleting; elsewhere on the object it adds one. Here a tap on an ear removes it. */
+    fun brimTap(px: Float, py: Float) {
+        val i = selected
+        val ears = Native.brimEars(i)
+        val near = (0 until ears.size / 4).minByOrNull { k ->
+            val s = renderer.project(floatArrayOf(ears[4 * k], ears[4 * k + 1], ears[4 * k + 2]))
+            (s[0] - px) * (s[0] - px) + (s[1] - py) * (s[1] - py)
+        }
+        brimError = runCatching {
+            val hitEar = near != null && renderer.project(floatArrayOf(ears[4 * near], ears[4 * near + 1], ears[4 * near + 2])).let { s ->
+                // within the ear's drawn radius on screen, at least a finger's width
+                val r = maxOf(48f, renderer.screenPerMm(floatArrayOf(ears[4 * near], ears[4 * near + 1], ears[4 * near + 2]), floatArrayOf(1f, 0f, 0f))
+                    .let { kotlin.math.hypot(it[0], it[1]) } * ears[4 * near + 3])
+                kotlin.math.hypot(s[0] - px, s[1] - py) < r
+            }
+            if (hitEar) Native.removeBrimEar(i, near!!)
+            else {
+                val (o, d) = renderer.ray(px, py)
+                Native.addBrimEar(i, brimRadius, o[0], o[1], o[2], d[0], d[1], d[2])
+            }
+            changed()
+            refreshEars()
         }.exceptionOrNull()?.message
     }
 
@@ -309,6 +354,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         // Picking an object on another plate makes that plate current, as in Orca.
         if (i >= 0) Native.objectPlate(i).let { p -> if (p >= 0 && p != currentPlate) selectPlate(p, frame = false) }
         if (i != selected) { endSimplifyPreview(); textTarget = -1; svgTarget = -1 }
+        if (gizmo == GIZMO_BRIM) refreshEarsFor(i)
         selected = i
         renderer.selected = i
         pose = if (i >= 0) poseOf(renderer.state(i)) else null
@@ -365,6 +411,7 @@ const val GIZMO_SIMPLIFY = 5
 const val GIZMO_BOOLEAN = 6
 const val GIZMO_TEXT = 7
 const val GIZMO_SVG = 8
+const val GIZMO_BRIM = 9
 
 /** Orca's emboss style as the text tool edits it; defaults are Orca's (10 mm text, 1 mm deep, a part, centred). */
 data class TextSpec(val text: String = "Text", val font: String = defaultFont(), val size: Float = 10f, val depth: Float = 1f,
