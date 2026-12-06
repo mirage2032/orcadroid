@@ -17,6 +17,9 @@ set(CMAKE_C_COMPILER "${ANDROID_TOOLCHAIN_ROOT}/bin/aarch64-linux-android26-clan
 set(CMAKE_CXX_COMPILER "${ANDROID_TOOLCHAIN_ROOT}/bin/aarch64-linux-android26-clang++")
 set(TOOLCHAIN_PREFIX aarch64-linux-android)
 
+# The NDK only searches re-rooted paths: let find modules (FindBoost...) see the deps prefix too.
+list(APPEND CMAKE_FIND_ROOT_PATH ${CMAKE_PREFIX_PATH})
+
 # OpenCV would otherwise build its Android sample apps.
 set(BUILD_ANDROID_EXAMPLES OFF CACHE BOOL "")
 set(BUILD_ANDROID_PROJECTS OFF CACHE BOOL "")

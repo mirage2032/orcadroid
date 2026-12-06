@@ -19,7 +19,7 @@ for p in "$ROOT"/native/patches/*.patch; do
 done
 
 TARGETS=(dep_EXPAT dep_PNG dep_JPEG dep_Boost dep_TBB dep_Cereal dep_Eigen dep_GMP dep_MPFR dep_CGAL
-         dep_NLopt dep_libnoise dep_Qhull dep_Draco dep_Assimp dep_OpenCV dep_OCCT)
+         dep_NLopt dep_libnoise dep_Qhull dep_Draco dep_Assimp dep_OpenCV dep_OCCT dep_OpenVDB)
 
 cmake -S "$ROOT/native/OrcaSlicer/deps" -B "$BUILD" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" -DCMAKE_BUILD_TYPE=Release \
