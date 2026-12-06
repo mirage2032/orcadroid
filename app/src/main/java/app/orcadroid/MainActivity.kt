@@ -26,7 +26,10 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.BottomSheetScaffold
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilledTonalButton
@@ -109,6 +112,8 @@ class MainActivity : ComponentActivity() {
     private var afterSave: (() -> Unit)? = null
     /** A preset switch that would drop unsaved edits: Orca's UnsavedChangesDialog asks first. */
     private var unsaved by mutableStateOf<PendingSwitch?>(null)
+    /** Phones: the settings or object-list sheet open over the 3D view, or SHEET_NONE. */
+    private var sheet by mutableIntStateOf(SHEET_NONE)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge() // status bar icons follow the light theme instead of white on white
@@ -119,7 +124,7 @@ class MainActivity : ComponentActivity() {
         view = ModelView(this, scene)
         moonrakerUrl = prefs.getString("moonraker_url", "")!!
         mode = prefs.getInt("mode", 0)
-        setContent { MaterialTheme { androidx.compose.material3.Surface(Modifier.fillMaxSize()) { AppShell() } } }
+        setContent { OrcaTheme { Surface(Modifier.fillMaxSize()) { AppShell() } } }
         startup = lifecycleScope.launch {
             busy = true
             status = "Preparing printer profiles…"
@@ -331,17 +336,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Orca's canvas toolbar in Prepare. */
+    /** Orca's plate bar, over the top of the 3D view: pick the plate to slice, add one, delete the current one. */
     @Composable
-    private fun PrepareToolbar() = Column {
-        Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(enabled = !busy, onClick = ::arrange) { Text("Arrange") }
-            FilledTonalButton(enabled = !busy, onClick = ::orient) { Text(if (scene.selected >= 0) "Orient" else "Orient all") }
-            // Undo / Redo (Ctrl+Z / Ctrl+Y), as arrows so the row fits a phone.
-            FilledTonalIconButton(enabled = !busy && scene.undoSteps.first > 0, onClick = { scene.undo() }) { Text("↶", fontSize = 22.sp) }
-            FilledTonalIconButton(enabled = !busy && scene.undoSteps.second > 0, onClick = { scene.undo(redo = true) }) { Text("↷", fontSize = 22.sp) }
-        }
-        // Orca's plate bar: pick the plate to slice, add one, delete the current one (with its objects).
+    private fun PlateBar() {
         Row(Modifier.padding(horizontal = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically) {
             for (p in 0 until scene.plateCount)
@@ -349,11 +346,94 @@ class MainActivity : ComponentActivity() {
             TextButton(enabled = !busy, onClick = { scene.addPlate() }) { Text("+ Plate") }
             if (scene.plateCount > 1) TextButton(enabled = !busy, onClick = { scene.deletePlate(scene.currentPlate) }) { Text("Delete plate") }
         }
-        // Orca's Move / Rotate / Scale gizmos (keys M, R, S) for the selection.
-        if (scene.selected >= 0) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(GIZMO_MOVE to "Move", GIZMO_ROTATE to "Rotate", GIZMO_SCALE to "Scale", GIZMO_FLATTEN to "Lay on face", GIZMO_CUT to "Cut", GIZMO_MEASURE to "Measure", GIZMO_SIMPLIFY to "Simplify", GIZMO_BOOLEAN to "Boolean", GIZMO_TEXT to "Text", GIZMO_SVG to "SVG", GIZMO_BRIM to "Brim ears").forEach { (g, label) ->
-                FilterChip(selected = scene.gizmo == g, onClick = { scene.showGizmo(g) }, label = { Text(label) })
+    }
+
+    /** Orca's gizmos (keys M, R, S, F, C, U…), for the selection. */
+    private val tools = listOf(GIZMO_MOVE to "Move", GIZMO_ROTATE to "Rotate", GIZMO_SCALE to "Scale", GIZMO_FLATTEN to "Lay on face",
+        GIZMO_CUT to "Cut", GIZMO_MEASURE to "Measure", GIZMO_SIMPLIFY to "Simplify", GIZMO_BOOLEAN to "Boolean", GIZMO_TEXT to "Text",
+        GIZMO_SVG to "SVG", GIZMO_BRIM to "Brim ears")
+
+    /** The strip under the 3D view: Orca's canvas toolbar in Prepare, the output actions in Preview, and Slice. */
+    @Composable
+    private fun BottomBar(save: () -> Unit, wide: Boolean) {
+        Surface(tonalElevation = 3.dp) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    if (!wide) {
+                        FilledTonalButton(onClick = { sheet = SHEET_SETTINGS }, contentPadding = PaddingValues(horizontal = 14.dp)) { Text("Settings") }
+                        if (tab == TAB_PREPARE)
+                            FilledTonalButton(onClick = { sheet = SHEET_OBJECTS }, contentPadding = PaddingValues(horizontal = 14.dp)) { Text("Objects") }
+                    }
+                    if (tab == TAB_PREPARE) {
+                        // Undo / Redo (Ctrl+Z / Ctrl+Y)
+                        FilledTonalIconButton(enabled = !busy && scene.undoSteps.first > 0, onClick = { scene.undo() }) { Text("↶", fontSize = 22.sp) }
+                        FilledTonalIconButton(enabled = !busy && scene.undoSteps.second > 0, onClick = { scene.undo(redo = true) }) { Text("↷", fontSize = 22.sp) }
+                        OutlinedButton(enabled = !busy && scene.objectCount > 0, onClick = ::arrange) { Text("Arrange") }
+                        OutlinedButton(enabled = !busy && scene.objectCount > 0, onClick = ::orient) { Text(if (scene.selected >= 0) "Orient" else "Orient all") }
+                        tools.forEach { (g, label) ->
+                            FilterChip(selected = scene.selected >= 0 && scene.gizmo == g, enabled = scene.selected >= 0,
+                                onClick = { scene.showGizmo(g) }, label = { Text(label) })
+                        }
+                    } else {
+                        OutlinedButton(enabled = canSend, onClick = save) { Text("Save G-code") }
+                        FilledTonalButton(enabled = canSend, onClick = { if (moonrakerUrl.isBlank()) connectionDialog = true else sendDialog = true }) { Text("Send") }
+                    }
+                }
+                Button(enabled = canSlice, onClick = ::slice) { Text("Slice") }
             }
+        }
+    }
+
+    /** The selection's tool controls, floating over the bottom of the 3D view so the model stays in sight. */
+    @Composable
+    private fun ToolCard(modifier: Modifier) {
+        val pose = scene.pose ?: return
+        var open by rememberSaveable { mutableStateOf(true) }
+        val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.38f).dp
+        Surface(modifier, shape = MaterialTheme.shapes.large, tonalElevation = 2.dp, shadowElevation = 6.dp) {
+            Column {
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(tools.firstOrNull { it.first == scene.gizmo }?.second ?: "Object", Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleSmall)
+                    TextButton(onClick = { open = !open }) { Text(if (open) "▾" else "▴", fontSize = 18.sp) }
+                    TextButton(onClick = { scene.select(-1) }) { Text("✕", fontSize = 18.sp) }
+                }
+                if (open) Column(Modifier.heightIn(max = maxHeight).verticalScroll(rememberScrollState()).padding(start = 8.dp, end = 8.dp, bottom = 8.dp)) {
+                    ToolPanel(pose)
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun ToolPanel(pose: Pose) = when (scene.gizmo) {
+        GIZMO_CUT -> CutPanel(scene)
+        GIZMO_MEASURE -> MeasurePanel(scene)
+        GIZMO_SIMPLIFY -> SimplifyPanel(scene)
+        GIZMO_BOOLEAN -> BooleanPanel(scene)
+        GIZMO_TEXT -> TextPanel(scene)
+        GIZMO_SVG -> SvgPanel(scene)
+        GIZMO_BRIM -> BrimEarsPanel(scene)
+        GIZMO_FLATTEN -> Column(Modifier.padding(8.dp)) {
+            Text("Tap a flat face of the object to put it on the bed.", style = MaterialTheme.typography.bodySmall)
+            scene.flattenError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        }
+        else -> ObjectPanel(scene, pose)
+    }
+
+    /** Status or slicing progress, a small bubble over the 3D view (tap to dismiss a message). */
+    @Composable
+    private fun StatusBubble(modifier: Modifier) {
+        if (progress == null && status.isEmpty()) return
+        // Results fade after a while; failures and the first-run hints (no model yet) stay until tapped.
+        androidx.compose.runtime.LaunchedEffect(status, progress == null) {
+            if (progress == null && scene.objectCount > 0 && !status.contains("fail", ignoreCase = true)) { delay(6000); status = "" }
+        }
+        Surface(modifier.clickable(enabled = progress == null) { status = "" }, shape = MaterialTheme.shapes.medium,
+            tonalElevation = 2.dp, shadowElevation = 4.dp) {
+            Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) { StatusLine() }
         }
     }
 
@@ -488,7 +568,7 @@ class MainActivity : ComponentActivity() {
 
     // ---- UI ----
 
-    /** Orca's layout on wide screens (sidebar + 3D view); on phones the sidebar is a pull-up sheet. */
+    /** The 3D view fills the screen; tablets add Orca's sidebar beside it, phones open settings as a sheet on demand. */
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun AppShell() {
@@ -515,11 +595,23 @@ class MainActivity : ComponentActivity() {
         }
         // One GL view for both layouts: moved, not recreated, when the layout switches (rotation, fold).
         val viewport = remember { movableContentOf { AndroidView(factory = { view }, modifier = Modifier.fillMaxSize()) } }
+        // The 3D view with what floats over it: plates on top, status and the tool's controls at the bottom.
+        val canvas = @Composable {
+            Box(Modifier.fillMaxSize()) {
+                viewport()
+                if (tab == TAB_PREVIEW) PreviewOverlay(!previewing) { action -> view.queueEvent { action(); view.requestRender() } }
+                if (tab == TAB_PREPARE && (scene.objectCount > 0 || scene.undoSteps.first > 0)) PlateBar()
+                Column(Modifier.align(Alignment.BottomStart).widthIn(max = 560.dp).padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!wide) StatusBubble(Modifier)
+                    if (tab == TAB_PREPARE) ToolCard(Modifier.fillMaxWidth())
+                }
+            }
+        }
 
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                // Tabs take the leftover width on phones; Open keeps its one line.
+                // Tabs take the leftover width on phones; File keeps its one line.
                 SingleChoiceSegmentedButtonRow(if (wide) Modifier else Modifier.weight(1f)) {
                     listOf("Prepare", "Preview", "Device").forEachIndexed { i, label ->
                         SegmentedButton(selected = tab == i, onClick = { tab = i }, shape = SegmentedButtonDefaults.itemShape(i, 3), icon = {}) { Text(label, maxLines = 1, softWrap = false) }
@@ -527,43 +619,29 @@ class MainActivity : ComponentActivity() {
                 }
                 if (wide) Spacer(Modifier.weight(1f))
                 FileMenu()
-                if (wide) ActionButtons(save)
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                if (wide) {
-                    Row(Modifier.fillMaxSize()) {
-                        Column(Modifier.width(360.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            StatusLine()
-                            SidebarContent()
-                        }
-                        Box(Modifier.weight(1f).fillMaxHeight()) {
-                            viewport()
-                            if (tab == TAB_PREVIEW) PreviewOverlay(!previewing) { action -> view.queueEvent { action(); view.requestRender() } }
-                            if (tab == TAB_PREPARE && (scene.objectCount > 0 || scene.undoSteps.first > 0)) PrepareToolbar()
-                        }
+                if (wide) Row(Modifier.fillMaxSize()) {
+                    // Tablets keep Orca's sidebar: it sits beside the model, not over it.
+                    Column(Modifier.width(360.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StatusLine()
+                        PresetsCard()
+                        if (tab == TAB_PREPARE) ObjectList(scene, !busy)
+                        ProcessSettings()
                     }
-                } else {
-                    BottomSheetScaffold(
-                        sheetPeekHeight = 136.dp,
-                        sheetContent = {
-                            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                ActionButtons(save)
-                                StatusLine()
-                                SidebarContent()
-                                Spacer(Modifier.padding(8.dp))
-                            }
-                        },
-                    ) { padding ->
-                        Box(Modifier.fillMaxSize().padding(bottom = padding.calculateBottomPadding())) {
-                            viewport()
-                            if (tab == TAB_PREVIEW) PreviewOverlay(!previewing) { action -> view.queueEvent { action(); view.requestRender() } }
-                            if (tab == TAB_PREPARE && (scene.objectCount > 0 || scene.undoSteps.first > 0)) PrepareToolbar()
-                        }
-                    }
-                }
+                    Box(Modifier.weight(1f).fillMaxHeight()) { canvas() }
+                } else canvas()
                 if (tab == TAB_DEVICE) DeviceTab(deviceUrl(moonrakerUrl), onSetup = { connectionDialog = true })
+            }
+            if (tab != TAB_DEVICE) BottomBar(save, wide)
+        }
+
+        // Phones: settings and the object list only when asked for, as a sheet the model shows above.
+        if (!wide && sheet != SHEET_NONE) ModalBottomSheet(onDismissRequest = { sheet = SHEET_NONE }) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (sheet == SHEET_SETTINGS) { PresetsCard(); ProcessSettings() } else ObjectList(scene, !busy)
             }
         }
 
@@ -607,15 +685,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    @Composable
-    private fun ActionButtons(save: () -> Unit) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(enabled = canSlice, onClick = ::slice) { Text("Slice") }
-            Button(enabled = canSend, onClick = { if (moonrakerUrl.isBlank()) connectionDialog = true else sendDialog = true }) { Text("Send") }
-            OutlinedButton(enabled = canSend, onClick = save, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("Save") }
-        }
-    }
-
     /** Orca's File menu, the parts that apply here: open a model or project, save the project. */
     @Composable
     private fun FileMenu() {
@@ -654,9 +723,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Printer, filament and process (Orca's sidebar top), then the selected object's panel. */
+    /** Printer, filament and process (Orca's sidebar top). */
     @Composable
-    private fun SidebarContent() {
+    private fun PresetsCard() {
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp)) {
                 PresetRow("Printer", presetNames[Native.PRINTER] ?: "Choose…", Native.PRINTER, !busy, ::pickPrinter)
@@ -664,32 +733,15 @@ class MainActivity : ComponentActivity() {
                 presetNames[Native.PROCESS]?.let { PresetRow("Process", it, Native.PROCESS, !busy) { pickPreset(Native.PROCESS, "Process") } }
             }
         }
-        if (tab == TAB_PREPARE) ObjectList(scene, !busy)
-        scene.pose?.let {
-            when (scene.gizmo) {
-                GIZMO_CUT -> CutPanel(scene)
-                GIZMO_MEASURE -> MeasurePanel(scene)
-                GIZMO_SIMPLIFY -> SimplifyPanel(scene)
-                GIZMO_BOOLEAN -> BooleanPanel(scene)
-                GIZMO_TEXT -> TextPanel(scene)
-                GIZMO_SVG -> SvgPanel(scene)
-                GIZMO_BRIM -> BrimEarsPanel(scene)
-                GIZMO_FLATTEN -> androidx.compose.material3.Card(androidx.compose.ui.Modifier.fillMaxWidth()) {
-                    androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(12.dp)) {
-                        Text("Lay on face", style = MaterialTheme.typography.titleSmall)
-                        Text("Tap a flat face of the object to put it on the bed.", style = MaterialTheme.typography.bodySmall)
-                        scene.flattenError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    }
-                }
-                else -> ObjectPanel(scene, it)
-            }
-        }
-        if (presetNames[Native.PROCESS] != null) {
-            // Orca shows the process settings right in the sidebar.
-            ModeSwitch(mode) { mode = it; prefs.edit().putInt("mode", it).apply() }
-            PresetActions(Native.PROCESS)
-            SettingsPanel(this, Native.PROCESS, mode, settingsRevision) { settingChanged(Native.PROCESS) }
-        }
+    }
+
+    /** Orca shows the process settings right in the sidebar. */
+    @Composable
+    private fun ProcessSettings() {
+        if (presetNames[Native.PROCESS] == null) return
+        ModeSwitch(mode) { mode = it; prefs.edit().putInt("mode", it).apply() }
+        PresetActions(Native.PROCESS)
+        SettingsPanel(this, Native.PROCESS, mode, settingsRevision) { settingChanged(Native.PROCESS) }
     }
 
     /** Printer or filament settings, full screen (Orca opens them from the edit icon next to the preset). */
@@ -726,7 +778,6 @@ class MainActivity : ComponentActivity() {
                 Text(if (dirty[type] > 0) "$value (modified)" else value, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     color = MaterialTheme.colorScheme.primary)
             }
-            // shortcut: switching presets drops unsaved edits without asking; add Orca's keep/discard/save dialog with user presets.
             if (type != Native.PROCESS && presetNames[type] != null) TextButton(enabled = enabled, onClick = { settingsDialog = type }) { Text("Edit") }
         }
     }
@@ -750,3 +801,6 @@ class MainActivity : ComponentActivity() {
 private const val TAB_PREPARE = 0
 private const val TAB_PREVIEW = 1
 private const val TAB_DEVICE = 2
+private const val SHEET_NONE = 0
+private const val SHEET_SETTINGS = 1
+private const val SHEET_OBJECTS = 2
