@@ -27,6 +27,7 @@
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/join.hpp>
 #include <mutex>
+#include <deque>
 #include <string>
 
 using namespace Slic3r;
@@ -36,6 +37,17 @@ extern Slic3r::PresetBundle *g_toggle_bundle; // config_toggles.cpp
 namespace {
 std::mutex g_mutex;
 Model g_model;
+// Undo/redo: whole-model snapshots, like Orca's Ctrl+Z/Ctrl+Y stack. g_mutex held.
+// shortcut: full copies capped by count; Orca's UndoRedo shares unchanged meshes and caps by memory. Upgrade for big models.
+constexpr size_t UNDO_LIMIT = 30;
+std::deque<Model> g_undo, g_redo;
+void push_undo()
+{
+    g_undo.push_back(g_model);
+    if (g_undo.size() > UNDO_LIMIT)
+        g_undo.pop_front();
+    g_redo.clear();
+}
 // Slicing progress, written by Orca's status callback (any thread), polled by the UI.
 std::mutex g_progress_mutex;
 int g_progress = 0;
@@ -324,13 +336,43 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_bed(JNIEnv *env, jclass)
     return arr;
 }
 
+// Snapshot before an edit made from Kotlin (pose changes); the other edits here take their own.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_snapshot(JNIEnv *, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    push_undo();
+}
+
+// Steps back (redo = false) or forward through the snapshots. Returns false when there is nothing to step to.
+JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_undo(JNIEnv *, jclass, jboolean redo)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    auto &from = redo ? g_redo : g_undo;
+    auto &to = redo ? g_undo : g_redo;
+    if (from.empty())
+        return JNI_FALSE;
+    to.push_back(std::move(g_model));
+    g_model = std::move(from.back());
+    from.pop_back();
+    return JNI_TRUE;
+}
+
+// "undo count\tredo count", for enabling the buttons.
+JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_undoState(JNIEnv *env, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return env->NewStringUTF((std::to_string(g_undo.size()) + '\t' + std::to_string(g_redo.size())).c_str());
+}
+
 // Loads STL/OBJ/3MF, centered on the bed. Returns the object count.
 JNIEXPORT jint JNICALL Java_app_orcadroid_Native_loadModel(JNIEnv *env, jclass, jstring path)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     try {
-        g_model = Model::read_from_file(to_string(env, path), nullptr, nullptr,
+        Model loaded = Model::read_from_file(to_string(env, path), nullptr, nullptr,
                                         LoadStrategy::LoadModel | LoadStrategy::AddDefaultInstances);
+        push_undo();
+        g_model = std::move(loaded);
         g_model.center_instances_around_point(bed_center());
         for (ModelObject *mo : g_model.objects)
             mo->ensure_on_bed();
@@ -491,6 +533,7 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_deleteObject(JNIEnv *env, jclas
     std::lock_guard<std::mutex> lock(g_mutex);
     if (obj < 0 || size_t(obj) >= g_model.objects.size())
         return throw_java(env, "Bad object index");
+    push_undo();
     g_model.delete_object(size_t(obj));
 }
 
@@ -502,6 +545,7 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_duplicateObject(JNIEnv *env, jc
         throw_java(env, "Bad object index");
         return -1;
     }
+    push_undo();
     ModelObject *copy = g_model.add_object(*g_model.objects[obj]);
     ModelInstance &mi = *copy->instances.front();
     mi.set_offset(mi.get_offset() + Vec3d(10., 10., 0.));
@@ -515,6 +559,7 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_duplicateObject(JNIEnv *env, jc
 JNIEXPORT jint JNICALL Java_app_orcadroid_Native_arrange(JNIEnv *env, jclass)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
+    push_undo();
     try {
         const DynamicPrintConfig config = current_config();
         Print print;
@@ -581,6 +626,7 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_orient(JNIEnv *env, jclass, jin
     std::lock_guard<std::mutex> lock(g_mutex);
     if (obj >= int(g_model.objects.size()))
         return throw_java(env, "Bad object index");
+    push_undo();
     try {
         const DynamicPrintConfig config = current_config();
         orientation::OrientMeshs selected, unselected;

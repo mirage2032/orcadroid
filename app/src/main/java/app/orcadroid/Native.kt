@@ -118,6 +118,15 @@ object Native {
     /** Orca's auto-orient of object [obj], or of all objects when -1. */
     @JvmStatic external fun orient(obj: Int)
 
+    /** Saves the model on the undo stack before a pose edit (the other edits save it themselves). */
+    @JvmStatic external fun snapshot()
+
+    /** Orca's Undo (Ctrl+Z), or Redo (Ctrl+Y) with [redo]; false when there is nothing to step to. */
+    @JvmStatic external fun undo(redo: Boolean): Boolean
+
+    /** "undo count\tredo count". */
+    @JvmStatic external fun undoState(): String
+
     /** Returns the index of the copy. */
     @JvmStatic external fun duplicateObject(obj: Int): Int
 }

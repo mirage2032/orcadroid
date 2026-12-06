@@ -30,6 +30,8 @@ import androidx.compose.material3.BottomSheetScaffold
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.ui.unit.sp
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -289,6 +291,9 @@ class MainActivity : ComponentActivity() {
         Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilledTonalButton(enabled = !busy, onClick = ::arrange) { Text("Arrange") }
             FilledTonalButton(enabled = !busy, onClick = ::orient) { Text(if (scene.selected >= 0) "Orient" else "Orient all") }
+            // Undo / Redo (Ctrl+Z / Ctrl+Y), as arrows so the row fits a phone.
+            FilledTonalIconButton(enabled = !busy && scene.undoSteps.first > 0, onClick = { scene.undo() }) { Text("↶", fontSize = 22.sp) }
+            FilledTonalIconButton(enabled = !busy && scene.undoSteps.second > 0, onClick = { scene.undo(redo = true) }) { Text("↷", fontSize = 22.sp) }
         }
     }
 
@@ -354,6 +359,8 @@ class MainActivity : ComponentActivity() {
         val handled = when {
             event.isCtrlPressed -> when (keyCode) {
                 KeyEvent.KEYCODE_O -> { openFile(); true }
+                KeyEvent.KEYCODE_Z -> { if (!busy) scene.undo(redo = event.isShiftPressed); true }
+                KeyEvent.KEYCODE_Y -> { if (!busy) scene.undo(redo = true); true }
                 KeyEvent.KEYCODE_R -> { slice(); true }
                 KeyEvent.KEYCODE_C -> { copied = scene.selected; true }
                 KeyEvent.KEYCODE_V -> { if (copied in 0 until scene.objectCount) scene.reload(select = Native.duplicateObject(copied)); true }
@@ -436,7 +443,7 @@ class MainActivity : ComponentActivity() {
                         Box(Modifier.weight(1f).fillMaxHeight()) {
                             viewport()
                             if (tab == TAB_PREVIEW) PreviewOverlay(!previewing) { action -> view.queueEvent { action(); view.requestRender() } }
-                            if (tab == TAB_PREPARE && scene.objectCount > 0) PrepareToolbar()
+                            if (tab == TAB_PREPARE && (scene.objectCount > 0 || scene.undoSteps.first > 0)) PrepareToolbar()
                         }
                     }
                 } else {
@@ -455,7 +462,7 @@ class MainActivity : ComponentActivity() {
                         Box(Modifier.fillMaxSize().padding(bottom = padding.calculateBottomPadding())) {
                             viewport()
                             if (tab == TAB_PREVIEW) PreviewOverlay(!previewing) { action -> view.queueEvent { action(); view.requestRender() } }
-                            if (tab == TAB_PREPARE && scene.objectCount > 0) PrepareToolbar()
+                            if (tab == TAB_PREPARE && (scene.objectCount > 0 || scene.undoSteps.first > 0)) PrepareToolbar()
                         }
                     }
                 }

@@ -21,7 +21,22 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     var revision by mutableIntStateOf(0)
         private set
 
-    fun changed() { revision++ }
+    /** Steps available on the undo and redo stacks. */
+    var undoSteps by mutableStateOf(0 to 0)
+        private set
+    private var lastPoseEdit = 0L
+    private var lastPoseObject = -1
+
+    fun changed() {
+        revision++
+        val (u, r) = Native.undoState().split('\t')
+        undoSteps = u.toInt() to r.toInt()
+    }
+
+    /** Orca's Undo / Redo; keeps the selection when the object still exists. */
+    fun undo(redo: Boolean = false) {
+        if (Native.undo(redo)) reload(select = selected)
+    }
 
     /** Rebuilds the scene from the native model (after load, delete, duplicate). */
     fun reload(select: Int = -1) {
@@ -57,6 +72,12 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     fun applyPose(p: Pose, allowSink: Boolean = false) {
         val i = selected
         if (i < 0) return
+        // One undo step per drag, held key or burst of field edits, like Orca's one snapshot per gizmo drag.
+        // shortcut: gestures are told apart by a 0.5 s pause; pass explicit gesture start/end if that splits or merges steps.
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastPoseEdit > 500 || i != lastPoseObject) Native.snapshot()
+        lastPoseEdit = now
+        lastPoseObject = i
         val state = Native.setInstance(i, p.x, p.y, p.z, p.rx, p.ry, p.rz, p.scale, allowSink)
         renderer.setState(i, state)
         // Keep the caller's angles: re-deriving Euler angles from the matrix can flip between equivalent forms.
