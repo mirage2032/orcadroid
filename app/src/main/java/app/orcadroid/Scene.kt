@@ -42,6 +42,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         renderer.gizmo = g
         if (g == GIZMO_CUT) resetCut() else renderer.cutPlane = null
         if (g != GIZMO_TEXT) textTarget = -1
+        if (g != GIZMO_SVG) svgTarget = -1
         clearMeasure()
         redraw()
     }
@@ -110,6 +111,61 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         textTarget = vol
         textEdits = 0
         textError = null
+    }
+
+    /** Opens text or SVG volume [vol] in its tool (object-list rows do this, as in Orca). */
+    fun editEmboss(vol: Int) {
+        if (Native.getSvg(selected, vol).isNotEmpty()) editSvg(vol) else editText(vol)
+    }
+
+    /** SVG tool: options, the SVG part being edited (-1: a tap adds one), like the text tool. */
+    var svgSpec by mutableStateOf(SvgSpec())
+    var svgError by mutableStateOf<String?>(null)
+    var svgTarget by mutableIntStateOf(-1)
+        private set
+    private var svgEdits = 0
+
+    fun svgTap(px: Float, py: Float) {
+        val (o, d) = renderer.ray(px, py)
+        val i = selected
+        val hit = Native.pickVolume(o[0], o[1], o[2], d[0], d[1], d[2])
+        if (hit[0] == i && Native.getSvg(i, hit[1]).isNotEmpty()) { if (hit[1] != svgTarget) editSvg(hit[1]); return }
+        val v0 = svgTarget
+        svgError = runCatching {
+            if (v0 >= 0) Native.moveText(i, v0, o[0], o[1], o[2], d[0], d[1], d[2]) // the open SVG moves to the tap
+            else {
+                val s = svgSpec
+                if (s.path.isEmpty()) error("Choose an SVG file first")
+                val v = Native.addSvg(i, s.path, s.floats(), s.type, o[0], o[1], o[2], d[0], d[1], d[2])
+                svgSpec = SvgSpec.of(Native.getSvg(i, v)) // shows its real width
+                svgTarget = v
+                svgEdits = 1 // its creation was the undo step
+            }
+            reload(select = i)
+        }.exceptionOrNull()?.message
+    }
+
+    fun editSvg(vol: Int) {
+        val r = Native.getSvg(selected, vol)
+        if (r.isEmpty()) return
+        if (gizmo != GIZMO_SVG) showGizmo(GIZMO_SVG)
+        svgSpec = SvgSpec.of(r)
+        svgTarget = vol
+        svgEdits = 0
+        svgError = null
+    }
+
+    fun newSvg() { svgTarget = -1; svgError = null }
+
+    fun updateSvgSpec(s: SvgSpec) {
+        svgSpec = s
+        val v = svgTarget
+        if (v < 0) return
+        val i = selected
+        svgError = runCatching {
+            Native.updateSvg(i, v, s.path, s.floats(), s.type, svgEdits++ == 0)
+            reload(select = i)
+        }.exceptionOrNull()?.message
     }
 
     /** Stops editing: the next tap adds new text. */
@@ -252,7 +308,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     fun select(i: Int) {
         // Picking an object on another plate makes that plate current, as in Orca.
         if (i >= 0) Native.objectPlate(i).let { p -> if (p >= 0 && p != currentPlate) selectPlate(p, frame = false) }
-        if (i != selected) { endSimplifyPreview(); textTarget = -1 }
+        if (i != selected) { endSimplifyPreview(); textTarget = -1; svgTarget = -1 }
         selected = i
         renderer.selected = i
         pose = if (i >= 0) poseOf(renderer.state(i)) else null
@@ -308,6 +364,7 @@ const val GIZMO_MEASURE = 4
 const val GIZMO_SIMPLIFY = 5
 const val GIZMO_BOOLEAN = 6
 const val GIZMO_TEXT = 7
+const val GIZMO_SVG = 8
 
 /** Orca's emboss style as the text tool edits it; defaults are Orca's (10 mm text, 1 mm deep, a part, centred). */
 data class TextSpec(val text: String = "Text", val font: String = defaultFont(), val size: Float = 10f, val depth: Float = 1f,
@@ -334,4 +391,16 @@ fun systemFonts(): List<java.io.File> =
 fun defaultFont(): String = systemFonts().let { fonts ->
     (fonts.firstOrNull { it.name == "Roboto-Regular.ttf" } ?: fonts.firstOrNull { it.name.startsWith("Roboto") } ?: fonts.firstOrNull())
         ?.path ?: "/system/fonts/Roboto-Regular.ttf"
+}
+
+/** Orca's SVG tool options: width 0 means the file's own size; Orca's default depth is 10 mm. */
+data class SvgSpec(val path: String = "", val width: Float = 0f, val depth: Float = 10f, val angle: Float = 0f, val type: Int = 0) {
+    fun floats() = floatArrayOf(width, depth, angle)
+
+    companion object {
+        fun of(r: Array<String>): SvgSpec {
+            val v = r[1].split('\t')
+            return SvgSpec(r[0], v[0].toFloat(), v[1].toFloat(), v[2].toFloat(), v[3].toInt())
+        }
+    }
 }

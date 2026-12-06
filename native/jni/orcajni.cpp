@@ -10,6 +10,7 @@
 #include "libslic3r/Measure.hpp"
 #include "libslic3r/Emboss.hpp"
 #include "libslic3r/EmbossShape.hpp"
+#include "libslic3r/NSVGUtils.hpp"
 #include "libslic3r/TextConfiguration.hpp"
 #include <boost/nowide/convert.hpp>
 #include "libslic3r/MeshBoolean.hpp"
@@ -1195,6 +1196,17 @@ static TextArgs text_args(JNIEnv *env, jstring text, jstring font, jfloatArray f
     return {to_string(env, text), to_string(env, font), fv[0], fv[1], fv[2], fv[3], fv[4], iv[0], iv[1], iv[2], iv[3]};
 }
 
+// EmbossJob's try_create_mesh projection: SAFE_SURFACE_OFFSET 0.015 mm; a raised part starts just under the
+// surface, an engraving reaches down.
+static TriangleMesh emboss_mesh(const ExPolygons &shapes, const EmbossShape &shape, int type)
+{
+    const double depth = shape.projection.depth;
+    const double offset = type == int(ModelVolumeType::MODEL_PART) ? -0.015 : 0.015 - depth;
+    Emboss::ProjectTransform project(std::make_unique<Emboss::ProjectZ>(depth / shape.scale),
+                                     Eigen::Translation<double, 3>(0., 0., offset) * Eigen::Scaling(shape.scale));
+    return TriangleMesh(Emboss::polygons2model(shapes, project));
+}
+
 // The text's mesh in its own coordinates, as EmbossJob's try_create_mesh makes it (one shape, no per-glyph
 // projection), plus the style and shape Orca stores on the volume. Empty mesh and an error message on failure.
 static TriangleMesh text_mesh(const TextArgs &t, EmbossStyle &style, EmbossShape &shape, std::string &error)
@@ -1226,12 +1238,7 @@ static TriangleMesh text_mesh(const TextArgs &t, EmbossStyle &style, EmbossShape
     const ExPolygons shapes = union_with_delta(shape, Emboss::UNION_DELTA, Emboss::UNION_MAX_ITERATIN);
     if (shapes.empty())
         return error = "The font has no shapes for this text", TriangleMesh();
-    // EmbossJob: SAFE_SURFACE_OFFSET 0.015 mm; a raised part starts just under the surface, an engraving reaches down.
-    const double depth = shape.projection.depth;
-    const double offset = t.type == int(ModelVolumeType::MODEL_PART) ? -0.015 : 0.015 - depth;
-    Emboss::ProjectTransform project(std::make_unique<Emboss::ProjectZ>(depth / shape.scale),
-                                     Eigen::Translation<double, 3>(0., 0., offset) * Eigen::Scaling(shape.scale));
-    TriangleMesh mesh(Emboss::polygons2model(shapes, project));
+    TriangleMesh mesh = emboss_mesh(shapes, shape, t.type);
     if (mesh.empty())
         error = "The text gave an empty shape";
     return mesh;
@@ -1280,8 +1287,8 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_moveText(JNIEnv *env, jclass, j
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (obj < 0 || size_t(obj) >= g_model.objects.size() || vol < 0 || size_t(vol) >= g_model.objects[obj]->volumes.size() ||
-        !g_model.objects[obj]->volumes[vol]->text_configuration)
-        return throw_java(env, "Not a text part");
+        !g_model.objects[obj]->volumes[vol]->emboss_shape)
+        return throw_java(env, "Not a text or SVG part");
     const std::optional<Transform3d> surface = surface_at(Vec3d(ox, oy, oz), Vec3d(dx, dy, dz), obj, {obj, vol});
     if (!surface)
         return throw_java(env, "Tap on the selected object where the text goes");
@@ -1359,6 +1366,163 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_updateText(JNIEnv *env, jclass,
     mo.invalidate_bounding_box();
     if (v.is_model_part())
         mo.ensure_on_bed();
+}
+
+// ---- SVG emboss (Orca's GLGizmoSVG): the paths of an SVG file as a part, negative part or modifier on the tapped
+// surface, made as GLGizmoSVG's select_shape (nanosvg, 0.1 mm tesselation, 10 mm deep by default) and EmbossJob.
+// shortcut: size is one width with the aspect ratio kept, applied through the shape's scale (Orca scales the volume and
+// can unlock the ratio); no mirror, "use surface" or distance from surface.
+static int unique_svg_number = 0;
+
+// Shapes of the SVG at path; empty with an error message when it can't be used (Orca's messages).
+static bool svg_shape(const std::string &path, EmbossShape &shape, std::string &error)
+{
+    EmbossShape::SvgFile svg;
+    svg.path = path;
+    if (!boost::filesystem::exists(path))
+        return error = "File does NOT exist (" + path + ").", false;
+    if (init_image(svg) == nullptr)
+        return error = "Nano SVG parser can't load from file (" + path + ").", false;
+    const double tol_mm = .1; // GLGizmoSVG get_tesselation_tolerance(1.)
+    NSVGLineParams params{tol_mm * tol_mm / SCALING_FACTOR / SCALING_FACTOR};
+    shape.shapes_with_ids = create_shape_with_ids(*svg.image, params); // centred, as Orca uses SVGs
+    shape.final_shape = {};                                           // union_with_delta's cache of the old shapes
+    if (shape.shapes_with_ids.empty())
+        return error = "SVG file does NOT contain a single path to be embossed (" + path + ").", false;
+    // Orca gives the SVG its place in a project 3MF when saving the project (Plater create_unique_3mf_filepath).
+    svg.path_in_3mf = "3D/" + boost::filesystem::path(path).stem().string() + "_" + std::to_string(++unique_svg_number) + ".svg";
+    shape.svg_file = std::move(svg);
+    return true;
+}
+
+// A loaded 3MF brings the SVG's data but not its shapes: parse them again from it, as GLGizmoSVG does on opening.
+static void ensure_svg_shapes(EmbossShape &es)
+{
+    if (!es.shapes_with_ids.empty() || !es.svg_file)
+        return;
+    if (NSVGimage *image = init_image(*es.svg_file)) {
+        const double tol_mm = .1;
+        es.shapes_with_ids = create_shape_with_ids(*image, NSVGLineParams{tol_mm * tol_mm / SCALING_FACTOR / SCALING_FACTOR});
+        es.final_shape = {};
+    }
+}
+
+// SVG options: f = width mm (0 for the file's own size), depth mm, rotation (clockwise degrees); type.
+static TriangleMesh svg_mesh(EmbossShape &shape, const float *f, int type, std::string &error)
+{
+    shape.projection.depth = std::clamp(double(f[1]), 0.01, 1e4);
+    shape.scale = SCALING_FACTOR;
+    ExPolygons shapes = union_with_delta(shape, Emboss::UNION_DELTA, Emboss::UNION_MAX_ITERATIN);
+    if (shapes.empty())
+        return error = "SVG file does NOT contain a single path to be embossed.", TriangleMesh();
+    const double natural = get_extents(shapes).size().x() * SCALING_FACTOR;
+    if (f[0] > 0.f && natural > 0.)
+        shape.scale = SCALING_FACTOR * std::clamp(double(f[0]), 0.1, 1e4) / natural;
+    return emboss_mesh(shapes, shape, type);
+}
+
+static void write_svg(ModelVolume &v, const EmbossShape &shape)
+{
+    v.name = boost::filesystem::path(shape.svg_file->path).stem().string();
+    v.emboss_shape = shape;
+    v.text_configuration.reset();
+}
+
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_addSvg(JNIEnv *env, jclass, jint obj, jstring jpath, jfloatArray jf, jint type,
+                                                        jfloat ox, jfloat oy, jfloat oz, jfloat dx, jfloat dy, jfloat dz)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    float f[3];
+    env->GetFloatArrayRegion(jf, 0, 3, f);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size())
+        return throw_java(env, "Bad object index"), -1;
+    const std::optional<Transform3d> surface = surface_at(Vec3d(ox, oy, oz), Vec3d(dx, dy, dz), obj);
+    if (!surface)
+        return throw_java(env, "Tap on the selected object where the SVG goes"), -1;
+    EmbossShape shape;
+    std::string error;
+    if (!svg_shape(to_string(env, jpath), shape, error))
+        return throw_java(env, error.c_str()), -1;
+    TriangleMesh mesh = svg_mesh(shape, f, type, error);
+    if (mesh.empty())
+        return throw_java(env, error.empty() ? "The SVG gave an empty shape" : error.c_str()), -1;
+    ModelObject &mo = *g_model.objects[obj];
+    push_undo();
+    ModelVolume *v = mo.add_volume(std::move(mesh), ModelVolumeType(type), false);
+    v->calculate_convex_hull();
+    v->config.set_key_value("extruder", new ConfigOptionInt(0));
+    v->source.is_from_builtin_objects = true;
+    v->set_transformation(mo.instances.front()->get_matrix().inverse() * *surface);
+    set_text_angle(*v, mo, f[2]);
+    write_svg(*v, shape);
+    mo.invalidate_bounding_box();
+    if (type == int(ModelVolumeType::MODEL_PART))
+        mo.ensure_on_bed();
+    return jint(mo.volumes.size() - 1);
+}
+
+// Rebuilds SVG volume vol with new options; path empty keeps its file. snapshot: take an undo step first.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_updateSvg(JNIEnv *env, jclass, jint obj, jint vol, jstring jpath, jfloatArray jf,
+                                                           jint type, jboolean snapshot)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    float f[3];
+    env->GetFloatArrayRegion(jf, 0, 3, f);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size() || vol < 0 || size_t(vol) >= g_model.objects[obj]->volumes.size())
+        return throw_java(env, "Not an SVG part");
+    ModelObject &mo = *g_model.objects[obj];
+    ModelVolume &v = *mo.volumes[vol];
+    if (!v.emboss_shape || !v.emboss_shape->svg_file)
+        return throw_java(env, "Not an SVG part");
+    EmbossShape shape = *v.emboss_shape;
+    ensure_svg_shapes(shape);
+    std::string error;
+    const std::string path = to_string(env, jpath);
+    if (!path.empty() && path != shape.svg_file->path && !svg_shape(path, shape, error))
+        return throw_java(env, error.c_str());
+    TriangleMesh mesh = svg_mesh(shape, f, type, error);
+    if (mesh.empty())
+        return throw_java(env, error.empty() ? "The SVG gave an empty shape" : error.c_str());
+    if (snapshot)
+        push_undo();
+    v.set_mesh(std::move(mesh));
+    v.set_new_unique_id();
+    v.calculate_convex_hull();
+    v.invalidate_convex_hull_2d();
+    if (int(v.type()) != type)
+        v.set_type(ModelVolumeType(type));
+    set_text_angle(v, mo, f[2]);
+    write_svg(v, shape);
+    mo.invalidate_bounding_box();
+    if (v.is_model_part())
+        mo.ensure_on_bed();
+}
+
+// An SVG volume's options: path, then "width depth rotation type" tab separated; empty if not an SVG.
+JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_getSvg(JNIEnv *env, jclass, jint obj, jint vol)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<std::string> out;
+    if (obj >= 0 && size_t(obj) < g_model.objects.size() && vol >= 0 && size_t(vol) < g_model.objects[obj]->volumes.size()) {
+        const ModelObject &mo = *g_model.objects[obj];
+        const ModelVolume &v = *mo.volumes[vol];
+        if (v.emboss_shape && v.emboss_shape->svg_file && !v.text_configuration) {
+            EmbossShape es = *v.emboss_shape;
+            ensure_svg_shapes(es);
+            const double width = get_extents(es.shapes_with_ids).size().x() * es.scale;
+            const double angle = -text_angle(mo.instances.front()->get_matrix() * v.get_matrix()) * 180. / M_PI;
+            std::ostringstream ss;
+            ss << width << '\t' << es.projection.depth << '\t' << angle << '\t' << int(v.type());
+            out = {es.svg_file->path, ss.str()};
+        }
+    }
+    jobjectArray arr = env->NewObjectArray(jsize(out.size()), env->FindClass("java/lang/String"), nullptr);
+    for (size_t k = 0; k < out.size(); ++k) {
+        jstring js = env->NewStringUTF(out[k].c_str());
+        env->SetObjectArrayElement(arr, jsize(k), js);
+        env->DeleteLocalRef(js);
+    }
+    return arr;
 }
 
 // A text volume's options in TextArgs order: text, font, then "size depth boldness skew angle char_gap line_gap

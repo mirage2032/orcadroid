@@ -210,6 +210,19 @@ object Native {
     /** Moves text volume [vol] to where the world ray meets [obj], keeping its rotation (Orca's surface drag). */
     @JvmStatic external fun moveText(obj: Int, vol: Int, ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float)
 
+    /**
+     * Orca's SVG emboss: the SVG file [path] as a new volume of [type] on [obj] where the world ray hits.
+     * [f]: width mm (0 = the file's own size), depth mm, rotation (clockwise degrees). Returns the volume index.
+     */
+    @JvmStatic external fun addSvg(obj: Int, path: String, f: FloatArray, type: Int,
+                                   ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float): Int
+
+    /** Rebuilds SVG volume [vol] (as addSvg; empty [path] keeps its file); [snapshot] takes an undo step first. */
+    @JvmStatic external fun updateSvg(obj: Int, vol: Int, path: String, f: FloatArray, type: Int, snapshot: Boolean)
+
+    /** SVG volume options: path, then "width depth rotation type" tab separated; empty if not an SVG. */
+    @JvmStatic external fun getSvg(obj: Int, vol: Int): Array<String>
+
     /** Object and volume the world ray hits first, -1 -1 for none. */
     @JvmStatic external fun pickVolume(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float): IntArray
 

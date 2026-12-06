@@ -96,7 +96,7 @@ fun ObjectList(scene: Scene, enabled: Boolean) {
                             .background(if (on) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = 0f))
                             .clickable(enabled = enabled) {
                                 if (!selected) scene.select(i); volume = if (on) -1 else vi
-                                if (!on) scene.editText(vi) // a text part opens in the text tool, as in Orca
+                                if (!on) scene.editEmboss(vi) // a text or SVG part opens in its tool, as in Orca
                             }
                             .padding(start = 32.dp, end = 12.dp, top = 2.dp, bottom = 2.dp),
                         verticalAlignment = Alignment.CenterVertically) {
