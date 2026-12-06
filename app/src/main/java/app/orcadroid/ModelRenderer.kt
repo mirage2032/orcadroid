@@ -220,6 +220,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
 
     /** Pixels covered by floating UI on the right (tool rail) and bottom (tool card); the camera centres on the rest. */
     @Volatile var insets = 0f to 0f
+    /** Dark theme: Orca's dark canvas. */
+    @Volatile var dark = false
 
     /** Preview tab: draw the sliced toolpaths (Orca's libvgcode) instead of the objects. */
     @Volatile var preview = false
@@ -292,7 +294,6 @@ class ModelRenderer : GLSurfaceView.Renderer {
         cubeVbo = upload(cubeMesh().also { cubeVertices = it.size / 6 })
         Native.previewSurfaceCreated()
         glEnable(GL_DEPTH_TEST)
-        glClearColor(0.92f, 0.92f, 0.94f, 1f)
     }
 
     override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) {
@@ -340,6 +341,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
             objs.map { it.vbo to it.vertexCount to it.state.copyOf(16) }
         }
         val vp = viewProj()
+        if (dark) glClearColor(0.17f, 0.18f, 0.19f, 1f) else glClearColor(0.92f, 0.92f, 0.94f, 1f)
         glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
         glUseProgram(program)
         val uMvp = glGetUniformLocation(program, "uMvp")
@@ -357,7 +359,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
         val identity = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
         glUniformMatrix4fv(uMvp, 1, false, vp, 0)
         glUniformMatrix4fv(uModel, 1, false, identity, 0)
-        glUniform3f(uColor, 0.55f, 0.55f, 0.6f)
+        if (dark) glUniform3f(uColor, 0.45f, 0.47f, 0.5f) else glUniform3f(uColor, 0.55f, 0.55f, 0.6f)
         glUniform1f(uLit, 0f)
         glBindBuffer(GL_ARRAY_BUFFER, bedVbo)
         glEnableVertexAttribArray(0)
@@ -365,7 +367,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
         glDisableVertexAttribArray(1)
         glVertexAttrib3f(1, 0f, 0f, 1f)
         glDrawArrays(GL_LINES, 0, currentPlateVertices)
-        glUniform3f(uColor, 0.75f, 0.75f, 0.8f) // other plates: lighter, like Orca's unselected plates
+        if (dark) glUniform3f(uColor, 0.3f, 0.31f, 0.33f) else glUniform3f(uColor, 0.75f, 0.75f, 0.8f) // other plates: lighter, like Orca's unselected plates
         glDrawArrays(GL_LINES, currentPlateVertices, bedLineVertices - currentPlateVertices)
 
         if (preview) {

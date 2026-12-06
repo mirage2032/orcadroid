@@ -25,7 +25,7 @@ private val dark = darkColorScheme(
     surfaceContainerHigh = Color(0xFF2E2F2F), surfaceContainerHighest = Color(0xFF393A3A),
 )
 
-/** Orca's look: teal accent, light or dark following the system. shortcut: the 3D view keeps its own light colours. */
+/** Orca's look: teal accent, light or dark following the system (the 3D view follows via ModelRenderer.dark). */
 @Composable
 fun OrcaTheme(content: @Composable () -> Unit) =
     MaterialTheme(colorScheme = if (isSystemInDarkTheme()) dark else light, content = content)

@@ -648,8 +648,11 @@ class MainActivity : ComponentActivity() {
             val right by androidx.compose.animation.core.animateFloatAsState(if (prepare) railW + pad else 0f, label = "insetRight")
             val bottom by androidx.compose.animation.core.animateFloatAsState(if (prepare && scene.pose != null) cardH + pad else 0f, label = "insetBottom")
             val insets = right to bottom
+            val dark = androidx.compose.foundation.isSystemInDarkTheme()
             androidx.compose.runtime.SideEffect {
-                if (scene.renderer.insets != insets) { scene.renderer.insets = insets; view.requestRender() }
+                if (scene.renderer.insets != insets || scene.renderer.dark != dark) {
+                    scene.renderer.insets = insets; scene.renderer.dark = dark; view.requestRender()
+                }
             }
             Box(Modifier.fillMaxSize()) {
                 viewport()
