@@ -1,0 +1,4 @@
+[submodule "native/OrcaSlicer"]
+	path = native/OrcaSlicer
+	url = https://github.com/SoftFever/OrcaSlicer.git
+	branch = main
