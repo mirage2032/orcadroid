@@ -31,6 +31,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.ui.unit.sp
@@ -302,6 +303,14 @@ class MainActivity : ComponentActivity() {
             // Undo / Redo (Ctrl+Z / Ctrl+Y), as arrows so the row fits a phone.
             FilledTonalIconButton(enabled = !busy && scene.undoSteps.first > 0, onClick = { scene.undo() }) { Text("↶", fontSize = 22.sp) }
             FilledTonalIconButton(enabled = !busy && scene.undoSteps.second > 0, onClick = { scene.undo(redo = true) }) { Text("↷", fontSize = 22.sp) }
+        }
+        // Orca's plate bar: pick the plate to slice, add one, delete the current one (with its objects).
+        Row(Modifier.padding(horizontal = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            for (p in 0 until scene.plateCount)
+                FilterChip(selected = p == scene.currentPlate, enabled = !busy, onClick = { scene.selectPlate(p) }, label = { Text("Plate ${p + 1}") })
+            TextButton(enabled = !busy, onClick = { scene.addPlate() }) { Text("+ Plate") }
+            if (scene.plateCount > 1) TextButton(enabled = !busy, onClick = { scene.deletePlate(scene.currentPlate) }) { Text("Delete plate") }
         }
         // Orca's Move / Rotate / Scale gizmos (keys M, R, S) for the selection.
         if (scene.selected >= 0) Row(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

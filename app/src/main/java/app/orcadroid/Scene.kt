@@ -61,21 +61,59 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         val n = Native.objectCount()
         for (i in 0 until n) renderer.add(Native.getMesh(i), Native.getVolumeOverlay(i), Native.getInstance(i))
         objectCount = n
+        refreshBed() // loads and arrange may change the plates
         changed()
         select(if (select in 0 until n) select else -1)
         if (select < 0) renderer.fitView()
         redraw()
     }
 
-    /** Takes the bed from the selected printer; frames it when the plate is empty. */
+    /** Number of plates and the current one (Orca slices the current plate). */
+    var plateCount by mutableIntStateOf(1)
+        private set
+    var currentPlate by mutableIntStateOf(0)
+        private set
+
+    /** Takes the plates from the native side (bed size from the selected printer); frames them when empty. */
     fun refreshBed() {
-        val b = Native.bed()
-        renderer.setBed(b[0], b[1], b[2], b[3])
+        val p = Native.plates()
+        plateCount = p[0].toInt()
+        currentPlate = p[1].toInt()
+        renderer.setPlates(List(plateCount) { i -> p.copyOfRange(2 + 4 * i, 6 + 4 * i) }, currentPlate)
         if (objectCount == 0) renderer.fitView()
         redraw()
     }
 
+    /** Makes [plate] current and frames it; G-code of another plate is no longer the one to send. */
+    fun selectPlate(plate: Int, frame: Boolean = true) {
+        if (plate == currentPlate) return
+        Native.selectPlate(plate)
+        refreshBed()
+        if (frame) frameCurrentPlate()
+        revision++
+    }
+
+    fun addPlate() {
+        Native.addPlate()
+        refreshBed()
+        frameCurrentPlate()
+        revision++
+    }
+
+    fun deletePlate(plate: Int) {
+        Native.deletePlate(plate)
+        reload()
+        frameCurrentPlate()
+    }
+
+    private fun frameCurrentPlate() {
+        renderer.fitPlate()
+        redraw()
+    }
+
     fun select(i: Int) {
+        // Picking an object on another plate makes that plate current, as in Orca.
+        if (i >= 0) Native.objectPlate(i).let { p -> if (p >= 0 && p != currentPlate) selectPlate(p, frame = false) }
         selected = i
         renderer.selected = i
         pose = if (i >= 0) poseOf(renderer.state(i)) else null

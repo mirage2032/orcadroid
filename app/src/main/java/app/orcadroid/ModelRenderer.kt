@@ -52,6 +52,10 @@ class ModelRenderer : GLSurfaceView.Renderer {
     private var program = 0
     private var bedVbo = 0
     private var bedLineVertices = 0
+    private var currentPlateVertices = 0 // the grid VBO starts with the current plate's lines
+    /** Every plate's area (min x, min y, max x, max y) and the current plate's index. */
+    private var plates = listOf(floatArrayOf(0f, 0f, 200f, 200f))
+    private var currentPlate = 0
     private var arrowVbo = 0
     private var arrowVertices = 0
     private var ringVbo = 0
@@ -195,9 +199,19 @@ class ModelRenderer : GLSurfaceView.Renderer {
         return Native.pick(o[0], o[1], o[2], d[0], d[1], d[2])
     }
 
-    fun setBed(minX: Float, minY: Float, maxX: Float, maxY: Float) = synchronized(lock) {
-        bed = floatArrayOf(minX, minY, maxX, maxY)
+    /** Orca's plates; the view frames and the preview sits on the [current] one. */
+    fun setPlates(areas: List<FloatArray>, current: Int) = synchronized(lock) {
+        plates = areas
+        currentPlate = current.coerceIn(0, areas.size - 1)
+        bed = areas[currentPlate]
         bedDirty = true
+    }
+
+    /** Frames the current plate. */
+    fun fitPlate(): Unit = synchronized(lock) {
+        refitOnResize = false
+        target[0] = (bed[0] + bed[2]) / 2; target[1] = (bed[1] + bed[3]) / 2; target[2] = 0f
+        distance = 1.9f * maxOf(bed[2] - bed[0], bed[3] - bed[1])
     }
 
     /** Frames all objects (or the bed when empty). */
@@ -247,7 +261,10 @@ class ModelRenderer : GLSurfaceView.Renderer {
         val toDraw = synchronized(lock) {
             if (bedDirty) {
                 if (bedVbo != 0) vbosToDelete += bedVbo
-                bedVbo = upload(gridLines(bed).also { bedLineVertices = it.size / 3 })
+                val cur = gridLines(plates[currentPlate])
+                val others = plates.filterIndexed { i, _ -> i != currentPlate }.map { gridLines(it) }
+                currentPlateVertices = cur.size / 3
+                bedVbo = upload((listOf(cur) + others).reduce { a, b -> a + b }.also { bedLineVertices = it.size / 3 })
                 bedDirty = false
             }
             vbosToDelete.forEach { glDeleteBuffers(1, intArrayOf(it), 0) }
@@ -288,10 +305,13 @@ class ModelRenderer : GLSurfaceView.Renderer {
         glVertexAttribPointer(0, 3, GL_FLOAT, false, 12, 0)
         glDisableVertexAttribArray(1)
         glVertexAttrib3f(1, 0f, 0f, 1f)
-        glDrawArrays(GL_LINES, 0, bedLineVertices)
+        glDrawArrays(GL_LINES, 0, currentPlateVertices)
+        glUniform3f(uColor, 0.75f, 0.75f, 0.8f) // other plates: lighter, like Orca's unselected plates
+        glDrawArrays(GL_LINES, currentPlateVertices, bedLineVertices - currentPlateVertices)
 
         if (preview) {
             val (view, proj) = viewAndProj()
+            // Print adds the plate origin back for the G-code processor (set_xy_offset): toolpaths already sit on their plate.
             Native.previewRender(view, proj)
             glBindVertexArray(0) // libvgcode leaves its own vertex array and program bound
             glEnable(GL_DEPTH_TEST)

@@ -56,6 +56,8 @@ target_include_directories(orcadroid PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/genera
     # LibVGCodeWrapper includes <../../src/libvgcode/...>, relative to a directory two levels below OrcaSlicer/.
     OrcaSlicer/src/libvgcode)
 target_compile_definitions(orcadroid PRIVATE ENABLE_OPENGL_ES)
+# Orca builds everything with signed char (OrcaSlicer/CMakeLists.txt); its headers rely on it (BuildVolume_Type : char = -1).
+target_compile_options(orcadroid PRIVATE -fsigned-char)
 target_link_libraries(orcadroid PRIVATE libvgcode EGL GLESv3)
 target_link_libraries(orcadroid PRIVATE orca_glue log)
 # 16 KB page-size devices (and Play) require it; NDK r27 still defaults to 4 KB.

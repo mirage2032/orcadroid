@@ -147,6 +147,19 @@ object Native {
     /** Object whose parts the world ray origin + t * dir hits first, or -1 (Orca picks by mesh). */
     @JvmStatic external fun pick(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float): Int
 
+    /** Plates: count, current index, then min x, min y, max x, max y of each (mm). */
+    @JvmStatic external fun plates(): FloatArray
+
+    @JvmStatic external fun addPlate()
+
+    /** Deletes the plate and its objects; throws for the last plate. */
+    @JvmStatic external fun deletePlate(plate: Int)
+
+    @JvmStatic external fun selectPlate(plate: Int)
+
+    /** Plate under the object, or -1. */
+    @JvmStatic external fun objectPlate(obj: Int): Int
+
     /** Position of volume [vol] of [obj] in world coordinates (mm). */
     @JvmStatic external fun getVolumePosition(obj: Int, vol: Int): FloatArray
 
