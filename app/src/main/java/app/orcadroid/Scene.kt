@@ -419,6 +419,8 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         if (i >= 0) Native.objectPlate(i).let { p -> if (p >= 0 && p != currentPlate) selectPlate(p, frame = false) }
         if (i != selected) { endSimplifyPreview(); textTarget = -1; svgTarget = -1 }
         if (gizmo == GIZMO_BRIM) refreshEarsFor(i)
+        // Deselecting ends the tool: the next selection starts with Move, as in Orca.
+        if (i < 0 && gizmo != GIZMO_MOVE) showGizmo(GIZMO_MOVE)
         selected = i
         renderer.selected = i
         pose = if (i >= 0) poseOf(renderer.state(i)) else null

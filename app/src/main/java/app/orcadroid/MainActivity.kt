@@ -12,6 +12,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -349,10 +354,49 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Orca's gizmos (keys M, R, S, F, C, U…), for the selection. */
-    private val tools = listOf(GIZMO_MOVE to "Move", GIZMO_ROTATE to "Rotate", GIZMO_SCALE to "Scale", GIZMO_FLATTEN to "Lay on face",
-        GIZMO_CUT to "Cut", GIZMO_MEASURE to "Measure", GIZMO_SIMPLIFY to "Simplify", GIZMO_BOOLEAN to "Boolean", GIZMO_TEXT to "Text",
-        GIZMO_SVG to "SVG", GIZMO_BRIM to "Brim ears")
+    /** Orca's gizmos (keys M, R, S, F, C, U…), for the selection, with Orca's toolbar icons. */
+    private class Tool(val gizmo: Int, val label: String, val icon: String)
+    private val tools = listOf(Tool(GIZMO_MOVE, "Move", "toolbar_move"), Tool(GIZMO_ROTATE, "Rotate", "toolbar_rotate"),
+        Tool(GIZMO_SCALE, "Scale", "toolbar_scale"), Tool(GIZMO_FLATTEN, "Lay on face", "toolbar_flatten"),
+        Tool(GIZMO_CUT, "Cut", "toolbar_cut"), Tool(GIZMO_MEASURE, "Measure", "toolbar_measure"),
+        Tool(GIZMO_SIMPLIFY, "Simplify", "reduce_triangles"), Tool(GIZMO_BOOLEAN, "Boolean", "toolbar_meshboolean"),
+        Tool(GIZMO_TEXT, "Text", "toolbar_text"), Tool(GIZMO_SVG, "SVG", "svg_part"), Tool(GIZMO_BRIM, "Brim ears", "toolbar_brimears"))
+    /** The tool card shows its controls; it starts folded on each new selection and opens when a tool is picked. */
+    private var toolCardOpen by mutableStateOf(false)
+
+    /** One icon of the tool rail; a long press names it. */
+    @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+    @Composable
+    private fun RailButton(icon: String, label: String, selected: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+        val ink = MaterialTheme.colorScheme.onSurface
+        val vector = remember(icon, ink) { SvgIcons.get(this, icon, ink) }
+        Box(Modifier.size(46.dp).clip(MaterialTheme.shapes.medium)
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent)
+            .combinedClickable(enabled = enabled, onLongClick = { status = label }, onClick = onClick),
+            contentAlignment = Alignment.Center) {
+            androidx.compose.material3.Icon(vector, label, Modifier.size(32.dp).alpha(if (enabled) 1f else 0.3f),
+                tint = androidx.compose.ui.graphics.Color.Unspecified)
+        }
+    }
+
+    /** Orca's canvas toolbar as a see-through rail on the right edge of the 3D view. */
+    @Composable
+    private fun ToolRail(modifier: Modifier) {
+        Surface(modifier, shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                RailButton("topbar_undo", "Undo", enabled = !busy && scene.undoSteps.first > 0) { scene.undo() }
+                RailButton("topbar_redo", "Redo", enabled = !busy && scene.undoSteps.second > 0) { scene.undo(redo = true) }
+                RailButton("toolbar_arrange", "Arrange", enabled = !busy && scene.objectCount > 0, onClick = ::arrange)
+                RailButton("toolbar_orient", if (scene.selected >= 0) "Orient" else "Orient all", enabled = !busy && scene.objectCount > 0, onClick = ::orient)
+                androidx.compose.material3.HorizontalDivider(Modifier.width(34.dp).padding(vertical = 4.dp))
+                tools.forEach { t ->
+                    RailButton(t.icon, t.label, selected = scene.selected >= 0 && scene.gizmo == t.gizmo, enabled = scene.selected >= 0) {
+                        scene.showGizmo(t.gizmo); toolCardOpen = true
+                    }
+                }
+            }
+        }
+    }
 
     /** The strip under the 3D view: Orca's canvas toolbar in Prepare, the output actions in Preview, and Slice. */
     @Composable
@@ -367,17 +411,7 @@ class MainActivity : ComponentActivity() {
                         if (tab == TAB_PREPARE)
                             FilledTonalButton(onClick = { sheet = SHEET_OBJECTS }, contentPadding = PaddingValues(horizontal = 14.dp)) { Text("Objects") }
                     }
-                    if (tab == TAB_PREPARE) {
-                        // Undo / Redo (Ctrl+Z / Ctrl+Y)
-                        FilledTonalIconButton(enabled = !busy && scene.undoSteps.first > 0, onClick = { scene.undo() }) { Text("↶", fontSize = 22.sp) }
-                        FilledTonalIconButton(enabled = !busy && scene.undoSteps.second > 0, onClick = { scene.undo(redo = true) }) { Text("↷", fontSize = 22.sp) }
-                        OutlinedButton(enabled = !busy && scene.objectCount > 0, onClick = ::arrange) { Text("Arrange") }
-                        OutlinedButton(enabled = !busy && scene.objectCount > 0, onClick = ::orient) { Text(if (scene.selected >= 0) "Orient" else "Orient all") }
-                        tools.forEach { (g, label) ->
-                            FilterChip(selected = scene.selected >= 0 && scene.gizmo == g, enabled = scene.selected >= 0,
-                                onClick = { scene.showGizmo(g) }, label = { Text(label) })
-                        }
-                    } else {
+                    if (tab == TAB_PREVIEW) {
                         OutlinedButton(enabled = canSend, onClick = save) { Text("Save G-code") }
                         FilledTonalButton(enabled = canSend, onClick = { if (moonrakerUrl.isBlank()) connectionDialog = true else sendDialog = true }) { Text("Send") }
                     }
@@ -391,14 +425,14 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun ToolCard(modifier: Modifier) {
         val pose = scene.pose ?: return
-        var open by rememberSaveable { mutableStateOf(true) }
+        val open = toolCardOpen
         val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.38f).dp
         Surface(modifier, shape = MaterialTheme.shapes.large, tonalElevation = 2.dp, shadowElevation = 6.dp) {
             Column {
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(tools.firstOrNull { it.first == scene.gizmo }?.second ?: "Object", Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleSmall)
-                    TextButton(onClick = { open = !open }) { Text(if (open) "▾" else "▴", fontSize = 18.sp) }
+                    Text(tools.firstOrNull { it.gizmo == scene.gizmo }?.label ?: "Object", Modifier.weight(1f).clickable { toolCardOpen = !open }
+                        .padding(vertical = 12.dp), style = MaterialTheme.typography.titleSmall)
+                    TextButton(onClick = { toolCardOpen = !open }) { Text(if (open) "▾" else "▴", fontSize = 18.sp) }
                     TextButton(onClick = { scene.select(-1) }) { Text("✕", fontSize = 18.sp) }
                 }
                 if (open) Column(Modifier.heightIn(max = maxHeight).verticalScroll(rememberScrollState()).padding(start = 8.dp, end = 8.dp, bottom = 8.dp)) {
@@ -594,6 +628,7 @@ class MainActivity : ComponentActivity() {
                 view.requestRender()
             }
         }
+        androidx.compose.runtime.LaunchedEffect(scene.selected) { toolCardOpen = false }
         // One GL view for both layouts: moved, not recreated, when the layout switches (rotation, fold).
         val viewport = remember { movableContentOf { AndroidView(factory = { view }, modifier = Modifier.fillMaxSize()) } }
         // The 3D view with what floats over it: plates on top, status and the tool's controls at the bottom.
@@ -603,7 +638,10 @@ class MainActivity : ComponentActivity() {
                 if (tab == TAB_PREVIEW) PreviewOverlay(!previewing) { action -> view.queueEvent { action(); view.requestRender() } }
                 if (tab == TAB_PREPARE && (scene.objectCount > 0 || scene.undoSteps.first > 0)) PlateBar()
                 if (tab == TAB_PREPARE && scene.selected >= 0 && scene.gizmo == GIZMO_MEASURE) MeasureLabels(scene)
-                Column(Modifier.align(Alignment.BottomStart).widthIn(max = 560.dp).padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (tab == TAB_PREPARE) ToolRail(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 6.dp, bottom = 8.dp))
+                // Left of the rail, so the two never overlap.
+                Column(Modifier.align(Alignment.BottomStart).widthIn(max = 560.dp).padding(start = 8.dp, top = 8.dp, bottom = 8.dp,
+                    end = if (tab == TAB_PREPARE) 66.dp else 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!wide) StatusBubble(Modifier)
                     if (tab == TAB_PREPARE) ToolCard(Modifier.fillMaxWidth())
                 }

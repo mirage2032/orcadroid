@@ -10,6 +10,7 @@ plugins {
 abstract class ProfilesZip : DefaultTask() {
     @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val profiles: DirectoryProperty
     @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val calib: DirectoryProperty
+    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val images: DirectoryProperty
     @get:OutputDirectory abstract val output: DirectoryProperty
 
     @TaskAction fun pack() {
@@ -29,12 +30,19 @@ abstract class ProfilesZip : DefaultTask() {
                 zip.closeEntry()
             }
         }
+        // Orca's toolbar icons, as plain assets (drawn by SvgIcons).
+        val icons = listOf("toolbar_move", "toolbar_rotate", "toolbar_scale", "toolbar_flatten", "toolbar_cut", "toolbar_measure",
+            "reduce_triangles", "toolbar_meshboolean", "toolbar_text", "svg_part", "toolbar_brimears", "toolbar_arrange",
+            "toolbar_orient", "topbar_undo", "topbar_redo")
+        out.resolve("icons").mkdirs()
+        icons.forEach { images.get().asFile.resolve("$it.svg").copyTo(out.resolve("icons/$it.svg")) }
     }
 }
 
 val profilesZip = tasks.register<ProfilesZip>("profilesZip") {
     profiles.set(rootProject.layout.projectDirectory.dir("native/OrcaSlicer/resources/profiles"))
     calib.set(rootProject.layout.projectDirectory.dir("native/OrcaSlicer/resources/calib"))
+    images.set(rootProject.layout.projectDirectory.dir("native/OrcaSlicer/resources/images"))
 }
 
 android {
