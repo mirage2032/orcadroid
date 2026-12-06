@@ -84,7 +84,22 @@ class MainActivity : ComponentActivity() {
     private var picker by mutableStateOf<Picker?>(null)
 
     /** A list to choose from; [onPick] runs on the main thread. */
-    private class Picker(val title: String, val items: List<String>, val onCancel: () -> Unit = {}, val onPick: (String) -> Unit)
+    private class Picker(val title: String, val rows: List<PickRow>, val onCancel: () -> Unit = {}, val onPick: (String) -> Unit)
+
+    /** One choice: drill-down labels (last one shown at the deepest level) and the value it picks. */
+    private data class PickRow(val path: List<String>, val value: String)
+
+    private fun flatRows(values: Array<String>) = values.map { PickRow(listOf(it), it) }
+
+    /** Printers: model, then nozzle. Filaments: brand, material, profile. Processes: one list. */
+    private fun presetRows(type: Int) = Native.presetRows(type).map { row ->
+        val (name, group, sub) = row.split('\t')
+        when (type) {
+            Native.PRINTER -> PickRow(listOf(group, sub), name)
+            Native.FILAMENT -> PickRow(listOf(group, sub, name), name)
+            else -> PickRow(listOf(name), name)
+        }
+    }
 
     private val presetKeys = listOf("printer", "filament", "process")
 
@@ -129,16 +144,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun pickPrinter() {
-        picker = Picker("Printer vendor", Native.listVendors().toList()) { vendor ->
+        picker = Picker("Printer maker", flatRows(Native.listVendors())) { vendor ->
             busy = true
             status = "Loading $vendor profiles…"
             lifecycleScope.launch {
                 val printers = withContext(Dispatchers.Default) { runCatching { Native.loadVendor(vendor) } }
                 busy = false
                 printers.onFailure { status = "Failed: ${it.message}"; restoreAfterCancel() }
-                printers.onSuccess { list ->
+                printers.onSuccess {
                     status = ""
-                    picker = Picker("$vendor printer", list.toList(), onCancel = ::restoreAfterCancel) { printer ->
+                    picker = Picker(vendor, presetRows(Native.PRINTER), onCancel = ::restoreAfterCancel) { printer ->
                         Native.selectPreset(Native.PRINTER, printer)
                         prefs.edit().putString("vendor", vendor).putString("printer", printer).apply()
                         refreshPresets()
@@ -159,7 +174,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun pickPreset(type: Int, title: String) {
-        picker = Picker(title, Native.presetNames(type).toList()) { name ->
+        picker = Picker(title, presetRows(type)) { name ->
             Native.selectPreset(type, name)
             refreshPresets()
         }
@@ -297,25 +312,50 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    /** Searchable list; vendors and filaments run to hundreds of entries. */
+    /** Drill-down list (maker > model > nozzle, brand > material > profile); levels with one choice are skipped. Search finds profiles at any level. */
     @Composable
     private fun PickerDialog(p: Picker) {
         var query by remember(p) { mutableStateOf("") }
+        var chosen by remember(p) { mutableStateOf(listOf<String>()) }
         val dismiss = { picker = null; p.onCancel() }
+        val depth = p.rows.maxOf { it.path.size }
+        // Follow single-choice levels down so nobody taps through a one-item list.
+        var path = chosen
+        fun options(prefix: List<String>) = p.rows.filter { it.path.take(prefix.size) == prefix }
+            .map { it.path[prefix.size] }.distinct()
+            .sortedWith(compareBy<String> { it != "Generic" }.thenBy(String.CASE_INSENSITIVE_ORDER) { it }) // Generic: the usual pick
+        while (path.size < depth - 1 && options(path).size == 1) path = path + options(path).single()
         Dialog(onDismissRequest = dismiss) {
             Card {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(p.title, style = MaterialTheme.typography.titleMedium)
+                    Text((listOf(p.title) + path).joinToString(" › "), style = MaterialTheme.typography.titleMedium)
                     OutlinedTextField(query, { query = it }, label = { Text("Search") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    val shown = p.items.filter { it.contains(query.trim(), ignoreCase = true) }
+                    val q = query.trim()
+                    // (label, row to pick or null to go one level deeper)
+                    val entries: List<Pair<String, PickRow?>> = if (q.isNotEmpty())
+                        p.rows.filter { it.value.contains(q, true) || it.path.any { l -> l.contains(q, true) } }
+                            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.value }).map { it.value to it }
+                    else options(path).map { label ->
+                        label to if (path.size == depth - 1) p.rows.first { it.path == path + label } else null
+                    }
                     LazyColumn(Modifier.heightIn(max = 480.dp)) {
-                        items(shown) { item ->
-                            TextButton(onClick = { picker = null; p.onPick(item) }, modifier = Modifier.fillMaxWidth()) {
-                                Text(item, modifier = Modifier.fillMaxWidth())
+                        items(entries) { (label, row) ->
+                            TextButton(onClick = {
+                                if (row != null) { picker = null; p.onPick(row.value) } else chosen = path + label
+                            }, modifier = Modifier.fillMaxWidth()) {
+                                Text(if (row == null) "$label  ›" else label, modifier = Modifier.fillMaxWidth())
                             }
                         }
                     }
-                    TextButton(onClick = dismiss, modifier = Modifier.align(Alignment.End)) { Text("Cancel") }
+                    Row(Modifier.align(Alignment.End)) {
+                        if (chosen.isNotEmpty() && q.isEmpty()) TextButton(onClick = {
+                            // Back past levels that were skipped automatically.
+                            var back = chosen.dropLast(1)
+                            while (back.isNotEmpty() && options(back.dropLast(1)).size == 1) back = back.dropLast(1)
+                            chosen = back
+                        }) { Text("Back") }
+                        TextButton(onClick = dismiss) { Text("Cancel") }
+                    }
                 }
             }
         }

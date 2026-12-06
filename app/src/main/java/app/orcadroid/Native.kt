@@ -24,6 +24,9 @@ object Native {
     /** Presets of [type] compatible with the selection, the selected one first. */
     @JvmStatic external fun presetNames(type: Int): Array<String>
 
+    /** Compatible presets of [type] as "name\tgroup\tsubgroup" (printer: model, nozzle; filament: brand, material). */
+    @JvmStatic external fun presetRows(type: Int): Array<String>
+
     /** Printable area min x, min y, max x, max y, then printable height (mm). */
     @JvmStatic external fun bed(): FloatArray
 

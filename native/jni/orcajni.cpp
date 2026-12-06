@@ -186,6 +186,40 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_presetNames(JNIEnv *env
     return to_java(env, out);
 }
 
+// Compatible system presets of a type as "name\tgroup\tsubgroup" rows, for a drill-down picker:
+// printers by model and nozzle variant, filaments by brand and material type, processes ungrouped.
+JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_presetRows(JNIEnv *env, jclass, jint type)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    PresetCollection *c = collection(type);
+    std::vector<std::string> out;
+    if (c == nullptr)
+        return to_java(env, out);
+    auto first = [](const DynamicPrintConfig &cfg, const char *key) {
+        if (const auto *v = cfg.option<ConfigOptionStrings>(key); v != nullptr && !v->values.empty())
+            return v->values.front();
+        if (const auto *v = cfg.option<ConfigOptionString>(key))
+            return v->value;
+        return std::string();
+    };
+    for (const Preset &p : *c) {
+        if (!p.is_system || !p.is_compatible)
+            continue;
+        std::string a, b;
+        if (type == 0) {
+            a = first(p.config, "printer_model");
+            b = first(p.config, "printer_variant");
+            if (!b.empty())
+                b += " mm nozzle";
+        } else if (type == 1) {
+            a = first(p.config, "filament_vendor");
+            b = first(p.config, "filament_type");
+        }
+        out.push_back(p.name + "\t" + (a.empty() ? "Other" : a) + "\t" + (b.empty() ? "Other" : b));
+    }
+    return to_java(env, out);
+}
+
 // Bed of the current config: printable_area bounding box min x, min y, max x, max y, then printable_height.
 JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_bed(JNIEnv *env, jclass)
 {
