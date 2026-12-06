@@ -273,14 +273,14 @@ class MainActivity : ComponentActivity() {
     private var calibrationDialog by mutableStateOf(false)
 
     /** Starts an Orca calibration test: a new project with its model and Orca's settings for it. */
-    private fun calibrate(test: Calibration, start: Double, end: Double, step: Double, resize: Boolean) {
+    private fun calibrate(test: Calibration, run: () -> Int) {
         busy = true
         status = "Preparing ${test.title}…"
         lifecycleScope.launch {
             startup.join()
             status = withContext(Dispatchers.Default) {
                 runCatching {
-                    Native.calibrate(test.mode, start, end, step, resize)
+                    run()
                     modelName = test.title.replace(' ', '_')
                     "${test.title}: slice and print it"
                 }.getOrElse { "Failed: ${it.message}" }
@@ -578,9 +578,11 @@ class MainActivity : ComponentActivity() {
                 DropdownMenuItem(text = { Text("Calibration…") }, onClick = { open = false; calibrationDialog = true })
             }
         }
-        if (calibrationDialog) CalibrationDialog(onDismiss = { calibrationDialog = false }) { test, start, end, step, resize ->
+        if (calibrationDialog) CalibrationDialog(onDismiss = { calibrationDialog = false },
+            onFlow = { type, pattern -> calibrationDialog = false; calibrate(Calibration.FLOW_RATE) { Native.calibrateFlow(type, pattern) } },
+        ) { test, mode, start, end, step, resize ->
             calibrationDialog = false
-            calibrate(test, start, end, step, resize)
+            calibrate(test) { Native.calibrate(mode, start, end, step, resize) }
         }
     }
 

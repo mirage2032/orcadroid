@@ -2575,6 +2575,168 @@ static void calib_vfa(Calib_Params params)
     g_calib = params;
 }
 
+
+// CalibUtils' update_speed_parameter / generate_max_speed_parameter_value: speeds capped by the filament's max
+// volumetric speed. shortcut: first extruder only (Orca indexes per extruder type and nozzle volume).
+static double max_speed_for(const DynamicPrintConfig &filament, float line_width, float layer_height, float nozzle)
+{
+    return filament.option<ConfigOptionFloats>("filament_max_volumetric_speed")->get_at(0) /
+           Flow(line_width, layer_height, nozzle).mm3_per_mm();
+}
+
+static void calib_flowrate(bool linear, int pass, InfillPattern pattern)
+{
+    const std::string dir = resources_dir() + "/calib/filament_flow/";
+    calib_load(dir + (linear ? (pass == 1 ? "Orca-LinearFlow.3mf" : "Orca-LinearFlow_fine.3mf")
+                             : (pass == 1 ? "flowrate-test-pass1.3mf" : "flowrate-test-pass2.3mf")));
+    auto *print_config = &g_bundle->prints.get_edited_preset().config;
+    auto *printer_config = &g_bundle->printers.get_edited_preset().config;
+    auto *filament_config = &g_bundle->filaments.get_edited_preset().config;
+    printer_config->set_key_value("resonance_avoidance", new ConfigOptionBool{false});
+    // adjust_settings_for_flowrate_calib
+    const float nozzle_diameter = float(printer_config->option<ConfigOptionFloats>("nozzle_diameter")->values[0]);
+    const float xy_scale = nozzle_diameter / 0.6f;
+    double first_layer_height = print_config->option<ConfigOptionFloat>("initial_layer_print_height")->value;
+    const double layer_height = nozzle_diameter / 2.0;
+    first_layer_height = std::max(first_layer_height, layer_height);
+    // Orca scales the selection (all test objects) as a group: sizes and their spacing.
+    const double zscale = (first_layer_height + 9 * layer_height) / 2;
+    const double s = xy_scale > 1.2f ? xy_scale : 1.0;
+    BoundingBoxf3 group;
+    for (const ModelObject *mo : g_model.objects)
+        group.merge(mo->instance_bounding_box(0));
+    const Vec3d c = group.center();
+    for (ModelObject *mo : g_model.objects) {
+        ModelInstance *inst = mo->instances.front();
+        inst->set_scaling_factor(inst->get_scaling_factor().cwiseProduct(Vec3d(s, s, zscale)));
+        const Vec3d o = inst->get_offset();
+        inst->set_offset(Vec3d(c.x() + (o.x() - c.x()) * s, c.y() + (o.y() - c.y()) * s, o.z()));
+    }
+    const double cur_flowrate = filament_config->option<ConfigOptionFloats>("filament_flow_ratio")->get_at(0);
+    const float infill_line_width = nozzle_diameter * 1.2f;
+    const double cap = max_speed_for(*filament_config, infill_line_width, float(layer_height), nozzle_diameter) /
+                       (linear ? (cur_flowrate + (pass == 2 ? 0.035 : 0.05)) / cur_flowrate : (pass == 1 ? 1.2 : 1));
+    auto capped = [&](const char *key) {
+        auto values = print_config->option<ConfigOptionFloatsNullable>(key)->values;
+        for (double &v : values)
+            v = std::floor(std::min(v, cap));
+        return new ConfigOptionFloatsNullable(values);
+    };
+    for (ModelObject *obj : g_model.objects) {
+        obj->ensure_on_bed();
+        auto &cfg = obj->config;
+        cfg.set_key_value("wall_loops", new ConfigOptionInt(1));
+        cfg.set_key_value("only_one_wall_top", new ConfigOptionBool(true));
+        cfg.set_key_value("thick_internal_bridges", new ConfigOptionBool(false));
+        cfg.set_key_value("enable_extra_bridge_layer", new ConfigOptionEnum<EnableExtraBridgeLayer>(eblDisabled));
+        cfg.set_key_value("internal_bridge_density", new ConfigOptionPercent(100));
+        cfg.set_key_value("sparse_infill_density", new ConfigOptionPercent(35));
+        cfg.set_key_value("min_width_top_surface", new ConfigOptionFloatOrPercent(100, true));
+        cfg.set_key_value("bottom_shell_layers", new ConfigOptionInt(2));
+        cfg.set_key_value("top_shell_layers", new ConfigOptionInt(5));
+        cfg.set_key_value("top_shell_thickness", new ConfigOptionFloat(0));
+        cfg.set_key_value("bottom_shell_thickness", new ConfigOptionFloat(0));
+        cfg.set_key_value("detect_thin_wall", new ConfigOptionBool(true));
+        cfg.set_key_value("filter_out_gap_fill", new ConfigOptionFloat(0));
+        cfg.set_key_value("sparse_infill_pattern", new ConfigOptionEnum<InfillPattern>(ipRectilinear));
+        cfg.set_key_value("top_surface_line_width", new ConfigOptionFloatOrPercent(infill_line_width, false));
+        cfg.set_key_value("internal_solid_infill_line_width", new ConfigOptionFloatOrPercent(infill_line_width, false));
+        cfg.set_key_value("top_surface_pattern", new ConfigOptionEnum<InfillPattern>(pattern));
+        const auto *top_solid_flow = dynamic_cast<const ConfigOptionFloatsNullable *>(cfg.option("top_solid_infill_flow_ratio"));
+        cfg.set_key_value("top_solid_infill_flow_ratio", new ConfigOptionFloatsNullable(top_solid_flow ? top_solid_flow->size() : 1, 1.0f));
+        cfg.set_key_value("infill_direction", new ConfigOptionFloat(45));
+        cfg.set_key_value("solid_infill_direction", new ConfigOptionFloat(135));
+        cfg.set_key_value("center_of_surface_pattern", new ConfigOptionEnum<CenterOfSurfacePattern>(CenterOfSurfacePattern::Each_Surface));
+        cfg.set_key_value("separated_infills", new ConfigOptionBool(false));
+        cfg.set_key_value("align_infill_direction_to_model", new ConfigOptionBool(true));
+        cfg.set_key_value("ironing_type", new ConfigOptionEnum<IroningType>(IroningType::NoIroning));
+        cfg.set_key_value("internal_solid_infill_speed", capped("internal_solid_infill_speed"));
+        cfg.set_key_value("top_surface_speed", capped("top_surface_speed"));
+        cfg.set_key_value("seam_slope_type", new ConfigOptionEnum<SeamScarfType>(SeamScarfType::None));
+        cfg.set_key_value("gap_fill_target", new ConfigOptionEnum<GapFillTarget>(GapFillTarget::gftNowhere));
+        cfg.set_key_value("calib_flowrate_topinfill_special_order", new ConfigOptionBool(true));
+        cfg.set_key_value("top_surface_fill_order", new ConfigOptionEnum<SurfaceFillOrder>(SurfaceFillOrder::Default));
+        // The flow offset is in the name: flowrate_<n>, with 'm' for minus.
+        std::string n = obj->name.size() > 9 ? obj->name.substr(9) : std::string();
+        if (!n.empty() && n[0] == 'm')
+            n[0] = '-';
+        float modifier = 1.0f;
+        try { modifier = std::stof(n); } catch (...) {}
+        cfg.set_key_value("print_flow_ratio", new ConfigOptionFloat(linear ? (cur_flowrate + modifier) / cur_flowrate : 1.0f + modifier / 100.f));
+    }
+    print_config->set_key_value("max_volumetric_extrusion_rate_slope", new ConfigOptionFloat(0));
+    print_config->set_key_value("layer_height", new ConfigOptionFloat(layer_height));
+    print_config->set_key_value("alternate_extra_wall", new ConfigOptionBool(false));
+    print_config->set_key_value("initial_layer_print_height", new ConfigOptionFloat(first_layer_height));
+    print_config->set_key_value("reduce_crossing_wall", new ConfigOptionBool(true));
+    print_config->set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
+}
+
+// Plater::calib_pa for the line and tower methods.
+// shortcut: no PA pattern yet (Orca arranges handle cubes and injects the pattern as per-plate custom G-code).
+static void calib_pa(const Calib_Params &params)
+{
+    const bool tower = params.mode == CalibMode::Calib_PA_Tower;
+    calib_load(resources_dir() + (tower ? "/calib/pressure_advance/tower_with_seam.drc"
+                                        : "/calib/pressure_advance/pressure_advance_test.drc"));
+    auto *print_config = &g_bundle->prints.get_edited_preset().config;
+    auto *printer_config = &g_bundle->printers.get_edited_preset().config;
+    auto *filament_config = &g_bundle->filaments.get_edited_preset().config;
+    print_config->set_key_value("overhang_reverse", new ConfigOptionBool(false));
+    print_config->set_key_value("precise_z_height", new ConfigOptionBool(false));
+    print_config->set_key_value("wipe_inward", new ConfigOptionBool(false));
+    printer_config->set_key_value("resonance_avoidance", new ConfigOptionBool{false});
+    if (tower) { // _calib_pa_tower
+        const float nozzle_diameter = float(printer_config->option<ConfigOptionFloats>("nozzle_diameter")->get_at(0));
+        print_config->set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
+        filament_config->set_key_value("slow_down_layer_time", new ConfigOptionFloats{1.0f});
+        auto &obj_cfg = g_model.objects[0]->config;
+        obj_cfg.set_key_value("alternate_extra_wall", new ConfigOptionBool(false));
+        // update_speed_parameter: walls at the filament's volumetric limit.
+        const float layer_height = float(print_config->option<ConfigOptionFloat>("layer_height")->value);
+        float line_width = float(print_config->get_abs_value("line_width", nozzle_diameter));
+        if (line_width <= 0.f)
+            line_width = Flow::auto_extrusion_width(frPerimeter, nozzle_diameter);
+        const double max_speed = max_speed_for(*filament_config, line_width, layer_height, nozzle_diameter);
+        for (const char *key : {"outer_wall_speed", "inner_wall_speed"})
+            if (auto *opt = print_config->option<ConfigOptionFloatsNullable>(key); opt && !opt->values.empty())
+                opt->values[0] = max_speed;
+        obj_cfg.set_key_value("seam_position", new ConfigOptionEnum<SeamPosition>(spRear));
+        obj_cfg.set_key_value("wall_loops", new ConfigOptionInt(2));
+        obj_cfg.set_key_value("top_shell_layers", new ConfigOptionInt(0));
+        obj_cfg.set_key_value("bottom_shell_layers", new ConfigOptionInt(0));
+        obj_cfg.set_key_value("sparse_infill_density", new ConfigOptionPercent(0));
+        obj_cfg.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btEar));
+        obj_cfg.set_key_value("brim_object_gap", new ConfigOptionFloat(.0f));
+        obj_cfg.set_key_value("brim_ears_max_angle", new ConfigOptionFloat(135.f));
+        obj_cfg.set_key_value("brim_width", new ConfigOptionFloat(6.f));
+        obj_cfg.set_key_value("seam_slope_type", new ConfigOptionEnum<SeamScarfType>(SeamScarfType::None));
+        print_config->set_key_value("max_volumetric_extrusion_rate_slope", new ConfigOptionFloat(0));
+        const double new_height = std::ceil((params.end - params.start) / params.step) + 1;
+        if (new_height < g_model.objects[0]->bounding_box_exact().size().z())
+            cut_horizontal(new_height, ModelObjectCutAttribute::KeepLower);
+    }
+    g_calib = params;
+}
+
+/*
+ * Orca's flow rate test (FlowRateCalibrationDialog): type 0 Pass 1, 1 Pass 2, 2 YOLO, 3 YOLO perfectionist; pattern 0
+ * Archimedean chords, 1 monotonic. Returns the object count.
+ */
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_calibrateFlow(JNIEnv *env, jclass, jint type, jint pattern)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_bundle)
+        return throw_java(env, "No printer selected"), 0;
+    try {
+        calib_flowrate(type >= 2, type % 2 + 1, pattern == 1 ? ipMonotonic : ipArchimedeanChords);
+        return jint(g_model.objects.size());
+    } catch (const std::exception &e) {
+        throw_java(env, e.what());
+        return 0;
+    }
+}
+
 /*
  * Starts one of Orca's calibration tests: mode is CalibMode (Calib_Temp_Tower, Calib_Vol_speed_Tower, Calib_VFA_Tower,
  * Calib_Retraction_tower), with the dialog's start, end, step and "Auto-scale for nozzle". Throws with Orca's message on
@@ -2619,6 +2781,14 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_calibrate(JNIEnv *env, jclass, 
             if (start < 0 || step <= 0 || end < start + step)
                 throw std::runtime_error("Please input valid values:\nstart > 0\nstep >= 0\nend > start + step");
             calib_retraction(params);
+            break;
+        case CalibMode::Calib_PA_Line:
+        case CalibMode::Calib_PA_Tower:
+            // PA_Calibration_Dlg::on_start; "Print numbers" rides on resize.
+            if (start < 0 || step < 10 * EPSILON || end < start + step)
+                throw std::runtime_error("Please input valid values:\nStart PA: >= 0.0\nEnd PA: > Start PA\nPA step: >= 0.001");
+            params.print_numbers = resize;
+            calib_pa(params);
             break;
         default: throw std::runtime_error("This calibration is not available yet");
         }

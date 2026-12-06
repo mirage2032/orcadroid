@@ -26,6 +26,8 @@ import androidx.compose.ui.unit.dp
  * defaults, and whether it has "Auto-scale for nozzle".
  */
 enum class Calibration(val mode: Int, val title: String, val unit: String, val start: Double, val end: Double, val step: Double?, val resize: Boolean) {
+    FLOW_RATE(5, "Flow rate", "", 0.0, 0.0, null, false), // type and pattern instead of a range
+    PRESSURE_ADVANCE(3, "Pressure advance", "", 0.0, 0.1, 0.002, false), // tower (3) or line (1)
     TEMPERATURE(6, "Temperature tower", "°C", 230.0, 190.0, null, true), // fixed 5 °C steps
     MAX_VOLUMETRIC_SPEED(7, "Max volumetric speed", "mm³/s", 5.0, 20.0, 0.5, false),
     VFA(8, "VFA", "mm/s", 40.0, 200.0, 10.0, true),
@@ -38,12 +40,24 @@ private val tempPresets = listOf("PLA" to (230 to 190), "ABS/ASA" to (270 to 230
 
 /** Orca's calibration dialogs in one: pick the test, its range, then it replaces the plate with the test model. */
 @Composable
-fun CalibrationDialog(onDismiss: () -> Unit, onStart: (Calibration, Double, Double, Double, Boolean) -> Unit) {
-    var test by remember { mutableStateOf(Calibration.TEMPERATURE) }
+fun CalibrationDialog(onDismiss: () -> Unit, onFlow: (type: Int, pattern: Int) -> Unit,
+                      onStart: (Calibration, Int, Double, Double, Double, Boolean) -> Unit) {
+    var test by remember { mutableStateOf(Calibration.FLOW_RATE) }
+    var flowType by remember { mutableStateOf(2) } // FlowRateCalibrationDialog: YOLO (Recommended)
+    var flowPattern by remember { mutableStateOf(0) }
+    var paLine by remember { mutableStateOf(false) }
+    var bowden by remember { mutableStateOf(false) }
     var start by remember(test) { mutableStateOf(test.start.toString()) }
     var end by remember(test) { mutableStateOf(test.end.toString()) }
     var step by remember(test) { mutableStateOf((test.step ?: 5.0).toString()) }
     var resize by remember(test) { mutableStateOf(true) }
+    // PA_Calibration_Dlg::reset_params: the method and extruder type set end and step; print numbers for the line method.
+    fun resetPa() {
+        start = "0.0"
+        end = if (bowden) "1.0" else "0.1"
+        step = if (bowden) "0.02" else "0.002"
+        resize = paLine
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Calibration") },
@@ -52,20 +66,30 @@ fun CalibrationDialog(onDismiss: () -> Unit, onStart: (Calibration, Double, Doub
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Calibration.entries.forEach { t -> FilterChip(selected = test == t, onClick = { test = t }, label = { Text(t.title) }) }
                 }
+                if (test == Calibration.FLOW_RATE) {
+                    Chips(listOf("Pass 1 (Coarse)", "Pass 2 (Fine)", "YOLO (Recommended)", "YOLO (Perfectionist)"), flowType) { flowType = it }
+                    Text("Top surface pattern", style = MaterialTheme.typography.labelLarge)
+                    Chips(listOf("Archimedean Chords", "Monotonic"), flowPattern) { flowPattern = it }
+                }
+                if (test == Calibration.PRESSURE_ADVANCE) {
+                    Chips(listOf("PA Tower", "PA Line"), if (paLine) 1 else 0) { paLine = it == 1; resetPa() }
+                    Chips(listOf("DDE", "Bowden"), if (bowden) 1 else 0) { bowden = it == 1; resetPa() }
+                }
                 if (test == Calibration.TEMPERATURE) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     tempPresets.forEach { (name, range) ->
                         FilterChip(selected = start == range.first.toDouble().toString() && end == range.second.toDouble().toString(),
                             onClick = { start = range.first.toDouble().toString(); end = range.second.toDouble().toString() }, label = { Text(name) })
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    NumText("Start ${test.unit}", start, Modifier.weight(1f)) { start = it }
-                    NumText("End ${test.unit}", end, Modifier.weight(1f)) { end = it }
-                    if (test.step != null) NumText("Step ${test.unit}", step, Modifier.weight(1f)) { step = it }
+                if (test.unit.isNotEmpty()) Text("Values in ${test.unit}", style = MaterialTheme.typography.labelMedium)
+                if (test != Calibration.FLOW_RATE) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumText("Start", start, Modifier.weight(1f)) { start = it }
+                    NumText("End", end, Modifier.weight(1f)) { end = it }
+                    if (test.step != null) NumText("Step", step, Modifier.weight(1f)) { step = it }
                 }
-                if (test.resize) Row(verticalAlignment = Alignment.CenterVertically) {
+                if (test.resize || (test == Calibration.PRESSURE_ADVANCE && paLine)) Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(resize, { resize = it })
-                    Text("Auto-scale for nozzle")
+                    Text(if (test.resize) "Auto-scale for nozzle" else "Print numbers")
                 }
                 Text("This replaces the plate with the test model and changes the selected presets for it, as Orca does.",
                     style = MaterialTheme.typography.bodySmall)
@@ -76,11 +100,22 @@ fun CalibrationDialog(onDismiss: () -> Unit, onStart: (Calibration, Double, Doub
                 val s = start.replace(',', '.').toDoubleOrNull() ?: Double.NaN
                 val e = end.replace(',', '.').toDoubleOrNull() ?: Double.NaN
                 val st = step.replace(',', '.').toDoubleOrNull() ?: Double.NaN
-                onStart(test, s, e, st, test.resize && resize)
+                when (test) {
+                    Calibration.FLOW_RATE -> onFlow(flowType, flowPattern)
+                    Calibration.PRESSURE_ADVANCE -> onStart(test, if (paLine) 1 else 3, s, e, st, paLine && resize)
+                    else -> onStart(test, test.mode, s, e, st, test.resize && resize)
+                }
             }) { Text("OK") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+@Composable
+private fun Chips(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        labels.forEachIndexed { i, l -> FilterChip(selected = selected == i, onClick = { onSelect(i) }, label = { Text(l) }) }
+    }
 }
 
 @Composable

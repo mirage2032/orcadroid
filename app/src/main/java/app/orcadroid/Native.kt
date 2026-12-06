@@ -174,6 +174,9 @@ object Native {
      */
     @JvmStatic external fun calibrate(mode: Int, start: Double, end: Double, step: Double, resize: Boolean): Int
 
+    /** Orca's flow rate test: [type] 0 Pass 1, 1 Pass 2, 2 YOLO, 3 YOLO perfectionist; [pattern] 0 Archimedean chords, 1 monotonic. */
+    @JvmStatic external fun calibrateFlow(type: Int, pattern: Int): Int
+
     /** Where the world ray meets the cut plane, if inside [obj]'s cross-section there; empty otherwise. */
     @JvmStatic external fun cutPlanePoint(obj: Int, cx: Float, cy: Float, cz: Float, rx: Float, ry: Float,
                                           ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float): FloatArray
