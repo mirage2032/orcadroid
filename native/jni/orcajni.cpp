@@ -59,7 +59,9 @@ namespace {
 std::mutex g_mutex;
 Model g_model;
 // Undo/redo: whole-model snapshots, like Orca's Ctrl+Z/Ctrl+Y stack. g_mutex held.
-// shortcut: full copies capped by count; Orca's UndoRedo shares unchanged meshes and caps by memory. Upgrade for big models.
+// A Model copy shares its meshes (ModelVolume holds them by shared_ptr), so a step costs the object tree, configs and
+// painted facets only. shortcut: capped by count; Orca's UndoRedo caps by memory. Revisit with painting (phase H), whose
+// facet data is copied per step.
 constexpr size_t UNDO_LIMIT = 30;
 std::deque<Model> g_undo, g_redo;
 // Orca's calibration state (Print::set_calib_params), set by the Calibration menu and cleared by any file load, as
