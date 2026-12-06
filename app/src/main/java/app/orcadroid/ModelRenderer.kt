@@ -37,6 +37,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
     @Volatile var gizmo = GIZMO_MOVE
     /** Cut gizmo plane: point x, y, z and unit normal; null when the cut gizmo is off. */
     @Volatile var cutPlane: FloatArray? = null
+    /** Which halves the cut keeps (upper, lower): the selection is coloured by side of the plane, dropped halves grey. */
+    @Volatile var cutKeep = true to true
     // Cut connectors: world x, y, z, radius each, drawn as rings on the cut plane.
     @Volatile var cutConnectors = FloatArray(0)
     // Measure tool: selected features, their measurement, and the plane highlight's buffer (rebuilt on change).
@@ -342,6 +344,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
         glUniform1f(uUseAttr, 0f)
         val uAlpha = glGetUniformLocation(program, "uAlpha")
         glUniform1f(uAlpha, 1f)
+        val uClipOn = glGetUniformLocation(program, "uClipOn")
+        glUniform1f(uClipOn, 0f)
 
         // Bed grid: unlit lines, constant normal.
         val identity = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
@@ -379,11 +383,20 @@ class ModelRenderer : GLSurfaceView.Renderer {
             glUniformMatrix4fv(uModel, 1, false, model, 0)
             // Selection is light orange, not green/blue, so it does not read as a gizmo axis.
             if (i == selected) glUniform3f(uColor, 1.0f, 0.78f, 0.45f) else glUniform3f(uColor, 0.95f, 0.55f, 0.15f)
+            // Cut preview, as Orca's cut gizmo: the part above the plane in the selection colour, below in blue.
+            val clip = cutPlane?.takeIf { gizmo == GIZMO_CUT && i == selected }
+            glUniform1f(uClipOn, if (clip != null) 1f else 0f)
+            if (clip != null) {
+                glUniform4f(glGetUniformLocation(program, "uClip"), clip[3], clip[4], clip[5], clip[0] * clip[3] + clip[1] * clip[4] + clip[2] * clip[5])
+                val (up, low) = cutKeep
+                glUniform2f(glGetUniformLocation(program, "uKeep"), if (up) 1f else 0f, if (low) 1f else 0f)
+            }
             glBindBuffer(GL_ARRAY_BUFFER, vbo)
             glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
             glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
             glDrawArrays(GL_TRIANGLES, 0, count)
         }
+        glUniform1f(uClipOn, 0f)
 
         // Modifiers, negative parts and support volumes: translucent in Orca's colours, over the solid parts.
         glEnable(GL_BLEND)
@@ -689,12 +702,17 @@ uniform mat4 uMvp;
 uniform mat4 uModel;
 out vec3 vN;
 out vec4 vColor;
-void main() { vN = mat3(uModel) * aNrm; vColor = aColor; gl_Position = uMvp * vec4(aPos, 1.0); }
+out highp vec3 vW; // world position, for the cut preview
+void main() { vN = mat3(uModel) * aNrm; vColor = aColor; vW = (uModel * vec4(aPos, 1.0)).xyz; gl_Position = uMvp * vec4(aPos, 1.0); }
 """
         const val FRAGMENT = """#version 300 es
 precision mediump float;
 in vec3 vN;
 in vec4 vColor;
+in highp vec3 vW;
+uniform highp vec4 uClip; // cut plane: normal, offset
+uniform float uClipOn;
+uniform vec2 uKeep;       // upper, lower half kept
 uniform vec3 uColor;
 uniform float uLit;
 uniform float uUseAttr; // 1: per-vertex RGBA (volume overlays), 0: uColor, opaque
@@ -703,6 +721,11 @@ out vec4 outColor;
 void main() {
     float d = abs(dot(normalize(vN), normalize(vec3(0.3, 0.5, 1.0))));
     vec4 c = mix(vec4(uColor, uAlpha), vColor, uUseAttr);
+    if (uClipOn > 0.5) {
+        bool upper = dot(uClip.xyz, vW) >= uClip.w;
+        vec3 side = upper ? c.rgb : vec3(0.35, 0.6, 0.95);
+        c.rgb = (upper ? uKeep.x : uKeep.y) > 0.5 ? side : vec3(0.78);
+    }
     outColor = vec4(c.rgb * mix(1.0, 0.35 + 0.65 * d, uLit), c.a);
 }
 """

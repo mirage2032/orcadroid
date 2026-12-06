@@ -54,6 +54,32 @@ fun MeasurePanel(scene: Scene) {
     }
 }
 
+/** A small dark label on the 3D view at world point [at], re-projected as the camera moves. */
+@Composable
+fun ModelLabel(scene: Scene, at: FloatArray, lines: List<String>, dy: Float = 0f) {
+    scene.frame
+    val (x, y) = scene.renderer.project(at).let { it[0] to it[1] + dy }
+    if (!x.isFinite() || !y.isFinite() || lines.isEmpty()) return
+    Box(Modifier.fillMaxSize()) {
+        Surface(Modifier.centerAt(x, y), shape = MaterialTheme.shapes.small, color = Color(0xE6202424), contentColor = Color.White,
+            shadowElevation = 3.dp) {
+            Column(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(lines.first(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                lines.drop(1).forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+            }
+        }
+    }
+}
+
+/** Orca's cut gizmo shows where the plane is: its height (and tilt) at the plane's centre. */
+@Composable
+fun CutLabel(scene: Scene) {
+    val c = scene.cutCenter ?: return
+    val tilt = if (scene.cutRx != 0f || scene.cutRy != 0f)
+        listOf(String.format(Locale.US, "tilt X %.1f°  Y %.1f°", scene.cutRx * 180 / PI, scene.cutRy * 180 / PI)) else emptyList()
+    ModelLabel(scene, c, listOf(String.format(Locale.US, "Z %.2f mm", c[2])) + tilt, dy = 60f)
+}
+
 /** Places a child centred on screen point ([x], [y]) inside a full-size box. */
 private fun Modifier.centerAt(x: Float, y: Float) = layout { m, c ->
     val p = m.measure(c.copy(minWidth = 0, minHeight = 0))
@@ -82,16 +108,5 @@ fun MeasureLabels(scene: Scene) {
     } else f.singleOrNull()?.takeIf { it[0].toInt() == 4 }?.let { c ->
         lines += "⌀ " + mm(2 * c[7]); anchor = c.copyOfRange(1, 4) // a circle also tells its size, as in Orca
     }
-    val a = anchor ?: return
-    val (x, y) = scene.renderer.project(a).let { it[0] to it[1] }
-    if (!x.isFinite() || !y.isFinite()) return
-    Box(Modifier.fillMaxSize()) {
-        Surface(Modifier.centerAt(x, y), shape = MaterialTheme.shapes.small, color = Color(0xE6202424), contentColor = Color.White,
-            shadowElevation = 3.dp) {
-            Column(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(lines.first(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                lines.drop(1).forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
-            }
-        }
-    }
+    ModelLabel(scene, anchor ?: return, lines)
 }

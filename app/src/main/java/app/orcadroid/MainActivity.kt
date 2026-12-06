@@ -34,6 +34,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -435,7 +437,9 @@ class MainActivity : ComponentActivity() {
                     TextButton(onClick = { toolCardOpen = !open }) { Text(if (open) "▾" else "▴", fontSize = 18.sp) }
                     TextButton(onClick = { scene.select(-1) }) { Text("✕", fontSize = 18.sp) }
                 }
-                if (open) Column(Modifier.heightIn(max = maxHeight).verticalScroll(rememberScrollState()).padding(start = 8.dp, end = 8.dp, bottom = 8.dp)) {
+                // Folded, the panel stays composed at zero height, so its choices (cut options…) survive folding.
+                Column(Modifier.then(if (open) Modifier.heightIn(max = maxHeight) else Modifier.height(0.dp)).clipToBounds()
+                    .verticalScroll(rememberScrollState()).padding(start = 8.dp, end = 8.dp, bottom = 8.dp)) {
                     ToolPanel(pose)
                 }
             }
@@ -628,7 +632,7 @@ class MainActivity : ComponentActivity() {
                 view.requestRender()
             }
         }
-        androidx.compose.runtime.LaunchedEffect(scene.selected) { toolCardOpen = false }
+        androidx.compose.runtime.LaunchedEffect(scene.selected, scene.toolEnded) { toolCardOpen = false }
         // One GL view for both layouts: moved, not recreated, when the layout switches (rotation, fold).
         val viewport = remember { movableContentOf { AndroidView(factory = { view }, modifier = Modifier.fillMaxSize()) } }
         // The 3D view with what floats over it: plates on top, status and the tool's controls at the bottom.
@@ -638,6 +642,7 @@ class MainActivity : ComponentActivity() {
                 if (tab == TAB_PREVIEW) PreviewOverlay(!previewing) { action -> view.queueEvent { action(); view.requestRender() } }
                 if (tab == TAB_PREPARE && (scene.objectCount > 0 || scene.undoSteps.first > 0)) PlateBar()
                 if (tab == TAB_PREPARE && scene.selected >= 0 && scene.gizmo == GIZMO_MEASURE) MeasureLabels(scene)
+                if (tab == TAB_PREPARE && scene.selected >= 0 && scene.gizmo == GIZMO_CUT) CutLabel(scene)
                 if (tab == TAB_PREPARE) ToolRail(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 6.dp, bottom = 8.dp))
                 // Left of the rail, so the two never overlap.
                 Column(Modifier.align(Alignment.BottomStart).widthIn(max = 560.dp).padding(start = 8.dp, top = 8.dp, bottom = 8.dp,

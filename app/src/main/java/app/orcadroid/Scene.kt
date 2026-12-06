@@ -38,6 +38,15 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     var gizmo by mutableIntStateOf(GIZMO_MOVE)
         private set
 
+    /** Bumped when a tool finishes on its own (cut, simplify applied): the UI folds the tool card back. */
+    var toolEnded by mutableIntStateOf(0)
+        private set
+
+    private fun endTool() { showGizmo(GIZMO_MOVE); toolEnded++ }
+
+    /** Cut preview: which halves will be kept. */
+    fun setCutKeep(upper: Boolean, lower: Boolean) { renderer.cutKeep = upper to lower; redraw() }
+
     fun showGizmo(g: Int) {
         endSimplifyPreview()
         gizmo = g
@@ -277,7 +286,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         val i = selected
         Native.simplifyApply(i)
         simplifyPreviewObject = -1
-        showGizmo(GIZMO_MOVE)
+        endTool()
         reload(select = i)
     }
 
@@ -341,7 +350,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
             floatArrayOf(k.size, k.depth, k.sizeTolerance, k.depthTolerance, k.angle), intArrayOf(k.type, k.style, k.shape), groove)
         cutConnectors.clear()
         showConnectors()
-        showGizmo(GIZMO_MOVE)
+        endTool()
         reload(select = Native.objectCount() - n)
     }
     private var lastPoseEdit = 0L

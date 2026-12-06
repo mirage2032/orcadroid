@@ -1,5 +1,6 @@
 package app.orcadroid
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -43,6 +44,8 @@ fun CutPanel(scene: Scene) {
     var groove by remember(scene.selected) { mutableStateOf(floatArrayOf(gDepth, 4 * gDepth, 60f, 0f, 1f, 10f)) }
     val hasConnectors = scene.cutConnectors.isNotEmpty()
     var error by remember { mutableStateOf<String?>(null) }
+    // Live preview on the model: dropped halves turn grey ("to parts" keeps both).
+    androidx.compose.runtime.LaunchedEffect(keepUpper, keepLower, toParts) { scene.setCutKeep(toParts || keepUpper, toParts || keepLower) }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Cut", style = MaterialTheme.typography.titleSmall)
@@ -82,7 +85,7 @@ fun CutPanel(scene: Scene) {
             }
             @Composable
             fun part(name: String, keep: Boolean, onKeep: (Boolean) -> Unit, mode: Int, onMode: (Int) -> Unit) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.clickable(enabled = !toParts && !hasConnectors) { onKeep(!keep) }, verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(keep, onKeep, enabled = !toParts && !hasConnectors)
                     Text(name, Modifier.weight(1f))
                 }
@@ -94,7 +97,7 @@ fun CutPanel(scene: Scene) {
             }
             part("Keep upper part", keepUpper, { keepUpper = it }, upper, { upper = it })
             part("Keep lower part", keepLower, { keepLower = it }, lower, { lower = it })
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.clickable(enabled = !hasConnectors) { toParts = !toParts }, verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(toParts, { toParts = it }, enabled = !hasConnectors)
                 Text("Cut to parts (one object, two parts)")
             }
