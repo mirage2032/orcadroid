@@ -64,15 +64,18 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_loadModel(JNIEnv *env, jclass, 
 // Returns "layers=<n> seconds=<estimated print time>".
 JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, jstring outPath)
 {
-    std::lock_guard<std::mutex> lock(g_mutex);
     try {
-        if (g_model.objects.empty())
-            throw std::runtime_error("No model loaded");
         DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
         // shortcut: Orca's bare defaults fail validation (relative E without G92 E0); replaced by printer presets in Phase 3.
         config.set_deserialize_strict({{"layer_change_gcode", "G92 E0"}});
         Print print;
-        print.apply(g_model, config);
+        {
+            // Print::apply copies the model, so edits can continue while process() runs.
+            std::lock_guard<std::mutex> lock(g_mutex);
+            if (g_model.objects.empty())
+                throw std::runtime_error("No model loaded");
+            print.apply(g_model, config);
+        }
         std::string err = print.validate().string;
         if (!err.empty())
             throw std::runtime_error(err);
@@ -88,6 +91,110 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
         throw_java(env, e.what());
         return nullptr;
     }
+}
+
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_objectCount(JNIEnv *, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return jint(g_model.objects.size());
+}
+
+// Object-space triangles (all volumes merged), flat: x,y,z,nx,ny,nz per vertex, 3 vertices per triangle.
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_getMesh(JNIEnv *env, jclass, jint obj)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size()) {
+        throw_java(env, "Bad object index");
+        return nullptr;
+    }
+    // shortcut: unindexed copy (72 bytes/triangle); fine for typical prints, index it if multi-million-triangle models matter.
+    const indexed_triangle_set its = g_model.objects[obj]->raw_mesh().its;
+    std::vector<float> out;
+    out.reserve(its.indices.size() * 18);
+    for (const stl_triangle_vertex_indices &f : its.indices) {
+        const Vec3f &a = its.vertices[f[0]], &b = its.vertices[f[1]], &c = its.vertices[f[2]];
+        const Vec3f n = (b - a).cross(c - a).normalized();
+        for (const Vec3f *v : {&a, &b, &c})
+            out.insert(out.end(), {(*v).x(), (*v).y(), (*v).z(), n.x(), n.y(), n.z()});
+    }
+    jfloatArray arr = env->NewFloatArray(jsize(out.size()));
+    env->SetFloatArrayRegion(arr, 0, jsize(out.size()), out.data());
+    return arr;
+}
+
+// Instance 0 state, 29 floats: [0..15] model matrix (column-major, for GL), [16..21] world bbox min/max,
+// [22..24] offset, [25..27] rotation (radians, XYZ Euler), [28] uniform scale.
+static jfloatArray instance_state(JNIEnv *env, ModelObject &mo)
+{
+    const ModelInstance &mi = *mo.instances.front();
+    const Transform3d &m = mi.get_matrix();
+    const BoundingBoxf3 bb = mo.instance_bounding_box(0);
+    const Vec3d off = mi.get_offset(), rot = mi.get_rotation();
+    float out[29];
+    for (int i = 0; i < 16; ++i)
+        out[i] = float(m.data()[i]); // Eigen is column-major, like GL
+    for (int i = 0; i < 3; ++i) {
+        out[16 + i] = float(bb.min[i]);
+        out[19 + i] = float(bb.max[i]);
+        out[22 + i] = float(off[i]);
+        out[25 + i] = float(rot[i]);
+    }
+    out[28] = float(mi.get_scaling_factor().x());
+    jfloatArray arr = env->NewFloatArray(29);
+    env->SetFloatArrayRegion(arr, 0, 29, out);
+    return arr;
+}
+
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_getInstance(JNIEnv *env, jclass, jint obj)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size()) {
+        throw_java(env, "Bad object index");
+        return nullptr;
+    }
+    return instance_state(env, *g_model.objects[obj]);
+}
+
+// Sets XY position, rotation (radians) and uniform scale of instance 0, then drops it onto the bed.
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_setInstance(JNIEnv *env, jclass, jint obj, jfloat x, jfloat y,
+                                                                    jfloat rx, jfloat ry, jfloat rz, jfloat scale)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size() || !(scale > 0.f)) {
+        throw_java(env, "Bad object index or scale");
+        return nullptr;
+    }
+    ModelObject &mo = *g_model.objects[obj];
+    ModelInstance &mi = *mo.instances.front();
+    mi.set_rotation(Vec3d(rx, ry, rz));
+    mi.set_scaling_factor(Vec3d(scale, scale, scale));
+    mi.set_offset(Vec3d(x, y, mi.get_offset().z()));
+    mo.invalidate_bounding_box();
+    mo.ensure_on_bed();
+    return instance_state(env, mo);
+}
+
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_deleteObject(JNIEnv *env, jclass, jint obj)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size())
+        return throw_java(env, "Bad object index");
+    g_model.delete_object(size_t(obj));
+}
+
+// Copies an object, placed 10 mm further along X and Y. Returns the new object's index.
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_duplicateObject(JNIEnv *env, jclass, jint obj)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size()) {
+        throw_java(env, "Bad object index");
+        return -1;
+    }
+    ModelObject *copy = g_model.add_object(*g_model.objects[obj]);
+    ModelInstance &mi = *copy->instances.front();
+    mi.set_offset(mi.get_offset() + Vec3d(10., 10., 0.));
+    copy->invalidate_bounding_box();
+    return jint(g_model.objects.size() - 1);
 }
 
 } // extern "C"

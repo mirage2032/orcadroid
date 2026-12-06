@@ -1,0 +1,62 @@
+package app.orcadroid
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+
+/** Position on the bed (mm), rotation (radians, XYZ Euler) and uniform scale of an object's instance. */
+data class Pose(val x: Float, val y: Float, val rx: Float, val ry: Float, val rz: Float, val scale: Float)
+
+/** Native model <-> renderer <-> Compose state. Call from the main thread (load may run on a worker). */
+class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
+    var selected by mutableIntStateOf(-1)
+        private set
+    /** Pose of the selected object, or null. */
+    var pose by mutableStateOf<Pose?>(null)
+        private set
+    var objectCount by mutableIntStateOf(0)
+        private set
+
+    /** Rebuilds the scene from the native model (after load, delete, duplicate). */
+    fun reload(select: Int = -1) {
+        renderer.clear()
+        val n = Native.objectCount()
+        for (i in 0 until n) renderer.add(Native.getMesh(i), Native.getInstance(i))
+        objectCount = n
+        select(if (select in 0 until n) select else -1)
+        if (select < 0) renderer.fitView()
+        redraw()
+    }
+
+    fun select(i: Int) {
+        selected = i
+        renderer.selected = i
+        pose = if (i >= 0) poseOf(renderer.state(i)) else null
+        redraw()
+    }
+
+    /** Applies a pose to the selected object; the native side drops it onto the bed. */
+    fun applyPose(p: Pose) {
+        val i = selected
+        if (i < 0) return
+        val state = Native.setInstance(i, p.x, p.y, p.rx, p.ry, p.rz, p.scale)
+        renderer.setState(i, state)
+        // Keep the caller's angles: re-deriving Euler angles from the matrix can flip between equivalent forms.
+        pose = p.copy(x = state[22], y = state[23])
+        redraw()
+    }
+
+    fun deleteSelected() {
+        if (selected < 0) return
+        Native.deleteObject(selected)
+        reload()
+    }
+
+    fun duplicateSelected() {
+        if (selected < 0) return
+        reload(select = Native.duplicateObject(selected))
+    }
+
+    private fun poseOf(s: FloatArray) = Pose(s[22], s[23], s[25], s[26], s[27], s[28])
+}

@@ -31,6 +31,8 @@ target_link_libraries(orca_glue PUBLIC libslic3r)
 # The app's JNI library (System.loadLibrary("orcadroid")).
 add_library(orcadroid SHARED jni/orcajni.cpp)
 target_link_libraries(orcadroid PRIVATE orca_glue log)
+# 16 KB page-size devices (and Play) require it; NDK r27 still defaults to 4 KB.
+target_link_options(orcadroid PRIVATE "-Wl,-z,max-page-size=16384")
 
 # Device smoke test: load a model, slice with default config, write G-code.
 add_executable(orca_smoke smoke/smoke.cpp)

@@ -1,0 +1,272 @@
+package app.orcadroid
+
+import android.opengl.GLES30.*
+import android.opengl.GLSurfaceView
+import android.opengl.Matrix
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.sin
+
+// shortcut: fixed 200x200 bed, matching orcajni.cpp; comes from the printer preset in Phase 3.
+const val BED_SIZE = 200f
+
+/**
+ * GLES 3 viewer: bed grid + flat-shaded meshes, Z-up world in millimetres.
+ * Scene data is set from the UI thread; GL objects are only touched on the GL thread.
+ */
+class ModelRenderer : GLSurfaceView.Renderer {
+    private class Obj(var pending: FloatArray?, val state: FloatArray) {
+        var vbo = 0
+        var vertexCount = 0
+    }
+
+    private val lock = Any()
+    private val objs = ArrayList<Obj>()
+    private val vbosToDelete = ArrayList<Int>()
+    @Volatile var selected = -1
+
+    // Orbit camera around [target]; mutated on the UI thread under [lock].
+    var yaw = -60f
+    var pitch = 35f
+    var distance = 380f
+    val target = floatArrayOf(BED_SIZE / 2, BED_SIZE / 2, 0f)
+    private var width = 1
+    private var height = 1
+    private var sized = false // until the surface reports its size, fitView() is redone on resize
+    private var refitOnResize = false
+
+    private var program = 0
+    private var bedVbo = 0
+    private var bedLineVertices = 0
+
+    fun clear() = synchronized(lock) {
+        objs.forEach { if (it.vbo != 0) vbosToDelete += it.vbo }
+        objs.clear()
+    }
+
+    fun add(mesh: FloatArray, state: FloatArray) = synchronized(lock) { objs += Obj(mesh, state.copyOf()) }
+
+    fun setState(i: Int, state: FloatArray) = synchronized(lock) { state.copyInto(objs[i].state) }
+
+    fun state(i: Int): FloatArray = synchronized(lock) { objs[i].state.copyOf() }
+
+    fun count(): Int = synchronized(lock) { objs.size }
+
+    /** View-projection matrix for the current camera. */
+    fun viewProj(): FloatArray = synchronized(lock) {
+        val p = Math.toRadians(pitch.toDouble())
+        val y = Math.toRadians(yaw.toDouble())
+        val eye = floatArrayOf(
+            target[0] + (distance * cos(p) * cos(y)).toFloat(),
+            target[1] + (distance * cos(p) * sin(y)).toFloat(),
+            target[2] + (distance * sin(p)).toFloat(),
+        )
+        val view = FloatArray(16)
+        val proj = FloatArray(16)
+        Matrix.setLookAtM(view, 0, eye[0], eye[1], eye[2], target[0], target[1], target[2], 0f, 0f, 1f)
+        Matrix.perspectiveM(proj, 0, FOV_Y, width.toFloat() / height, max(1f, distance / 100), distance * 10)
+        FloatArray(16).also { Matrix.multiplyMM(it, 0, proj, 0, view, 0) }
+    }
+
+    /** World-space ray (origin, direction) through a screen pixel. */
+    fun ray(px: Float, py: Float): Pair<FloatArray, FloatArray> {
+        val inv = FloatArray(16).also { Matrix.invertM(it, 0, viewProj(), 0) }
+        val x = 2f * px / width - 1f
+        val y = 1f - 2f * py / height
+        fun unproject(z: Float): FloatArray {
+            val v = FloatArray(4)
+            Matrix.multiplyMV(v, 0, inv, 0, floatArrayOf(x, y, z, 1f), 0)
+            return floatArrayOf(v[0] / v[3], v[1] / v[3], v[2] / v[3])
+        }
+        val near = unproject(-1f)
+        val far = unproject(1f)
+        return near to floatArrayOf(far[0] - near[0], far[1] - near[1], far[2] - near[2])
+    }
+
+    /** Index of the nearest object whose world bounding box the ray hits, or -1. */
+    fun pick(px: Float, py: Float): Int {
+        val (o, d) = ray(px, py)
+        var best = -1
+        var bestT = Float.MAX_VALUE
+        synchronized(lock) {
+            objs.forEachIndexed { i, obj ->
+                // shortcut: bounding-box picking; overlapping/hollow objects may pick the wrong one, use triangle tests if that matters.
+                val t = rayBox(o, d, obj.state, 16)
+                if (t in 0f..<bestT) { bestT = t; best = i }
+            }
+        }
+        return best
+    }
+
+    /** Point where the ray through a pixel meets the bed plane z = 0, or null if it points away. */
+    fun bedPoint(px: Float, py: Float): FloatArray? {
+        val (o, d) = ray(px, py)
+        if (d[2] >= -1e-6f) return null
+        val t = -o[2] / d[2]
+        return floatArrayOf(o[0] + d[0] * t, o[1] + d[1] * t)
+    }
+
+    /** Frames all objects (or the bed when empty). */
+    fun fitView(): Unit = synchronized(lock) {
+        refitOnResize = !sized
+        if (objs.isEmpty()) {
+            target[0] = BED_SIZE / 2; target[1] = BED_SIZE / 2; target[2] = 0f
+            distance = 380f
+            return@synchronized
+        }
+        val mn = FloatArray(3) { Float.MAX_VALUE }
+        val mx = FloatArray(3) { -Float.MAX_VALUE }
+        objs.forEach { o -> for (k in 0..2) { mn[k] = minOf(mn[k], o.state[16 + k]); mx[k] = maxOf(mx[k], o.state[19 + k]) } }
+        for (k in 0..2) target[k] = (mn[k] + mx[k]) / 2
+        // Fit the bounding sphere into the narrower field of view (horizontal on a portrait phone).
+        val radius = 0.5f * kotlin.math.sqrt((0..2).sumOf { ((mx[it] - mn[it]) * (mx[it] - mn[it])).toDouble() }).toFloat()
+        val halfFov = kotlin.math.atan(kotlin.math.tan(Math.toRadians(FOV_Y / 2.0)) * minOf(1.0, width.toDouble() / height))
+        distance = max(30f, 1.15f * radius / sin(halfFov).toFloat())
+    }
+
+    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        program = buildProgram()
+        val grid = ArrayList<Float>()
+        var v = 0f
+        while (v <= BED_SIZE + 0.01f) {
+            grid += listOf(v, 0f, 0f, v, BED_SIZE, 0f, 0f, v, 0f, BED_SIZE, v, 0f)
+            v += 10f
+        }
+        bedLineVertices = grid.size / 3
+        bedVbo = upload(grid.toFloatArray())
+        glEnable(GL_DEPTH_TEST)
+        glClearColor(0.92f, 0.92f, 0.94f, 1f)
+    }
+
+    override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) {
+        synchronized(lock) {
+            width = max(1, w); height = max(1, h); sized = true
+            if (refitOnResize) fitView()
+        }
+        glViewport(0, 0, w, h)
+    }
+
+    override fun onDrawFrame(gl: GL10?) {
+        val toDraw = synchronized(lock) {
+            vbosToDelete.forEach { glDeleteBuffers(1, intArrayOf(it), 0) }
+            vbosToDelete.clear()
+            objs.forEach { o ->
+                o.pending?.let { mesh ->
+                    o.vbo = upload(mesh)
+                    o.vertexCount = mesh.size / 6
+                    o.pending = null
+                }
+            }
+            objs.map { it.vbo to it.vertexCount to it.state.copyOf(16) }
+        }
+        val vp = viewProj()
+        glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
+        glUseProgram(program)
+        val uMvp = glGetUniformLocation(program, "uMvp")
+        val uModel = glGetUniformLocation(program, "uModel")
+        val uColor = glGetUniformLocation(program, "uColor")
+        val uLit = glGetUniformLocation(program, "uLit")
+
+        // Bed grid: unlit lines, constant normal.
+        val identity = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
+        glUniformMatrix4fv(uMvp, 1, false, vp, 0)
+        glUniformMatrix4fv(uModel, 1, false, identity, 0)
+        glUniform3f(uColor, 0.55f, 0.55f, 0.6f)
+        glUniform1f(uLit, 0f)
+        glBindBuffer(GL_ARRAY_BUFFER, bedVbo)
+        glEnableVertexAttribArray(0)
+        glVertexAttribPointer(0, 3, GL_FLOAT, false, 12, 0)
+        glDisableVertexAttribArray(1)
+        glVertexAttrib3f(1, 0f, 0f, 1f)
+        glDrawArrays(GL_LINES, 0, bedLineVertices)
+
+        // Objects: lit triangles, selected one highlighted.
+        glUniform1f(uLit, 1f)
+        glEnableVertexAttribArray(1)
+        val mvp = FloatArray(16)
+        toDraw.forEachIndexed { i, (vboCount, model) ->
+            val (vbo, count) = vboCount
+            if (vbo == 0) return@forEachIndexed
+            Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+            glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
+            glUniformMatrix4fv(uModel, 1, false, model, 0)
+            if (i == selected) glUniform3f(uColor, 0.20f, 0.65f, 0.35f) else glUniform3f(uColor, 0.95f, 0.55f, 0.15f)
+            glBindBuffer(GL_ARRAY_BUFFER, vbo)
+            glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
+            glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
+            glDrawArrays(GL_TRIANGLES, 0, count)
+        }
+    }
+
+    private fun upload(data: FloatArray): Int {
+        val buf: FloatBuffer = ByteBuffer.allocateDirect(data.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().put(data)
+        buf.position(0)
+        val id = IntArray(1).also { glGenBuffers(1, it, 0) }[0]
+        glBindBuffer(GL_ARRAY_BUFFER, id)
+        glBufferData(GL_ARRAY_BUFFER, data.size * 4, buf, GL_STATIC_DRAW)
+        return id
+    }
+
+    private fun buildProgram(): Int {
+        fun shader(type: Int, src: String): Int = glCreateShader(type).also {
+            glShaderSource(it, src)
+            glCompileShader(it)
+            val ok = IntArray(1).also { s -> glGetShaderiv(it, GL_COMPILE_STATUS, s, 0) }
+            check(ok[0] != 0) { glGetShaderInfoLog(it) }
+        }
+        val p = glCreateProgram()
+        glAttachShader(p, shader(GL_VERTEX_SHADER, VERTEX))
+        glAttachShader(p, shader(GL_FRAGMENT_SHADER, FRAGMENT))
+        glLinkProgram(p)
+        return p
+    }
+
+    private companion object {
+        const val FOV_Y = 40f
+        const val VERTEX = """#version 300 es
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNrm;
+uniform mat4 uMvp;
+uniform mat4 uModel;
+out vec3 vN;
+void main() { vN = mat3(uModel) * aNrm; gl_Position = uMvp * vec4(aPos, 1.0); }
+"""
+        const val FRAGMENT = """#version 300 es
+precision mediump float;
+in vec3 vN;
+uniform vec3 uColor;
+uniform float uLit;
+out vec4 outColor;
+void main() {
+    float d = abs(dot(normalize(vN), normalize(vec3(0.3, 0.5, 1.0))));
+    outColor = vec4(uColor * mix(1.0, 0.35 + 0.65 * d, uLit), 1.0);
+}
+"""
+
+        /** Slab test: distance along the ray to an AABB stored as min xyz, max xyz at [off], or -1. */
+        fun rayBox(o: FloatArray, d: FloatArray, box: FloatArray, off: Int): Float {
+            var tMin = -Float.MAX_VALUE
+            var tMax = Float.MAX_VALUE
+            for (k in 0..2) {
+                val lo = box[off + k]
+                val hi = box[off + 3 + k]
+                if (kotlin.math.abs(d[k]) < 1e-9f) {
+                    if (o[k] < lo || o[k] > hi) return -1f
+                } else {
+                    var t1 = (lo - o[k]) / d[k]
+                    var t2 = (hi - o[k]) / d[k]
+                    if (t1 > t2) t1 = t2.also { t2 = t1 }
+                    tMin = max(tMin, t1)
+                    tMax = minOf(tMax, t2)
+                    if (tMin > tMax) return -1f
+                }
+            }
+            return if (tMax < 0f) -1f else max(tMin, 0f)
+        }
+    }
+}
