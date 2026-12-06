@@ -28,8 +28,23 @@ include_directories(SYSTEM OrcaSlicer/src)
 add_library(orca_glue STATIC jni/nanosvg_impl.cpp)
 target_link_libraries(orca_glue PUBLIC libslic3r)
 
+# Orca's process-settings toggle rules, cut out of the wx GUI file at configure time so they follow upstream.
+set(_cm "${CMAKE_CURRENT_SOURCE_DIR}/OrcaSlicer/src/slic3r/GUI/ConfigManipulation.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_cm}")
+file(READ "${_cm}" _cm_src)
+string(FIND "${_cm_src}" "void ConfigManipulation::toggle_print_fff_options(" _cm_begin)
+string(FIND "${_cm_src}" "void ConfigManipulation::update_print_sla_config(" _cm_end)
+if(_cm_begin EQUAL -1 OR _cm_end LESS_EQUAL _cm_begin)
+    message(FATAL_ERROR "toggle_print_fff_options not found in ConfigManipulation.cpp: update native/CMakeLists.txt")
+endif()
+math(EXPR _cm_len "${_cm_end} - ${_cm_begin}")
+string(SUBSTRING "${_cm_src}" ${_cm_begin} ${_cm_len} _cm_body)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/toggle.tmp" "${_cm_body}")
+configure_file("${CMAKE_CURRENT_BINARY_DIR}/generated/toggle.tmp" "${CMAKE_CURRENT_BINARY_DIR}/generated/toggle_print_fff_options.inc" COPYONLY)
+
 # The app's JNI library (System.loadLibrary("orcadroid")).
-add_library(orcadroid SHARED jni/orcajni.cpp)
+add_library(orcadroid SHARED jni/orcajni.cpp jni/config_toggles.cpp)
+target_include_directories(orcadroid PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(orcadroid PRIVATE orca_glue log)
 # 16 KB page-size devices (and Play) require it; NDK r27 still defaults to 4 KB.
 target_link_options(orcadroid PRIVATE "-Wl,-z,max-page-size=16384")

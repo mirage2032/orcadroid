@@ -137,9 +137,11 @@ fun SettingsPanel(context: Context, type: Int, mode: Int, revision: Int, onChang
     val page = pages.getOrNull(pageIndex.coerceAtMost(pages.lastIndex)) ?: return
     var localRevision by remember { mutableIntStateOf(0) }
     val keys = page.groups.flatMap { g -> g.lines.flatMap { it.keys } }
-    val values = remember(page, revision, localRevision) {
+    // Rules first: like Orca, they may fix dependent values before the page shows them.
+    val (toggles, values) = remember(page, revision, localRevision) {
+        val t = Native.settingToggles(type).map { it.split('\u001e') }.associate { it[0] to Toggle(it[1] == "1", it[2] == "1", it[3]) }
         val raw = Native.optionValues(type, keys.toTypedArray())
-        keys.indices.associate { i -> keys[i] to raw[i].takeIf { it.isNotEmpty() }?.split('\u001e')?.let { it[0] to (it[1] == "1") } }
+        t to keys.indices.associate { i -> keys[i] to raw[i].takeIf { it.isNotEmpty() }?.split('\u001e')?.let { it[0] to (it[1] == "1") } }
     }
     val apply: (String, String) -> String? = { key, value ->
         runCatching { Native.setOption(type, key, value) }.exceptionOrNull()?.let { it.message ?: "Invalid value" }
@@ -152,15 +154,19 @@ fun SettingsPanel(context: Context, type: Int, mode: Int, revision: Int, onChang
             pages.forEachIndexed { i, p -> Tab(selected = p == page, onClick = { pageIndex = i }, text = { Text(p.title) }) }
         }
         for (group in page.groups) {
+            // Orca's toggle_line hides the whole line holding a key.
+            val lines = group.lines.filter { l -> l.keys.none { toggles[it]?.line == false } && l.keys.any { values[it] != null } }
+            if (lines.isEmpty()) continue
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(group.title, style = MaterialTheme.typography.titleSmall)
-                    for (line in group.lines) {
+                    for (line in lines) {
                         if (line.keys.size > 1 && line.label.isNotEmpty()) Text(line.label, style = MaterialTheme.typography.labelLarge)
                         for (key in line.keys) {
                             val def = SettingsLayout.def(key) ?: continue
                             val v = values[key] ?: continue // not in this preset (other printer technology)
-                            androidx.compose.runtime.key(key, v.first) { OptionRow(def, v.first, v.second, apply, revert) }
+                            val t = toggles[key]
+                            androidx.compose.runtime.key(key, v.first) { OptionRow(def, v.first, v.second, t?.field != false, t?.reason.orEmpty(), apply, revert) }
                         }
                     }
                 }
@@ -168,6 +174,9 @@ fun SettingsPanel(context: Context, type: Int, mode: Int, revision: Int, onChang
         }
     }
 }
+
+/** Result of Orca's rules for one key: field editable, line shown, and why not. */
+private data class Toggle(val field: Boolean, val line: Boolean, val reason: String)
 
 /** Simple / Advanced / Expert, like Orca's mode switch. */
 @Composable
@@ -183,7 +192,8 @@ fun ModeSwitch(mode: Int, onMode: (Int) -> Unit) {
 
 /** Label (tap for Orca's tooltip), the editor for the option's type, and the orange revert mark when changed. */
 @Composable
-private fun OptionRow(def: OptionDef, value: String, dirty: Boolean, apply: (String, String) -> String?, revert: (String) -> Unit) {
+private fun OptionRow(def: OptionDef, value: String, dirty: Boolean, enabled: Boolean, reason: String,
+                      apply: (String, String) -> String?, revert: (String) -> Unit) {
     var showTip by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val commit: (String) -> Unit = { text -> if (text != value) error = validate(def, text) ?: apply(def.key, text) }
@@ -196,15 +206,18 @@ private fun OptionRow(def: OptionDef, value: String, dirty: Boolean, apply: (Str
                 }
             }
             Text(def.label, Modifier.weight(1f).clickable { showTip = !showTip }, style = MaterialTheme.typography.bodyMedium,
-                maxLines = if (showTip) 3 else 1, overflow = TextOverflow.Ellipsis)
+                maxLines = if (showTip) 3 else 1, overflow = TextOverflow.Ellipsis,
+                color = if (enabled) Color.Unspecified else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f))
             Spacer(Modifier.width(8.dp))
             when {
-                def.type == OptionDef.BOOL -> Switch(checked = value == "1", onCheckedChange = { commit(if (it) "1" else "0") })
-                def.type == OptionDef.ENUM -> EnumField(def, value, commit)
-                !def.multiline -> TextOptionField(def, value, Modifier.width(150.dp), commit)
+                def.type == OptionDef.BOOL -> Switch(checked = value == "1", enabled = enabled, onCheckedChange = { commit(if (it) "1" else "0") })
+                def.type == OptionDef.ENUM -> EnumField(def, value, enabled, commit)
+                !def.multiline -> TextOptionField(def, value, enabled, Modifier.width(150.dp), commit)
             }
         }
-        if (def.multiline && def.type != OptionDef.BOOL && def.type != OptionDef.ENUM) TextOptionField(def, value, Modifier.fillMaxWidth(), commit)
+        if (def.multiline && def.type != OptionDef.BOOL && def.type != OptionDef.ENUM) TextOptionField(def, value, enabled, Modifier.fillMaxWidth(), commit)
+        // Orca shows why a setting is greyed out in its tooltip.
+        if (showTip && !enabled && reason.isNotEmpty()) Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
         if (showTip && def.tooltip.isNotEmpty()) Text(def.tooltip, style = MaterialTheme.typography.bodySmall)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
     }
@@ -225,11 +238,11 @@ private fun validate(def: OptionDef, text: String): String? {
 private fun fmt(d: Double) = if (d == Math.floor(d) && Math.abs(d) < 1e9) d.toLong().toString() else d.toString()
 
 @Composable
-private fun EnumField(def: OptionDef, value: String, commit: (String) -> Unit) {
+private fun EnumField(def: OptionDef, value: String, enabled: Boolean, commit: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     val label = def.enumLabels.getOrNull(def.enumValues.indexOf(value)) ?: value
     Box {
-        TextButton(onClick = { open = true }) { Text("$label ▾", maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(150.dp)) }
+        TextButton(enabled = enabled, onClick = { open = true }) { Text("$label ▾", maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(150.dp)) }
         DropdownMenu(open, onDismissRequest = { open = false }) {
             def.enumValues.forEachIndexed { i, v ->
                 DropdownMenuItem(text = { Text(def.enumLabels.getOrNull(i) ?: v) }, onClick = { open = false; commit(v) })
@@ -240,7 +253,7 @@ private fun EnumField(def: OptionDef, value: String, commit: (String) -> Unit) {
 
 /** Text/number field that applies on Done or when it loses focus; open enums offer their presets in a menu. */
 @Composable
-private fun TextOptionField(def: OptionDef, value: String, modifier: Modifier, commit: (String) -> Unit) {
+private fun TextOptionField(def: OptionDef, value: String, enabled: Boolean, modifier: Modifier, commit: (String) -> Unit) {
     var text by remember(value) { mutableStateOf(value) }
     var open by remember { mutableStateOf(false) }
     var focused by remember { mutableStateOf(false) }
@@ -250,12 +263,13 @@ private fun TextOptionField(def: OptionDef, value: String, modifier: Modifier, c
         OutlinedTextField(
             value = text,
             onValueChange = { text = it },
+            enabled = enabled,
             singleLine = !def.multiline,
             minLines = if (def.multiline) 3 else 1,
             maxLines = if (def.multiline) 12 else 1,
             textStyle = if (def.multiline) MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace) else MaterialTheme.typography.bodyMedium,
             suffix = if (def.sidetext.isNotEmpty() && !def.multiline) ({ Text(def.sidetext, maxLines = 1) }) else null,
-            trailingIcon = if (hasMenu) ({ TextButton(onClick = { open = true }) { Text("▾") } }) else null,
+            trailingIcon = if (hasMenu) ({ TextButton(enabled = enabled, onClick = { open = true }) { Text("▾") } }) else null,
             keyboardOptions = KeyboardOptions(
                 keyboardType = if (numeric) KeyboardType.Decimal else KeyboardType.Text,
                 imeAction = if (def.multiline) ImeAction.Default else ImeAction.Done),

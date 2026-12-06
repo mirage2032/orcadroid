@@ -54,6 +54,9 @@ object Native {
     /** Whether the selected preset is the user's own. */
     @JvmStatic external fun isUserPreset(type: Int): Boolean
 
+    /** Orca's off rules for the edited preset: "key\u001efield on\u001eline shown\u001ereason" per switched-off key. */
+    @JvmStatic external fun settingToggles(type: Int): Array<String>
+
     const val PRINTER = 0
     const val FILAMENT = 1
     const val PROCESS = 2

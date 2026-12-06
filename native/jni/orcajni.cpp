@@ -1,5 +1,6 @@
 // JNI bridge: app.orcadroid.Native <-> libslic3r.
 // One model + print held natively; Kotlin calls these from a single background thread.
+#include "config_toggles.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Print.hpp"
@@ -14,6 +15,7 @@
 #include <boost/log/trivial.hpp>
 
 #include <exception>
+#include <map>
 #include <memory>
 #include <algorithm>
 #include <sstream>
@@ -24,6 +26,8 @@
 #include <string>
 
 using namespace Slic3r;
+
+extern Slic3r::PresetBundle *g_toggle_bundle; // config_toggles.cpp
 
 namespace {
 std::mutex g_mutex;
@@ -631,6 +635,38 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_isUserPreset(JNIEnv *, jcla
     std::lock_guard<std::mutex> lock(g_mutex);
     PresetCollection *c = collection(type);
     return c != nullptr && c->get_selected_preset().is_user();
+}
+
+// Orca's greyed-out / hidden rules for the edited process preset: one "key\x1efield on\x1eline shown\x1ereason" per key
+// the rules switched off (later calls win, as in Orca). Like Orca, the rules may also fix a few dependent values.
+// shortcut: process only; filament/printer rules live in Tab.cpp toggle_options, port them next.
+JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_settingToggles(JNIEnv *env, jclass, jint type)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<std::string> out;
+    if (!g_bundle || type != 2)
+        return to_java(env, out);
+    struct State { bool field = true, line = true; std::string reason; };
+    std::map<std::string, State> states;
+    auto record = [&states](bool is_line) {
+        return [&states, is_line](const std::string &key, bool on, int, const std::string &reason) {
+            State &st = states[key];
+            (is_line ? st.line : st.field) = on;
+            if (!on)
+                st.reason = reason;
+        };
+    };
+    try {
+        g_toggle_bundle = g_bundle.get();
+        GUI::ConfigManipulation(record(false), record(true)).toggle_print_fff_options(&g_bundle->prints.get_edited_preset().config, 0, true);
+    } catch (const std::exception &e) {
+        BOOST_LOG_TRIVIAL(error) << "toggle_print_fff_options: " << e.what();
+    }
+    g_toggle_bundle = nullptr;
+    for (const auto &[key, st] : states)
+        if (!st.field || !st.line)
+            out.push_back(key + '\x1e' + (st.field ? "1" : "0") + '\x1e' + (st.line ? "1" : "0") + '\x1e' + one_line(st.reason));
+    return to_java(env, out);
 }
 
 } // extern "C"

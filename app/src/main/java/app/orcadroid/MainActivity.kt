@@ -192,7 +192,7 @@ class MainActivity : ComponentActivity() {
     private fun settingChanged(type: Int) {
         dirty = dirty.copyOf().also { it[type] = Native.dirtyCount(type) }
         scene.changed()
-        if (type == Native.PRINTER) scene.refreshBed()
+        if (type == Native.PRINTER) { scene.refreshBed(); settingsRevision++ } // process rules read printer settings
     }
 
     private fun pickPrinter() {
