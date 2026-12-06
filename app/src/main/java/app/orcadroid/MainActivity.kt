@@ -121,8 +121,8 @@ class MainActivity : ComponentActivity() {
                 runCatching { unpackProfiles(this@MainActivity); restorePresets() }
                     .onFailure { status = "Profiles failed: ${it.message}" }.isSuccess
             }
-            if (ok) status = if (presetNames[Native.PRINTER] == null) "Pick a printer, then open a model." else "Open an STL, OBJ or 3MF file."
             refreshPresets()
+            if (ok) status = if (presetNames[Native.PRINTER] == null) "Pick a printer, then open a model." else "Open an STL, OBJ or 3MF file."
             busy = false
         }
         handleViewIntent(intent)
