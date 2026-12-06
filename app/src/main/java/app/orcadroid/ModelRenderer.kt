@@ -99,6 +99,11 @@ class ModelRenderer : GLSurfaceView.Renderer {
 
     fun add(mesh: FloatArray, overlay: FloatArray, state: FloatArray) = synchronized(lock) { objs += Obj(mesh, overlay, state.copyOf()) }
 
+    /** Replaces object i's displayed mesh (6 floats per vertex), e.g. with a simplify preview. */
+    fun setMesh(i: Int, mesh: FloatArray) = synchronized(lock) {
+        objs.getOrNull(i)?.let { o -> if (o.vbo > 0) vbosToDelete += o.vbo; o.vbo = 0; o.pending = mesh }
+    }
+
     fun setState(i: Int, state: FloatArray) = synchronized(lock) { state.copyInto(objs[i].state) }
 
     fun state(i: Int): FloatArray = synchronized(lock) { objs[i].state.copyOf() }

@@ -8,6 +8,7 @@
 #include "libslic3r/BuildVolume.hpp"
 #include "libslic3r/CutUtils.hpp"
 #include "libslic3r/Measure.hpp"
+#include "libslic3r/QuadricEdgeCollapse.hpp"
 #include "libslic3r/Geometry.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/ModelArrange.hpp"
@@ -35,6 +36,7 @@
 #include <array>
 #include <deque>
 #include <limits>
+#include <optional>
 #include <string>
 
 using namespace Slic3r;
@@ -687,6 +689,79 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_getMesh(JNIEnv *env, jcl
     jfloatArray arr = env->NewFloatArray(jsize(out.size()));
     env->SetFloatArrayRegion(arr, 0, jsize(out.size()), out.data());
     return arr;
+}
+
+// ---- Simplify (Orca's GLGizmoSimplify): its_quadric_edge_collapse on the object's first part, previewed before Apply.
+struct Simplified { ObjectID object; int vol = -1; indexed_triangle_set its; };
+static std::optional<Simplified> g_simplified;
+
+static void append_triangles(std::vector<float> &out, const indexed_triangle_set &its, const Transform3f &m)
+{
+    for (const stl_triangle_vertex_indices &f : its.indices) {
+        const Vec3f a = m * its.vertices[f[0]], b = m * its.vertices[f[1]], c = m * its.vertices[f[2]];
+        const Vec3f n = (b - a).cross(c - a).normalized();
+        for (const Vec3f *v : {&a, &b, &c})
+            out.insert(out.end(), {v->x(), v->y(), v->z(), n.x(), n.y(), n.z()});
+    }
+}
+
+// Simplifies object obj's first part into a preview: by quadric error (maxError >= 0, Orca's detail levels) or down to
+// wantedCount triangles (Orca's decimate ratio). Returns triangles before and after, then the object's mesh as getMesh
+// gives it with the simplified part in. Runs without the model lock; call it off the UI thread.
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_simplify(JNIEnv *env, jclass, jint obj, jfloat maxError, jint wantedCount)
+{
+    Simplified s;
+    std::vector<std::pair<indexed_triangle_set, Transform3f>> parts;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (obj < 0 || size_t(obj) >= g_model.objects.size()) {
+            throw_java(env, "Bad object index");
+            return nullptr;
+        }
+        const ModelObject &mo = *g_model.objects[obj];
+        s.object = mo.id();
+        for (size_t v = 0; v < mo.volumes.size(); ++v)
+            if (mo.volumes[v]->is_model_part()) {
+                if (s.vol < 0) {
+                    s.vol = int(v);
+                    s.its = mo.volumes[v]->mesh().its;
+                }
+                parts.emplace_back(mo.volumes[v]->mesh().its, mo.volumes[v]->get_matrix().cast<float>());
+            }
+    }
+    if (s.vol < 0)
+        return env->NewFloatArray(0);
+    const size_t before = s.its.indices.size();
+    float max_error = maxError >= 0.f ? maxError : std::numeric_limits<float>::max();
+    its_quadric_edge_collapse(s.its, maxError >= 0.f ? 0 : uint32_t(std::max(wantedCount, 0)), &max_error);
+    std::vector<float> out{float(before), float(s.its.indices.size())};
+    for (size_t i = 0; i < parts.size(); ++i)
+        append_triangles(out, i == 0 ? s.its : parts[i].first, parts[i].second);
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_simplified = std::move(s);
+    }
+    jfloatArray arr = env->NewFloatArray(jsize(out.size()));
+    env->SetFloatArrayRegion(arr, 0, jsize(out.size()), out.data());
+    return arr;
+}
+
+// Orca's Apply: the last preview of object obj becomes its part's mesh (GLGizmoSimplify::apply_simplify).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_simplifyApply(JNIEnv *env, jclass, jint obj)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size() || !g_simplified || g_simplified->object != g_model.objects[obj]->id())
+        return throw_java(env, "Nothing to apply");
+    ModelObject &mo = *g_model.objects[obj];
+    push_undo();
+    ModelVolume *mv = mo.volumes[g_simplified->vol];
+    mv->set_mesh(std::move(g_simplified->its));
+    g_simplified.reset();
+    mv->calculate_convex_hull();
+    mv->invalidate_convex_hull_2d();
+    mv->set_new_unique_id();
+    mo.invalidate_bounding_box();
+    mo.ensure_on_bed();
 }
 
 // Orca's colours for the volumes that are not printed as they are (GLVolume::MODEL_MIDIFIER_COL and friends).

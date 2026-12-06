@@ -37,6 +37,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         private set
 
     fun showGizmo(g: Int) {
+        endSimplifyPreview()
         gizmo = g
         renderer.gizmo = g
         if (g == GIZMO_CUT) resetCut() else renderer.cutPlane = null
@@ -74,6 +75,31 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         measureResult = null
         renderer.setMeasure(emptyList(), null)
         redraw()
+    }
+
+    /** Object whose displayed mesh is a simplify preview, or -1. */
+    private var simplifyPreviewObject = -1
+
+    fun showSimplifyPreview(i: Int, mesh: FloatArray) {
+        if (i != selected || gizmo != GIZMO_SIMPLIFY) return // the user moved on while it was computing
+        simplifyPreviewObject = i
+        renderer.setMesh(i, mesh)
+        redraw()
+    }
+
+    /** Puts the real mesh back after a preview that was not applied. */
+    fun endSimplifyPreview() {
+        val i = simplifyPreviewObject
+        simplifyPreviewObject = -1
+        if (i in 0 until renderer.count()) { renderer.setMesh(i, Native.getMesh(i)); redraw() }
+    }
+
+    fun applySimplify() {
+        val i = selected
+        Native.simplifyApply(i)
+        simplifyPreviewObject = -1
+        showGizmo(GIZMO_MOVE)
+        reload(select = i)
     }
 
     /** Orca starts the plane level through the middle of the object. */
@@ -169,6 +195,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     fun select(i: Int) {
         // Picking an object on another plate makes that plate current, as in Orca.
         if (i >= 0) Native.objectPlate(i).let { p -> if (p >= 0 && p != currentPlate) selectPlate(p, frame = false) }
+        if (i != selected) endSimplifyPreview()
         selected = i
         renderer.selected = i
         pose = if (i >= 0) poseOf(renderer.state(i)) else null
@@ -221,3 +248,4 @@ const val GIZMO_ROTATE = 1
 const val GIZMO_SCALE = 2
 const val GIZMO_CUT = 3
 const val GIZMO_MEASURE = 4
+const val GIZMO_SIMPLIFY = 5

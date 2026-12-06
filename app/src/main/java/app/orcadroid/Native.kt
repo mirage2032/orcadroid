@@ -184,6 +184,15 @@ object Native {
     /** Between two features: has angle, angle (rad), has distance, distance, from (3), to (3), has xyz, dx, dy, dz. */
     @JvmStatic external fun measure(a: FloatArray, b: FloatArray): FloatArray
 
+    /**
+     * Orca's Simplify preview of the object's first part: by quadric error ([maxError] >= 0) or down to [wantedCount]
+     * triangles. Returns triangles before, after, then the object's mesh like getMesh. Slow: call off the UI thread.
+     */
+    @JvmStatic external fun simplify(obj: Int, maxError: Float, wantedCount: Int): FloatArray
+
+    /** Makes the last simplify preview of [obj] its mesh. */
+    @JvmStatic external fun simplifyApply(obj: Int)
+
     /** Position of volume [vol] of [obj] in world coordinates (mm). */
     @JvmStatic external fun getVolumePosition(obj: Int, vol: Int): FloatArray
 
