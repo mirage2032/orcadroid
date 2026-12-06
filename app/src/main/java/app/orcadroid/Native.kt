@@ -194,11 +194,24 @@ object Native {
     @JvmStatic external fun meshBoolean(obj: Int, src: Int, tool: Int, op: Int, deleteTool: Boolean)
 
     /**
-     * Orca's text emboss: [text] in the TrueType file [font], [size] mm tall and [depth] mm deep, as a volume of [type]
-     * (0 part, 1 negative part, 2 modifier) on the surface of [obj] that the world ray hits. Returns the volume index.
+     * Orca's text emboss: [text] in the TrueType file [font] as a new volume on the surface of [obj] that the world ray
+     * hits. [f]: size mm, depth mm, boldness, skew, rotation (clockwise degrees); [i]: char gap, line gap (font points),
+     * alignment (0 left, 1 centre, 2 right), type (0 part, 1 negative part, 2 modifier). Returns the volume index.
      */
-    @JvmStatic external fun addText(obj: Int, text: String, font: String, size: Float, depth: Float, type: Int,
+    @JvmStatic external fun addText(obj: Int, text: String, font: String, f: FloatArray, i: IntArray,
                                     ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float): Int
+
+    /** Rebuilds text volume [vol] with new options (as addText); [snapshot] takes an undo step first. */
+    @JvmStatic external fun updateText(obj: Int, vol: Int, text: String, font: String, f: FloatArray, i: IntArray, snapshot: Boolean)
+
+    /** Text volume options: text, font path, then the addText f and i values tab separated; empty if not text. */
+    @JvmStatic external fun getText(obj: Int, vol: Int): Array<String>
+
+    /** Moves text volume [vol] to where the world ray meets [obj], keeping its rotation (Orca's surface drag). */
+    @JvmStatic external fun moveText(obj: Int, vol: Int, ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float)
+
+    /** Object and volume the world ray hits first, -1 -1 for none. */
+    @JvmStatic external fun pickVolume(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float): IntArray
 
     /** Makes the last simplify preview of [obj] its mesh. */
     @JvmStatic external fun simplifyApply(obj: Int)

@@ -1011,7 +1011,8 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_deleteVolume(JNIEnv *env, jclas
 // Nearest hit of the world ray o + t*d on the printable parts of the objects (Orca picks by mesh, not by bounding box).
 struct RayHit { int obj = -1, vol = -1; size_t face = 0; double t = std::numeric_limits<double>::max(); };
 
-static RayHit ray_hit(const Vec3d &o, const Vec3d &d)
+// skip: an (object, volume) to see through, e.g. the text being moved.
+static RayHit ray_hit(const Vec3d &o, const Vec3d &d, std::pair<int, int> skip = {-1, -1})
 {
     RayHit best;
     for (size_t oi = 0; oi < g_model.objects.size(); ++oi) {
@@ -1033,7 +1034,7 @@ static RayHit ray_hit(const Vec3d &o, const Vec3d &d)
             continue;
         for (size_t vi = 0; vi < mo.volumes.size(); ++vi) {
             const ModelVolume *mv = mo.volumes[vi];
-            if (!mv->is_model_part())
+            if (!mv->is_model_part() || (int(oi) == skip.first && int(vi) == skip.second))
                 continue;
             // The ray in the mesh's own coordinates; t stays the same parameter along it.
             const Transform3d inv = (mo.instances.front()->get_matrix() * mv->get_matrix()).inverse();
@@ -1069,6 +1070,17 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_pick(JNIEnv *, jclass, jfloat o
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     return ray_hit(Vec3d(ox, oy, oz), Vec3d(dx, dy, dz)).obj;
+}
+
+// Object and volume the world ray hits first ({-1, -1} for none); only printable parts are hit.
+JNIEXPORT jintArray JNICALL Java_app_orcadroid_Native_pickVolume(JNIEnv *env, jclass, jfloat ox, jfloat oy, jfloat oz, jfloat dx, jfloat dy, jfloat dz)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const RayHit hit = ray_hit(Vec3d(ox, oy, oz), Vec3d(dx, dy, dz));
+    const jint out[2] = {hit.obj, hit.vol};
+    jintArray arr = env->NewIntArray(2);
+    env->SetIntArrayRegion(arr, 0, 2, out);
+    return arr;
 }
 
 // ---- Measure (Orca's GLGizmoMeasure): Measuring runs on a volume's mesh with the linear part of its world transform
@@ -1164,73 +1176,222 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_measure(JNIEnv *env, jcl
 // ---- Text emboss (Orca's GLGizmoEmboss + EmbossJob): text from a TrueType file becomes a part, negative part or
 // modifier lying on the tapped surface of the object, built as EmbossJob's try_create_mesh does (one shape, no
 // per-glyph projection), placed by create_transformation_onto_surface like Orca's "add text" on a right click.
-// shortcut: creates only; editing an existing text volume (Orca reopens its gizmo) is not done.
+// shortcut: no "use surface", per-glyph placement, distance from surface, saved styles or keep-up lock yet.
 static std::map<std::string, Emboss::FontFileWithCache> g_fonts;
 
-JNIEXPORT jint JNICALL Java_app_orcadroid_Native_addText(JNIEnv *env, jclass, jint obj, jstring jtext, jstring jfont, jfloat size,
-                                                         jfloat depth, jint type, jfloat ox, jfloat oy, jfloat oz, jfloat dx,
-                                                         jfloat dy, jfloat dz)
+// Text options as the Kotlin side sends them (Orca's emboss style: GLGizmoEmboss's inputs, in its units).
+struct TextArgs {
+    std::string text, font;
+    float size, depth, boldness, skew, angle_deg; // angle: clockwise degrees, as Orca's Rotation slider
+    int char_gap, line_gap, align, type;           // align: FontProp::HorizontalAlign
+};
+
+static TextArgs text_args(JNIEnv *env, jstring text, jstring font, jfloatArray f, jintArray i)
 {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    const std::string text = to_string(env, jtext), font_path = to_string(env, jfont);
-    if (obj < 0 || size_t(obj) >= g_model.objects.size())
-        return throw_java(env, "Bad object index"), -1;
-    if (text.empty())
-        return throw_java(env, "Type some text first"), -1;
-    const RayHit hit = ray_hit(Vec3d(ox, oy, oz), Vec3d(dx, dy, dz));
-    if (hit.obj != obj)
-        return throw_java(env, "Tap on the selected object where the text goes"), -1;
-    Emboss::FontFileWithCache &font = g_fonts[font_path];
+    float fv[5];
+    int iv[4];
+    env->GetFloatArrayRegion(f, 0, 5, fv);
+    env->GetIntArrayRegion(i, 0, 4, iv);
+    return {to_string(env, text), to_string(env, font), fv[0], fv[1], fv[2], fv[3], fv[4], iv[0], iv[1], iv[2], iv[3]};
+}
+
+// The text's mesh in its own coordinates, as EmbossJob's try_create_mesh makes it (one shape, no per-glyph
+// projection), plus the style and shape Orca stores on the volume. Empty mesh and an error message on failure.
+static TriangleMesh text_mesh(const TextArgs &t, EmbossStyle &style, EmbossShape &shape, std::string &error)
+{
+    if (t.text.empty())
+        return error = "Type some text first", TriangleMesh();
+    Emboss::FontFileWithCache &font = g_fonts[t.font];
     if (!font.has_value()) {
-        font = Emboss::FontFileWithCache(Emboss::create_font_file(font_path.c_str()));
+        font = Emboss::FontFileWithCache(Emboss::create_font_file(t.font.c_str()));
         if (!font.has_value())
-            return throw_java(env, "Can't load the font"), -1;
+            return error = "Can't load the font", TriangleMesh();
     }
-    EmbossStyle style;
-    style.name = boost::filesystem::path(font_path).stem().string();
-    style.path = font_path;
+    style.name = boost::filesystem::path(t.font).stem().string();
+    style.path = t.font;
     style.type = EmbossStyle::Type::file_path;
-    style.prop.size_in_mm = size;
-    EmbossShape shape;
-    shape.projection.depth = depth;
-    shape.scale = Emboss::get_text_shape_scale(style.prop, *font.font_file);
-    shape.shapes_with_ids = Emboss::text2vshapes(font, boost::nowide::widen(text), style.prop);
+    FontProp &fp = style.prop;
+    fp.size_in_mm = std::clamp(t.size, 0.1f, 1000.f); // GLGizmoEmboss limits
+    // Orca leaves an option unset at its zero default (that is how it stores them in 3MF).
+    auto opt = [](auto v) { return v == 0 ? std::nullopt : std::make_optional(v); };
+    fp.char_gap = opt(std::clamp(t.char_gap, -20000, 20000));
+    fp.line_gap = opt(std::clamp(t.line_gap, -20000, 20000));
+    fp.boldness = opt(std::clamp(t.boldness, -5e5f, 5e5f));
+    fp.skew = opt(std::clamp(t.skew, -100.f, 100.f));
+    fp.align.first = FontProp::HorizontalAlign(std::clamp(t.align, 0, 2));
+    shape = EmbossShape();
+    shape.projection.depth = std::clamp(double(t.depth), 0.01, 1e4);
+    shape.scale = Emboss::get_text_shape_scale(fp, *font.font_file);
+    shape.shapes_with_ids = Emboss::text2vshapes(font, boost::nowide::widen(t.text), fp);
     const ExPolygons shapes = union_with_delta(shape, Emboss::UNION_DELTA, Emboss::UNION_MAX_ITERATIN);
     if (shapes.empty())
-        return throw_java(env, "The font has no shapes for this text"), -1;
+        return error = "The font has no shapes for this text", TriangleMesh();
     // EmbossJob: SAFE_SURFACE_OFFSET 0.015 mm; a raised part starts just under the surface, an engraving reaches down.
-    const bool is_outside = type == int(ModelVolumeType::MODEL_PART);
-    const double offset = is_outside ? -0.015 : 0.015 - depth;
+    const double depth = shape.projection.depth;
+    const double offset = t.type == int(ModelVolumeType::MODEL_PART) ? -0.015 : 0.015 - depth;
     Emboss::ProjectTransform project(std::make_unique<Emboss::ProjectZ>(depth / shape.scale),
                                      Eigen::Translation<double, 3>(0., 0., offset) * Eigen::Scaling(shape.scale));
     TriangleMesh mesh(Emboss::polygons2model(shapes, project));
     if (mesh.empty())
-        return throw_java(env, "The text gave an empty shape"), -1;
-    // World position and normal of the hit.
-    ModelObject &mo = *g_model.objects[obj];
+        error = "The text gave an empty shape";
+    return mesh;
+}
+
+static void write_text(ModelVolume &v, const TextArgs &t, const EmbossStyle &style, const EmbossShape &shape)
+{
+    v.name = t.text;
+    std::replace(v.name.begin(), v.name.end(), '\n', ' ');
+    v.emboss_shape = shape;
+    v.text_configuration = TextConfiguration{style, t.text};
+}
+
+// Orca's text rotation (SurfaceDrag calc_angle): the text's up direction about its normal, CCW radians; 0 if it
+// lies too flat to tell.
+static double text_angle(const Transform3d &world) { return Emboss::calc_up(world, 0.9).value_or(0.f); }
+
+static void set_text_angle(ModelVolume &v, const ModelObject &mo, double angle_deg)
+{
+    const double want = -angle_deg * M_PI / 180.; // the slider is clockwise degrees, stored CCW radians
+    const double diff = want - text_angle(mo.instances.front()->get_matrix() * v.get_matrix());
+    if (std::abs(diff) > 1e-6)
+        v.set_transformation(v.get_matrix() * Eigen::AngleAxisd(diff, Vec3d::UnitZ())); // do_local_z_rotate
+}
+
+// World placement onto the surface the ray hits (EmbossJob: create_transformation_onto_surface, UP_LIMIT 0.9).
+static std::optional<Transform3d> surface_at(const Vec3d &o, const Vec3d &d, int obj, std::pair<int, int> skip = {-1, -1})
+{
+    const RayHit hit = ray_hit(o, d, skip);
+    if (hit.obj != obj)
+        return std::nullopt;
+    const ModelObject &mo = *g_model.objects[obj];
     const ModelVolume &hv = *mo.volumes[hit.vol];
     const Transform3d world = mo.instances.front()->get_matrix() * hv.get_matrix();
     const indexed_triangle_set &its = hv.mesh().its;
-    const stl_triangle_vertex_indices &f = its.indices[hit.face];
-    const Vec3d a = world * its.vertices[f[0]].cast<double>(), b = world * its.vertices[f[1]].cast<double>(),
-                c = world * its.vertices[f[2]].cast<double>();
-    const Vec3d normal = (b - a).cross(c - a).normalized();
-    const Vec3d position = Vec3d(ox, oy, oz) + hit.t * Vec3d(dx, dy, dz);
-    const Transform3d surface = Emboss::create_transformation_onto_surface(position, normal, 0.9); // EmbossJob's UP_LIMIT
+    const stl_triangle_vertex_indices &tri = its.indices[hit.face];
+    const Vec3d a = world * its.vertices[tri[0]].cast<double>(), b = world * its.vertices[tri[1]].cast<double>(),
+                c = world * its.vertices[tri[2]].cast<double>();
+    return Emboss::create_transformation_onto_surface(o + hit.t * d, (b - a).cross(c - a).normalized(), 0.9);
+}
+
+// Orca's surface drag, by tap: text volume vol moves to where the world ray meets the object (not the text itself),
+// keeping its rotation.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_moveText(JNIEnv *env, jclass, jint obj, jint vol, jfloat ox, jfloat oy, jfloat oz,
+                                                          jfloat dx, jfloat dy, jfloat dz)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size() || vol < 0 || size_t(vol) >= g_model.objects[obj]->volumes.size() ||
+        !g_model.objects[obj]->volumes[vol]->text_configuration)
+        return throw_java(env, "Not a text part");
+    const std::optional<Transform3d> surface = surface_at(Vec3d(ox, oy, oz), Vec3d(dx, dy, dz), obj, {obj, vol});
+    if (!surface)
+        return throw_java(env, "Tap on the selected object where the text goes");
+    ModelObject &mo = *g_model.objects[obj];
+    ModelVolume &v = *mo.volumes[vol];
+    const double angle_deg = -text_angle(mo.instances.front()->get_matrix() * v.get_matrix()) * 180. / M_PI;
     push_undo();
-    ModelVolume *v = mo.add_volume(std::move(mesh), ModelVolumeType(type), false);
+    v.set_transformation(mo.instances.front()->get_matrix().inverse() * *surface);
+    set_text_angle(v, mo, angle_deg);
+    mo.invalidate_bounding_box();
+    if (v.is_model_part())
+        mo.ensure_on_bed();
+}
+
+// Text emboss: a new text volume of type on the surface of obj the world ray hits; returns its index.
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_addText(JNIEnv *env, jclass, jint obj, jstring jtext, jstring jfont, jfloatArray f,
+                                                         jintArray i, jfloat ox, jfloat oy, jfloat oz, jfloat dx, jfloat dy, jfloat dz)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const TextArgs t = text_args(env, jtext, jfont, f, i);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size())
+        return throw_java(env, "Bad object index"), -1;
+    const std::optional<Transform3d> surface = surface_at(Vec3d(ox, oy, oz), Vec3d(dx, dy, dz), obj);
+    if (!surface)
+        return throw_java(env, "Tap on the selected object where the text goes"), -1;
+    EmbossStyle style;
+    EmbossShape shape;
+    std::string error;
+    TriangleMesh mesh = text_mesh(t, style, shape, error);
+    if (mesh.empty())
+        return throw_java(env, error.c_str()), -1;
+    ModelObject &mo = *g_model.objects[obj];
+    push_undo();
+    ModelVolume *v = mo.add_volume(std::move(mesh), ModelVolumeType(t.type), false);
     v->calculate_convex_hull();
     v->config.set_key_value("extruder", new ConfigOptionInt(0));
     v->source.is_from_builtin_objects = true;
-    v->name = text;
-    std::replace(v->name.begin(), v->name.end(), '\n', ' ');
-    v->set_transformation(mo.instances.front()->get_matrix().inverse() * surface);
-    v->emboss_shape = shape;
-    v->text_configuration = TextConfiguration{style, text};
+    v->set_transformation(mo.instances.front()->get_matrix().inverse() * *surface);
+    set_text_angle(*v, mo, t.angle_deg);
+    write_text(*v, t, style, shape);
     mo.invalidate_bounding_box();
-    if (is_outside)
+    if (t.type == int(ModelVolumeType::MODEL_PART))
         mo.ensure_on_bed();
     return jint(mo.volumes.size() - 1);
+}
+
+// Orca's text editing (EmbossUpdateJob): the text volume's mesh is rebuilt from new options where it lies.
+// snapshot: take an undo step (the first change of an edit, not every keystroke).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_updateText(JNIEnv *env, jclass, jint obj, jint vol, jstring jtext, jstring jfont,
+                                                            jfloatArray f, jintArray i, jboolean snapshot)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const TextArgs t = text_args(env, jtext, jfont, f, i);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size() || vol < 0 || size_t(vol) >= g_model.objects[obj]->volumes.size() ||
+        !g_model.objects[obj]->volumes[vol]->text_configuration)
+        return throw_java(env, "Not a text part");
+    EmbossStyle style;
+    EmbossShape shape;
+    std::string error;
+    TriangleMesh mesh = text_mesh(t, style, shape, error);
+    if (mesh.empty())
+        return throw_java(env, error.c_str());
+    if (snapshot)
+        push_undo();
+    ModelObject &mo = *g_model.objects[obj];
+    ModelVolume &v = *mo.volumes[vol];
+    v.set_mesh(std::move(mesh));
+    v.set_new_unique_id();
+    v.calculate_convex_hull();
+    v.invalidate_convex_hull_2d();
+    if (int(v.type()) != t.type)
+        v.set_type(ModelVolumeType(t.type));
+    set_text_angle(v, mo, t.angle_deg);
+    write_text(v, t, style, shape);
+    mo.invalidate_bounding_box();
+    if (v.is_model_part())
+        mo.ensure_on_bed();
+}
+
+// A text volume's options in TextArgs order: text, font, then "size depth boldness skew angle char_gap line_gap
+// align type" (tab separated); empty if the volume holds no text.
+JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_getText(JNIEnv *env, jclass, jint obj, jint vol)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<std::string> out;
+    if (obj >= 0 && size_t(obj) < g_model.objects.size() && vol >= 0 && size_t(vol) < g_model.objects[obj]->volumes.size()) {
+        const ModelObject &mo = *g_model.objects[obj];
+        const ModelVolume &v = *mo.volumes[vol];
+        if (v.text_configuration) {
+            const TextConfiguration &tc = *v.text_configuration;
+            const FontProp &fp = tc.style.prop;
+            const double angle = -text_angle(mo.instances.front()->get_matrix() * v.get_matrix()) * 180. / M_PI;
+            std::ostringstream ss;
+            ss << fp.size_in_mm << '\t' << (v.emboss_shape ? v.emboss_shape->projection.depth : 1.) << '\t' << fp.boldness.value_or(0.f)
+               << '\t' << fp.skew.value_or(0.f) << '\t' << angle << '\t' << fp.char_gap.value_or(0) << '\t' << fp.line_gap.value_or(0)
+               << '\t' << int(fp.align.first) << '\t' << int(v.type());
+            // A 3MF from another computer keeps only the font's file name: fall back to a system font of that name.
+            std::string font = tc.style.path;
+            if (!boost::filesystem::exists(font))
+                font = "/system/fonts/" + boost::filesystem::path(font).filename().string();
+            out = {tc.text, font, ss.str()};
+        }
+    }
+    jobjectArray arr = env->NewObjectArray(jsize(out.size()), env->FindClass("java/lang/String"), nullptr);
+    for (size_t k = 0; k < out.size(); ++k) {
+        jstring js = env->NewStringUTF(out[k].c_str());
+        env->SetObjectArrayElement(arr, jsize(k), js);
+        env->DeleteLocalRef(js);
+    }
+    return arr;
 }
 
 // Instance 0 state, 31 floats: [0..15] model matrix (column-major, for GL), [16..21] world bbox min/max,

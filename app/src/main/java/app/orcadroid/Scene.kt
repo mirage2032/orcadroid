@@ -41,6 +41,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         gizmo = g
         renderer.gizmo = g
         if (g == GIZMO_CUT) resetCut() else renderer.cutPlane = null
+        if (g != GIZMO_TEXT) textTarget = -1
         clearMeasure()
         redraw()
     }
@@ -74,12 +75,54 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     var textSpec by mutableStateOf(TextSpec())
     var textError by mutableStateOf<String?>(null)
 
+    /** Text volume being edited, or -1 when a tap adds new text. */
+    var textTarget by mutableIntStateOf(-1)
+        private set
+    private var textEdits = 0 // updates since the target was picked: the first one takes the undo step
+
+    /** Tap in the text tool: on existing text it opens that text for editing (as Orca does), elsewhere it adds text. */
     fun textTap(px: Float, py: Float) {
         val (o, d) = renderer.ray(px, py)
         val i = selected
+        val hit = Native.pickVolume(o[0], o[1], o[2], d[0], d[1], d[2])
+        if (hit[0] == i && Native.getText(i, hit[1]).isNotEmpty()) { if (hit[1] != textTarget) editText(hit[1]); return }
+        val v0 = textTarget
+        if (v0 >= 0) {
+            // The open text moves to the tap, as Orca drags text over the surface; New text adds another.
+            textError = runCatching { Native.moveText(i, v0, o[0], o[1], o[2], d[0], d[1], d[2]); reload(select = i) }.exceptionOrNull()?.message
+            return
+        }
         val t = textSpec
         textError = runCatching {
-            Native.addText(i, t.text, t.font, t.size, t.depth, t.type, o[0], o[1], o[2], d[0], d[1], d[2])
+            val v = Native.addText(i, t.text, t.font, t.floats(), t.ints(), o[0], o[1], o[2], d[0], d[1], d[2])
+            reload(select = i)
+            textTarget = v // Orca keeps the new text open for editing
+            textEdits = 1  // its creation was the undo step
+        }.exceptionOrNull()?.message
+    }
+
+    /** Opens text volume [vol] of the selected object in the text tool. */
+    fun editText(vol: Int) {
+        val r = Native.getText(selected, vol)
+        if (r.isEmpty()) return
+        if (gizmo != GIZMO_TEXT) showGizmo(GIZMO_TEXT)
+        textSpec = TextSpec.of(r)
+        textTarget = vol
+        textEdits = 0
+        textError = null
+    }
+
+    /** Stops editing: the next tap adds new text. */
+    fun newText() { textTarget = -1; textError = null }
+
+    /** New options from the panel; an open text is rebuilt with them. */
+    fun updateTextSpec(t: TextSpec) {
+        textSpec = t
+        val v = textTarget
+        if (v < 0) return
+        val i = selected
+        textError = runCatching {
+            Native.updateText(i, v, t.text, t.font, t.floats(), t.ints(), textEdits++ == 0)
             reload(select = i)
         }.exceptionOrNull()?.message
     }
@@ -209,7 +252,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     fun select(i: Int) {
         // Picking an object on another plate makes that plate current, as in Orca.
         if (i >= 0) Native.objectPlate(i).let { p -> if (p >= 0 && p != currentPlate) selectPlate(p, frame = false) }
-        if (i != selected) endSimplifyPreview()
+        if (i != selected) { endSimplifyPreview(); textTarget = -1 }
         selected = i
         renderer.selected = i
         pose = if (i >= 0) poseOf(renderer.state(i)) else null
@@ -266,9 +309,22 @@ const val GIZMO_SIMPLIFY = 5
 const val GIZMO_BOOLEAN = 6
 const val GIZMO_TEXT = 7
 
-/** Orca's emboss style, reduced to what the text tool offers: Orca's defaults are 10 mm text, 1 mm deep, a part. */
+/** Orca's emboss style as the text tool edits it; defaults are Orca's (10 mm text, 1 mm deep, a part, centred). */
 data class TextSpec(val text: String = "Text", val font: String = defaultFont(), val size: Float = 10f, val depth: Float = 1f,
-                    val type: Int = 0)
+                    val boldness: Float = 0f, val skew: Float = 0f, val angle: Float = 0f, val charGap: Int = 0,
+                    val lineGap: Int = 0, val align: Int = 1, val type: Int = 0) {
+    fun floats() = floatArrayOf(size, depth, boldness, skew, angle)
+    fun ints() = intArrayOf(charGap, lineGap, align, type)
+
+    companion object {
+        /** From Native.getText. */
+        fun of(r: Array<String>): TextSpec {
+            val v = r[2].split('\t')
+            return TextSpec(r[0], r[1], v[0].toFloat(), v[1].toFloat(), v[2].toFloat(), v[3].toFloat(), v[4].toFloat(),
+                v[5].toInt(), v[6].toInt(), v[7].toInt(), v[8].toInt())
+        }
+    }
+}
 
 /** TrueType fonts the system ships (Orca lists the OS fonts too). */
 fun systemFonts(): List<java.io.File> =

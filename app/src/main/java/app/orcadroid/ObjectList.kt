@@ -94,7 +94,10 @@ fun ObjectList(scene: Scene, enabled: Boolean) {
                     val on = selected && volume == vi
                     Row(Modifier.fillMaxWidth()
                             .background(if (on) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = 0f))
-                            .clickable(enabled = enabled) { if (!selected) scene.select(i); volume = if (on) -1 else vi }
+                            .clickable(enabled = enabled) {
+                                if (!selected) scene.select(i); volume = if (on) -1 else vi
+                                if (!on) scene.editText(vi) // a text part opens in the text tool, as in Orca
+                            }
                             .padding(start = 32.dp, end = 12.dp, top = 2.dp, bottom = 2.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Text("${volumeKind(v.type)}: ${v.name}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
