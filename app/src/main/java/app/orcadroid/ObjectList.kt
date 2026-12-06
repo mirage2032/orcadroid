@@ -12,6 +12,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -58,10 +62,14 @@ fun ObjectList(scene: Scene, enabled: Boolean) {
     // Re-read on every model change.
     val objects = remember(scene.revision, scene.objectCount) { readObjectList() }
     var renaming by remember { mutableIntStateOf(-1) }
+    // Selected part/modifier of the selected object (Orca selects volumes in its list), -1 for the object itself.
+    var volume by remember(scene.selected) { mutableIntStateOf(-1) }
+    var error by remember { mutableStateOf<String?>(null) }
     if (objects.isEmpty()) return
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(vertical = 8.dp)) {
             Text("Objects", Modifier.padding(horizontal = 12.dp, vertical = 4.dp), style = MaterialTheme.typography.titleSmall)
+            error?.let { Text(it, Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             objects.forEachIndexed { i, o ->
                 val selected = scene.selected == i
                 Row(
@@ -75,22 +83,69 @@ fun ObjectList(scene: Scene, enabled: Boolean) {
                     Text(o.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (o.instances > 1) Text("×${o.instances}", style = MaterialTheme.typography.labelMedium)
                     if (o.overrides > 0) Text("  ${o.overrides} setting(s)", style = MaterialTheme.typography.labelMedium)
-                    if (selected) TextButton(enabled = enabled, onClick = { renaming = i }) { Text("Rename") }
+                    if (selected) {
+                        TextButton(enabled = enabled, onClick = { renaming = i }) { Text("Rename") }
+                        AddVolumeMenu(enabled) { type, shape ->
+                            error = runCatching { volume = Native.addVolume(i, type, shape); scene.reload(select = i) }.exceptionOrNull()?.message
+                        }
+                    }
                 }
-                if (selected) Column(Modifier.padding(start = 24.dp, end = 4.dp)) {
-                    ObjectSettings(context, i, -1, scene.revision, enabled) { scene.changed() }
-                }
-                if (o.volumes.size > 1 || o.volumes.any { it.type != 0 }) for (v in o.volumes) {
-                    Row(Modifier.fillMaxWidth().padding(start = 32.dp, end = 12.dp, top = 2.dp, bottom = 2.dp)) {
+                if (o.volumes.size > 1 || o.volumes.any { it.type != 0 }) o.volumes.forEachIndexed { vi, v ->
+                    val on = selected && volume == vi
+                    Row(Modifier.fillMaxWidth()
+                            .background(if (on) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = 0f))
+                            .clickable(enabled = enabled) { if (!selected) scene.select(i); volume = if (on) -1 else vi }
+                            .padding(start = 32.dp, end = 12.dp, top = 2.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
                         Text("${volumeKind(v.type)}: ${v.name}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (v.overrides > 0) Text("${v.overrides} setting(s)", style = MaterialTheme.typography.labelSmall)
+                        if (on) TextButton(enabled = enabled, onClick = {
+                            error = runCatching { Native.deleteVolume(i, vi); volume = -1; scene.reload(select = i) }.exceptionOrNull()?.message
+                        }) { Text("Delete") }
                     }
+                }
+                if (selected) Column(Modifier.padding(start = 24.dp, end = 4.dp)) {
+                    // Parts and modifiers take settings; negative parts and support volumes have none in Orca.
+                    val vt = o.volumes.getOrNull(volume)?.type
+                    if (vt != null) {
+                        // Orca's part manipulation: position in world coordinates.
+                        val pos = remember(i, volume, scene.revision) { Native.getVolumePosition(i, volume) }
+                        val set = { k: Int, v: Float ->
+                            val p = pos.copyOf().also { it[k] = v }
+                            error = runCatching { Native.setVolumePosition(i, volume, p[0], p[1], p[2]); scene.reload(select = i) }
+                                .exceptionOrNull()?.message
+                        }
+                        Row(Modifier.padding(top = 4.dp), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                            NumField("X mm", pos[0], Modifier.weight(1f)) { set(0, it) }
+                            NumField("Y mm", pos[1], Modifier.weight(1f)) { set(1, it) }
+                            NumField("Z mm", pos[2], Modifier.weight(1f)) { set(2, it) }
+                        }
+                    }
+                    if (volume < 0 || vt == 0 || vt == 2)
+                        androidx.compose.runtime.key(volume) { ObjectSettings(context, i, volume, scene.revision, enabled) { scene.changed() } }
                 }
             }
         }
     }
     if (renaming in objects.indices) SavePresetDialog(objects[renaming].name, { renaming = -1 }, title = "Rename object", confirm = "Rename") {
         runCatching { scene.rename(renaming, it) }.exceptionOrNull()?.message
+    }
+}
+
+/** Orca's object menu entries that add volumes: type (ModelVolumeType), then the shape. */
+@Composable
+private fun AddVolumeMenu(enabled: Boolean, onAdd: (type: Int, shape: String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    var type by remember { mutableIntStateOf(-1) }
+    Box {
+        TextButton(enabled = enabled, onClick = { type = -1; open = true }) { Text("Add ▾") }
+        DropdownMenu(open, onDismissRequest = { open = false }) {
+            if (type < 0) listOf("Add Part", "Add Negative Part", "Add Modifier", "Add Support Blocker", "Add Support Enforcer")
+                .forEachIndexed { t, label -> DropdownMenuItem(text = { Text("$label ▸") }, onClick = { type = t }) }
+            else listOf("Cube", "Cylinder", "Sphere", "Cone", "Disc", "Torus").forEach { shape ->
+                DropdownMenuItem(text = { Text(shape) }, onClick = { open = false; onAdd(type, shape) })
+            }
+        }
     }
 }

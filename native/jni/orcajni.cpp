@@ -5,6 +5,7 @@
 #include "libslic3r/Format/bbs_3mf.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/GCode/WipeTower.hpp"
+#include "libslic3r/Geometry.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/ModelArrange.hpp"
 #include "libslic3r/Orient.hpp"
@@ -28,6 +29,7 @@
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/join.hpp>
 #include <mutex>
+#include <array>
 #include <deque>
 #include <string>
 
@@ -539,6 +541,149 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_getMesh(JNIEnv *env, jcl
     jfloatArray arr = env->NewFloatArray(jsize(out.size()));
     env->SetFloatArrayRegion(arr, 0, jsize(out.size()), out.data());
     return arr;
+}
+
+// Orca's colours for the volumes that are not printed as they are (GLVolume::MODEL_MIDIFIER_COL and friends).
+static std::array<float, 4> volume_color(ModelVolumeType t)
+{
+    switch (t) {
+    case ModelVolumeType::NEGATIVE_VOLUME: return {0.3f, 0.3f, 0.3f, 0.4f};
+    case ModelVolumeType::SUPPORT_ENFORCER: return {0.3f, 0.3f, 1.0f, 0.4f};
+    case ModelVolumeType::SUPPORT_BLOCKER: return {1.0f, 0.3f, 0.3f, 0.4f};
+    default: return {1.0f, 1.0f, 0.0f, 0.6f}; // modifiers (seam modifiers: shortcut, one colour for all six)
+    }
+}
+
+// Modifiers, negative parts and support blockers/enforcers of object obj, drawn translucent over it as Orca does:
+// unindexed triangles in object coordinates, 10 floats per vertex (position, normal, RGBA).
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_getVolumeOverlay(JNIEnv *env, jclass, jint obj)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<float> out;
+    if (obj >= 0 && size_t(obj) < g_model.objects.size())
+        for (const ModelVolume *mv : g_model.objects[obj]->volumes) {
+            if (mv->is_model_part())
+                continue;
+            const Transform3f m = mv->get_matrix().cast<float>();
+            const std::array<float, 4> c = volume_color(mv->type());
+            const indexed_triangle_set &its = mv->mesh().its;
+            for (const stl_triangle_vertex_indices &f : its.indices) {
+                const Vec3f a = m * its.vertices[f[0]], b = m * its.vertices[f[1]], d = m * its.vertices[f[2]];
+                const Vec3f n = (b - a).cross(d - a).normalized();
+                for (const Vec3f *v : {&a, &b, &d})
+                    out.insert(out.end(), {v->x(), v->y(), v->z(), n.x(), n.y(), n.z(), c[0], c[1], c[2], c[3]});
+            }
+        }
+    jfloatArray arr = env->NewFloatArray(jsize(out.size()));
+    env->SetFloatArrayRegion(arr, 0, jsize(out.size()), out.data());
+    return arr;
+}
+
+// Orca's "Add Part / Negative Part / Modifier / Support Blocker / Support Enforcer" > shape, as
+// ObjectList::load_generic_subobject with the primitive's default size (no size dialog): placed against the
+// object's right side, on its bottom. Returns the new volume's index.
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_addVolume(JNIEnv *env, jclass, jint obj, jint type, jstring shape)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size() || type < 0 || type > int(ModelVolumeType::SUPPORT_ENFORCER)) {
+        throw_java(env, "Bad object or volume type");
+        return -1;
+    }
+    const std::string name = to_string(env, shape);
+    ModelObject &mo = *g_model.objects[obj];
+    const BoundingBoxf3 ibb = mo.instance_bounding_box(0);
+    // primitive_size_fields(): 10 % of the bed's larger side (get_size_proportional_to_max_bed_size(0.1)).
+    const BoundingBoxf bed(current_config().option<ConfigOptionPoints>("printable_area")->values);
+    const double side = 0.1 * std::max(bed.size().x(), bed.size().y());
+    auto step = [](double r) { return std::clamp(2. * std::acos(1. - std::min(1., 0.002 / r)), 2. * PI / 720., 2. * PI / 16.); };
+    TriangleMesh mesh;
+    if (name == "Cube")
+        mesh = TriangleMesh(its_make_cube(side, side, side));
+    else if (name == "Cylinder")
+        mesh = TriangleMesh(its_make_cylinder(0.5 * side, side, step(0.5 * side)));
+    else if (name == "Disc")
+        mesh = TriangleMesh(its_make_cylinder(0.5 * side, 0.2, step(0.5 * side)));
+    else if (name == "Sphere")
+        mesh = TriangleMesh(its_make_sphere(0.5 * side, step(0.5 * side)));
+    else if (name == "Cone")
+        mesh = TriangleMesh(its_make_cone(0.5 * side, side, step(0.5 * side)));
+    else if (name == "Torus") {
+        const double tube = 0.5 * 0.25 * side, radius = 0.5 * 0.75 * side + tube;
+        mesh = TriangleMesh(its_make_torus(radius, tube, step(radius + tube), step(tube)));
+    } else {
+        throw_java(env, "Unknown shape");
+        return -1;
+    }
+    push_undo();
+    ModelVolume *nv = mo.add_volume(std::move(mesh), ModelVolumeType(type));
+    const ModelInstance &mi = *mo.instances.front();
+    const Transform3d inv = mi.get_transformation().get_matrix_no_offset().inverse();
+    nv->set_transformation(Geometry::Transformation(inv));
+    const BoundingBoxf3 mesh_bb = nv->mesh().bounding_box();
+    const Vec3d offset = Vec3d(ibb.max.x(), ibb.min.y(), ibb.min.z()) + 0.5 * mesh_bb.size() - mi.get_offset();
+    nv->set_offset(inv * offset);
+    nv->name = "Generic-" + name;
+    int extruder = 0;
+    if (nv->is_model_part() && mo.config.has("extruder"))
+        extruder = mo.config.opt_int("extruder");
+    nv->config.set_key_value("extruder", new ConfigOptionInt(extruder));
+    nv->source.is_from_builtin_objects = true;
+    // Orca keeps parts first, then negative parts, modifiers and support volumes (sort_volumes on "order_volumes").
+    mo.sort_volumes(true);
+    mo.invalidate_bounding_box();
+    if (nv->is_model_part())
+        mo.ensure_on_bed();
+    const auto it = std::find(mo.volumes.begin(), mo.volumes.end(), nv);
+    return jint(it - mo.volumes.begin());
+}
+
+// Volume vol's position in world coordinates (instance 0), as Orca's part manipulation panel shows it.
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_getVolumePosition(JNIEnv *env, jclass, jint obj, jint vol)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    float out[3] = {0, 0, 0};
+    if (obj >= 0 && size_t(obj) < g_model.objects.size() && vol >= 0 && size_t(vol) < g_model.objects[obj]->volumes.size()) {
+        const ModelObject &mo = *g_model.objects[obj];
+        const Vec3d p = mo.instances.front()->get_matrix() * mo.volumes[vol]->get_offset();
+        for (int i = 0; i < 3; ++i)
+            out[i] = float(p[i]);
+    }
+    jfloatArray arr = env->NewFloatArray(3);
+    env->SetFloatArrayRegion(arr, 0, 3, out);
+    return arr;
+}
+
+// Moves volume vol to a world position; a moved part puts the object back on the bed.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_setVolumePosition(JNIEnv *env, jclass, jint obj, jint vol, jfloat x, jfloat y, jfloat z)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size() || vol < 0 || size_t(vol) >= g_model.objects[obj]->volumes.size())
+        return throw_java(env, "Bad object or volume index");
+    ModelObject &mo = *g_model.objects[obj];
+    push_undo();
+    mo.volumes[vol]->set_offset(mo.instances.front()->get_matrix().inverse() * Vec3d(x, y, z));
+    mo.invalidate_bounding_box();
+    if (mo.volumes[vol]->is_model_part())
+        mo.ensure_on_bed();
+}
+
+// Deletes volume vol; the object's last part cannot go, as in Orca (delete the object instead).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_deleteVolume(JNIEnv *env, jclass, jint obj, jint vol)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size())
+        return throw_java(env, "Bad object index");
+    ModelObject &mo = *g_model.objects[obj];
+    if (vol < 0 || size_t(vol) >= mo.volumes.size())
+        return throw_java(env, "Bad volume index");
+    const bool part = mo.volumes[vol]->is_model_part();
+    if (part && std::count_if(mo.volumes.begin(), mo.volumes.end(), [](const ModelVolume *v) { return v->is_model_part(); }) == 1)
+        return throw_java(env, "An object needs at least one part");
+    push_undo();
+    mo.delete_volume(size_t(vol));
+    mo.invalidate_bounding_box();
+    if (part)
+        mo.ensure_on_bed();
 }
 
 // Instance 0 state, 29 floats: [0..15] model matrix (column-major, for GL), [16..21] world bbox min/max,

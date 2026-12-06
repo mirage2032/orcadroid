@@ -68,6 +68,7 @@ private fun SmallButton(label: String, modifier: Modifier, onClick: () -> Unit) 
 fun NumField(label: String, value: Float, modifier: Modifier, onCommit: (Float) -> Unit) {
     val shown = String.format(Locale.US, "%.1f", value)
     var text by remember(shown) { mutableStateOf(shown) }
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
     OutlinedTextField(
         value = text,
         onValueChange = { text = it },
@@ -75,6 +76,6 @@ fun NumField(label: String, value: Float, modifier: Modifier, onCommit: (Float) 
         singleLine = true,
         modifier = modifier,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions(onDone = { text.replace(',', '.').toFloatOrNull()?.let(onCommit) }),
+        keyboardActions = KeyboardActions(onDone = { text.replace(',', '.').toFloatOrNull()?.let(onCommit); focus.clearFocus() }),
     )
 }

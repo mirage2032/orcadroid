@@ -19,9 +19,12 @@ import kotlin.math.sin
  * Scene data is set from the UI thread; GL objects are only touched on the GL thread.
  */
 class ModelRenderer : GLSurfaceView.Renderer {
-    private class Obj(var pending: FloatArray?, val state: FloatArray) {
+    /** [pending]: part triangles (6 floats/vertex); [pendingOverlay]: modifiers etc., 10 floats/vertex with RGBA. */
+    private class Obj(var pending: FloatArray?, var pendingOverlay: FloatArray?, val state: FloatArray) {
         var vbo = 0
         var vertexCount = 0
+        var overlayVbo = 0
+        var overlayCount = 0
     }
 
     private val lock = Any()
@@ -49,19 +52,21 @@ class ModelRenderer : GLSurfaceView.Renderer {
     private var bedLineVertices = 0
     private var arrowVbo = 0
     private var arrowVertices = 0
+    private var overlays: List<Pair<Int, Int>> = emptyList()
 
     fun clear() = synchronized(lock) {
-        objs.forEach { if (it.vbo != 0) vbosToDelete += it.vbo }
+        objs.forEach { o -> listOf(o.vbo, o.overlayVbo).filter { it != 0 }.forEach { vbosToDelete += it } }
         objs.clear()
     }
 
     /** Re-reads object i's mesh when the GL context was lost and its buffer with it (called on the GL thread). */
     var meshSource: ((Int) -> FloatArray)? = null
+    var overlaySource: ((Int) -> FloatArray)? = null
 
     /** Camera direction in degrees: yaw 0 looks from +X, -90 from the front (-Y); pitch 89 from the top. */
     fun setView(yawDeg: Float, pitchDeg: Float) = synchronized(lock) { yaw = yawDeg; pitch = pitchDeg }
 
-    fun add(mesh: FloatArray, state: FloatArray) = synchronized(lock) { objs += Obj(mesh, state.copyOf()) }
+    fun add(mesh: FloatArray, overlay: FloatArray, state: FloatArray) = synchronized(lock) { objs += Obj(mesh, overlay, state.copyOf()) }
 
     fun setState(i: Int, state: FloatArray) = synchronized(lock) { state.copyInto(objs[i].state) }
 
@@ -193,7 +198,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
             bedDirty = true
             bedVbo = 0
             vbosToDelete.clear()
-            objs.forEach { it.vbo = 0 }
+            objs.forEach { it.vbo = 0; it.overlayVbo = 0 }
         }
         arrowVbo = upload(arrowMesh().also { arrowVertices = it.size / 6 })
         Native.previewSurfaceCreated()
@@ -224,7 +229,13 @@ class ModelRenderer : GLSurfaceView.Renderer {
                     o.vertexCount = mesh.size / 6
                     o.pending = null
                 }
+                (o.pendingOverlay ?: if (o.overlayVbo == 0) overlaySource?.invoke(i) else null)?.let { mesh ->
+                    o.overlayVbo = if (mesh.isEmpty()) -1 else upload(mesh) // -1: none, do not ask again
+                    o.overlayCount = mesh.size / 10
+                    o.pendingOverlay = null
+                }
             }
+            overlays = objs.map { it.overlayVbo to it.overlayCount }
             objs.map { it.vbo to it.vertexCount to it.state.copyOf(16) }
         }
         val vp = viewProj()
@@ -234,6 +245,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
         val uModel = glGetUniformLocation(program, "uModel")
         val uColor = glGetUniformLocation(program, "uColor")
         val uLit = glGetUniformLocation(program, "uLit")
+        val uUseAttr = glGetUniformLocation(program, "uUseAttr")
+        glUniform1f(uUseAttr, 0f)
 
         // Bed grid: unlit lines, constant normal.
         val identity = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
@@ -273,6 +286,29 @@ class ModelRenderer : GLSurfaceView.Renderer {
             glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
             glDrawArrays(GL_TRIANGLES, 0, count)
         }
+
+        // Modifiers, negative parts and support volumes: translucent in Orca's colours, over the solid parts.
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        glDepthMask(false)
+        glUniform1f(uUseAttr, 1f)
+        glEnableVertexAttribArray(2)
+        toDraw.forEachIndexed { i, (_, model) ->
+            val (vbo, count) = overlays.getOrNull(i) ?: return@forEachIndexed
+            if (vbo <= 0) return@forEachIndexed
+            Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+            glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
+            glUniformMatrix4fv(uModel, 1, false, model, 0)
+            glBindBuffer(GL_ARRAY_BUFFER, vbo)
+            glVertexAttribPointer(0, 3, GL_FLOAT, false, 40, 0)
+            glVertexAttribPointer(1, 3, GL_FLOAT, false, 40, 12)
+            glVertexAttribPointer(2, 4, GL_FLOAT, false, 40, 24)
+            glDrawArrays(GL_TRIANGLES, 0, count)
+        }
+        glDisableVertexAttribArray(2)
+        glUniform1f(uUseAttr, 0f)
+        glDepthMask(true)
+        glDisable(GL_BLEND)
 
         // Move gizmo: X/Y/Z arrows at the selection's centre, drawn over the model so they stay grabbable.
         val c = gizmoCenter() ?: return
@@ -372,20 +408,25 @@ class ModelRenderer : GLSurfaceView.Renderer {
         const val VERTEX = """#version 300 es
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNrm;
+layout(location = 2) in vec4 aColor;
 uniform mat4 uMvp;
 uniform mat4 uModel;
 out vec3 vN;
-void main() { vN = mat3(uModel) * aNrm; gl_Position = uMvp * vec4(aPos, 1.0); }
+out vec4 vColor;
+void main() { vN = mat3(uModel) * aNrm; vColor = aColor; gl_Position = uMvp * vec4(aPos, 1.0); }
 """
         const val FRAGMENT = """#version 300 es
 precision mediump float;
 in vec3 vN;
+in vec4 vColor;
 uniform vec3 uColor;
 uniform float uLit;
+uniform float uUseAttr; // 1: per-vertex RGBA (volume overlays), 0: uColor, opaque
 out vec4 outColor;
 void main() {
     float d = abs(dot(normalize(vN), normalize(vec3(0.3, 0.5, 1.0))));
-    outColor = vec4(uColor * mix(1.0, 0.35 + 0.65 * d, uLit), 1.0);
+    vec4 c = mix(vec4(uColor, 1.0), vColor, uUseAttr);
+    outColor = vec4(c.rgb * mix(1.0, 0.35 + 0.65 * d, uLit), c.a);
 }
 """
 

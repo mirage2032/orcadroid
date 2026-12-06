@@ -42,7 +42,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     fun reload(select: Int = -1) {
         renderer.clear()
         val n = Native.objectCount()
-        for (i in 0 until n) renderer.add(Native.getMesh(i), Native.getInstance(i))
+        for (i in 0 until n) renderer.add(Native.getMesh(i), Native.getVolumeOverlay(i), Native.getInstance(i))
         objectCount = n
         changed()
         select(if (select in 0 until n) select else -1)

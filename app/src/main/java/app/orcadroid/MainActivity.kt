@@ -108,7 +108,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge() // status bar icons follow the light theme instead of white on white
         super.onCreate(savedInstanceState)
         Native.init(filesDir.absolutePath, cacheDir.absolutePath, File(filesDir, "resources").absolutePath)
-        val renderer = ModelRenderer().apply { meshSource = { Native.getMesh(it) } }
+        val renderer = ModelRenderer().apply { meshSource = { Native.getMesh(it) }; overlaySource = { Native.getVolumeOverlay(it) } }
         scene = Scene(renderer) { if (::view.isInitialized) view.requestRender() }
         view = ModelView(this, scene)
         moonrakerUrl = prefs.getString("moonraker_url", "")!!

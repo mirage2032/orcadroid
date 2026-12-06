@@ -138,6 +138,20 @@ object Native {
 
     @JvmStatic external fun renameObject(obj: Int, name: String)
 
+    /** Modifiers, negative parts and support volumes of [obj]: triangles, 10 floats per vertex (xyz, normal, RGBA). */
+    @JvmStatic external fun getVolumeOverlay(obj: Int): FloatArray
+
+    /** Orca's Add Part / Negative Part / Modifier / Support Blocker / Support Enforcer ([type], ModelVolumeType) > [shape]. */
+    @JvmStatic external fun addVolume(obj: Int, type: Int, shape: String): Int
+
+    /** Position of volume [vol] of [obj] in world coordinates (mm). */
+    @JvmStatic external fun getVolumePosition(obj: Int, vol: Int): FloatArray
+
+    @JvmStatic external fun setVolumePosition(obj: Int, vol: Int, x: Float, y: Float, z: Float)
+
+    /** Throws RuntimeException for the object's last part. */
+    @JvmStatic external fun deleteVolume(obj: Int, vol: Int)
+
     /** Setting overrides of object [obj], or of its volume [vol] when vol >= 0 (Orca's per-object settings). */
     @JvmStatic external fun objectOptionKeys(obj: Int, vol: Int): Array<String>
 
