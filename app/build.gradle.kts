@@ -1,6 +1,31 @@
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+/** Packs Orca's printer/filament/process profiles (JSON only, no images) into assets/profiles.zip. */
+abstract class ProfilesZip : DefaultTask() {
+    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val profiles: DirectoryProperty
+    @get:OutputDirectory abstract val output: DirectoryProperty
+
+    @TaskAction fun pack() {
+        val root = profiles.get().asFile
+        val out = output.get().asFile.also { it.deleteRecursively(); it.mkdirs() }
+        ZipOutputStream(out.resolve("profiles.zip").outputStream().buffered()).use { zip ->
+            root.walkTopDown().filter { it.isFile && it.extension == "json" }.sorted().forEach { f ->
+                zip.putNextEntry(ZipEntry("profiles/" + f.relativeTo(root).invariantSeparatorsPath))
+                f.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+        }
+    }
+}
+
+val profilesZip = tasks.register<ProfilesZip>("profilesZip") {
+    profiles.set(rootProject.layout.projectDirectory.dir("native/OrcaSlicer/resources/profiles"))
 }
 
 android {
@@ -35,11 +60,17 @@ android {
     }
 
     buildFeatures { compose = true }
+    // Already deflated: stored as-is so it is not compressed twice.
+    androidResources { noCompress += "zip" }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+}
+
+androidComponents {
+    onVariants { variant -> variant.sources.assets?.addGeneratedSourceDirectory(profilesZip, ProfilesZip::output) }
 }
 
 dependencies {

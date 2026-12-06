@@ -9,8 +9,27 @@ object Native {
         System.loadLibrary("orcadroid")
     }
 
-    /** Call once before anything else, with absolute app-private directories. */
-    @JvmStatic external fun init(dataDir: String, tmpDir: String)
+    /** Call once before anything else, with absolute app-private directories; [resourcesDir] holds profiles/. */
+    @JvmStatic external fun init(dataDir: String, tmpDir: String, resourcesDir: String)
+
+    /** Vendors with bundled profiles, sorted. */
+    @JvmStatic external fun listVendors(): Array<String>
+
+    /** Loads one vendor's profiles, replacing the previous vendor; returns its printer names. Takes seconds. */
+    @JvmStatic external fun loadVendor(vendor: String): Array<String>
+
+    /** Selects a preset of [type] (PRINTER, FILAMENT, PROCESS); false if unknown. A printer change re-picks the others. */
+    @JvmStatic external fun selectPreset(type: Int, name: String): Boolean
+
+    /** Presets of [type] compatible with the selection, the selected one first. */
+    @JvmStatic external fun presetNames(type: Int): Array<String>
+
+    /** Printable area min x, min y, max x, max y, then printable height (mm). */
+    @JvmStatic external fun bed(): FloatArray
+
+    const val PRINTER = 0
+    const val FILAMENT = 1
+    const val PROCESS = 2
 
     /** Loads STL/OBJ/3MF from a local path, replacing the current model; returns the object count. Throws RuntimeException on failure. */
     @JvmStatic external fun loadModel(path: String): Int

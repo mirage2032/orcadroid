@@ -15,7 +15,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
@@ -24,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,9 +37,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -49,26 +56,104 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Native.init(filesDir.absolutePath, cacheDir.absolutePath)
+        Native.init(filesDir.absolutePath, cacheDir.absolutePath, File(filesDir, "resources").absolutePath)
         val renderer = ModelRenderer()
         scene = Scene(renderer) { if (::view.isInitialized) view.requestRender() }
         view = ModelView(this, scene)
         setContent { MaterialTheme { PrepareScreen() } }
+        startup = lifecycleScope.launch {
+            busy = true
+            status = "Preparing printer profiles…"
+            val ok = withContext(Dispatchers.Default) {
+                runCatching { unpackProfiles(this@MainActivity); restorePresets() }
+                    .onFailure { status = "Profiles failed: ${it.message}" }.isSuccess
+            }
+            if (ok) status = if (presetNames[Native.PRINTER] == null) "Pick a printer, then open a model." else "Open an STL, OBJ or 3MF file."
+            refreshPresets()
+            busy = false
+        }
         // Debug builds only: `am start --es model <path in app storage>` loads a model without the picker (for adb testing).
         val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         intent.getStringExtra("model")?.takeIf { debuggable }?.let { path -> load { File(path) } }
     }
 
+    private lateinit var startup: Job
+    private val prefs by lazy { getSharedPreferences("presets", MODE_PRIVATE) }
+    /** Selected printer, filament and process names, by Native.PRINTER/FILAMENT/PROCESS; null before a printer is chosen. */
+    private var presetNames by mutableStateOf(arrayOfNulls<String>(3))
+    private var picker by mutableStateOf<Picker?>(null)
+
+    /** A list to choose from; [onPick] runs on the main thread. */
+    private class Picker(val title: String, val items: List<String>, val onCancel: () -> Unit = {}, val onPick: (String) -> Unit)
+
+    private val presetKeys = listOf("printer", "filament", "process")
+
+    /** Re-selects the saved vendor and presets (worker thread). */
+    private fun restorePresets() {
+        val vendor = prefs.getString("vendor", null) ?: return
+        val printer = prefs.getString("printer", null) ?: return
+        Native.loadVendor(vendor)
+        Native.selectPreset(Native.PRINTER, printer)
+        for (t in listOf(Native.PROCESS, Native.FILAMENT)) prefs.getString(presetKeys[t], null)?.let { Native.selectPreset(t, it) }
+    }
+
+    /** Reads the native selection into the UI and the saved preferences, and the bed into the viewer. */
+    private fun refreshPresets() {
+        val vendor = prefs.getString("vendor", null)
+        presetNames = Array(3) { t -> if (vendor == null) null else Native.presetNames(t).firstOrNull() }
+        prefs.edit().apply { presetNames.forEachIndexed { t, n -> putString(presetKeys[t], n) } }.apply()
+        scene.refreshBed()
+    }
+
+    private fun pickPrinter() {
+        picker = Picker("Printer vendor", Native.listVendors().toList()) { vendor ->
+            busy = true
+            status = "Loading $vendor profiles…"
+            lifecycleScope.launch {
+                val printers = withContext(Dispatchers.Default) { runCatching { Native.loadVendor(vendor) } }
+                busy = false
+                printers.onFailure { status = "Failed: ${it.message}"; restoreAfterCancel() }
+                printers.onSuccess { list ->
+                    status = ""
+                    picker = Picker("$vendor printer", list.toList(), onCancel = ::restoreAfterCancel) { printer ->
+                        Native.selectPreset(Native.PRINTER, printer)
+                        prefs.edit().putString("vendor", vendor).putString("printer", printer).apply()
+                        refreshPresets()
+                    }
+                }
+            }
+        }
+    }
+
+    /** Loading a vendor replaced the native profiles: put the saved selection back. */
+    private fun restoreAfterCancel() {
+        busy = true
+        lifecycleScope.launch {
+            withContext(Dispatchers.Default) { runCatching { restorePresets() } }
+            refreshPresets()
+            busy = false
+        }
+    }
+
+    private fun pickPreset(type: Int, title: String) {
+        picker = Picker(title, Native.presetNames(type).toList()) { name ->
+            Native.selectPreset(type, name)
+            refreshPresets()
+        }
+    }
+
     override fun onResume() { super.onResume(); view.onResume() }
     override fun onPause() { view.onPause(); super.onPause() }
 
-    private var status by mutableStateOf("Open an STL, OBJ or 3MF file.")
+    private var status by mutableStateOf("")
     private var busy by mutableStateOf(false)
 
     private fun load(file: () -> File) {
         busy = true
         status = "Loading…"
         lifecycleScope.launch {
+            startup.join() // the printer's bed decides where the model lands
+            busy = true
             status = withContext(Dispatchers.Default) {
                 runCatching {
                     val model = file()
@@ -96,7 +181,7 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun PrepareScreen() {
-        val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val openDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) load { copyToCache(uri) }
         }
 
@@ -104,13 +189,49 @@ class MainActivity : ComponentActivity() {
             AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
             Column(Modifier.safeDrawingPadding().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(enabled = !busy, onClick = { picker.launch(arrayOf("*/*")) }) { Text("Open") }
-                    Button(enabled = !busy && scene.objectCount > 0, onClick = ::slice) { Text("Slice") }
+                    Button(enabled = !busy, onClick = { openDocument.launch(arrayOf("*/*")) }) { Text("Open") }
+                    val printer = presetNames[Native.PRINTER] != null
+                    Button(enabled = !busy && printer && scene.objectCount > 0, onClick = ::slice) { Text("Slice") }
                 }
-                Text(status, style = MaterialTheme.typography.bodyMedium)
+                PresetRow("Printer", presetNames[Native.PRINTER] ?: "Choose…", !busy, ::pickPrinter)
+                presetNames[Native.FILAMENT]?.let { PresetRow("Filament", it, !busy) { pickPreset(Native.FILAMENT, "Filament") } }
+                presetNames[Native.PROCESS]?.let { PresetRow("Process", it, !busy) { pickPreset(Native.PROCESS, "Process") } }
+                if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodyMedium)
             }
+            this@MainActivity.picker?.let { PickerDialog(it) }
             scene.pose?.let { pose ->
                 ObjectPanel(pose, Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(12.dp))
+            }
+        }
+    }
+
+    @Composable
+    private fun PresetRow(label: String, value: String, enabled: Boolean, onClick: () -> Unit) {
+        TextButton(onClick = onClick, enabled = enabled, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+            Text("$label: $value", maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+
+    /** Searchable list; vendors and filaments run to hundreds of entries. */
+    @Composable
+    private fun PickerDialog(p: Picker) {
+        var query by remember(p) { mutableStateOf("") }
+        val dismiss = { picker = null; p.onCancel() }
+        Dialog(onDismissRequest = dismiss) {
+            Card {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(p.title, style = MaterialTheme.typography.titleMedium)
+                    OutlinedTextField(query, { query = it }, label = { Text("Search") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    val shown = p.items.filter { it.contains(query.trim(), ignoreCase = true) }
+                    LazyColumn(Modifier.heightIn(max = 480.dp)) {
+                        items(shown) { item ->
+                            TextButton(onClick = { picker = null; p.onPick(item) }, modifier = Modifier.fillMaxWidth()) {
+                                Text(item, modifier = Modifier.fillMaxWidth())
+                            }
+                        }
+                    }
+                    TextButton(onClick = dismiss, modifier = Modifier.align(Alignment.End)) { Text("Cancel") }
+                }
             }
         }
     }

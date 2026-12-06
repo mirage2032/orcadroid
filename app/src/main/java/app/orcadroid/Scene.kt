@@ -29,6 +29,14 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         redraw()
     }
 
+    /** Takes the bed from the selected printer; frames it when the plate is empty. */
+    fun refreshBed() {
+        val b = Native.bed()
+        renderer.setBed(b[0], b[1], b[2], b[3])
+        if (objectCount == 0) renderer.fitView()
+        redraw()
+    }
+
     fun select(i: Int) {
         selected = i
         renderer.selected = i

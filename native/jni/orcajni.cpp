@@ -3,12 +3,17 @@
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Print.hpp"
+#include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Utils.hpp"
 
 #include <jni.h>
 
+#include <boost/algorithm/string/predicate.hpp>
+#include <boost/filesystem.hpp>
+
 #include <exception>
+#include <memory>
 #include <mutex>
 #include <string>
 
@@ -17,6 +22,48 @@ using namespace Slic3r;
 namespace {
 std::mutex g_mutex;
 Model g_model;
+// Profiles of the chosen vendor plus OrcaFilamentLibrary; null until loadVendor().
+std::unique_ptr<PresetBundle> g_bundle;
+
+PresetCollection *collection(int type)
+{
+    if (!g_bundle)
+        return nullptr;
+    switch (type) {
+    case 0: return &g_bundle->printers;
+    case 1: return &g_bundle->filaments;
+    case 2: return &g_bundle->prints;
+    default: return nullptr;
+    }
+}
+
+// Print config: the selected printer/filament/process, or Orca's defaults before any printer is chosen.
+DynamicPrintConfig current_config()
+{
+    if (g_bundle)
+        return g_bundle->full_config();
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    // Orca's bare defaults fail validation (relative E without G92 E0).
+    config.set_deserialize_strict({{"layer_change_gcode", "G92 E0"}});
+    return config;
+}
+
+Vec2d bed_center()
+{
+    const BoundingBoxf bb(current_config().option<ConfigOptionPoints>("printable_area")->values);
+    return bb.center();
+}
+
+jobjectArray to_java(JNIEnv *env, const std::vector<std::string> &v)
+{
+    jobjectArray arr = env->NewObjectArray(jsize(v.size()), env->FindClass("java/lang/String"), nullptr);
+    for (size_t i = 0; i < v.size(); ++i) {
+        jstring s = env->NewStringUTF(v[i].c_str());
+        env->SetObjectArrayElement(arr, jsize(i), s);
+        env->DeleteLocalRef(s);
+    }
+    return arr;
+}
 
 std::string to_string(JNIEnv *env, jstring s)
 {
@@ -34,23 +81,132 @@ void throw_java(JNIEnv *env, const char *msg)
 
 extern "C" {
 
-// Must be called once before anything else: Orca writes logs/data and temp files here (Android has no /tmp).
-JNIEXPORT void JNICALL Java_app_orcadroid_Native_init(JNIEnv *env, jclass, jstring dataDir, jstring tmpDir)
+// Must be called once before anything else: Orca writes logs/data and temp files here (Android has no /tmp);
+// resourcesDir holds profiles/ (unpacked from the APK).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_init(JNIEnv *env, jclass, jstring dataDir, jstring tmpDir,
+                                                      jstring resourcesDir)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     set_data_dir(to_string(env, dataDir));
     set_temporary_dir(to_string(env, tmpDir));
+    set_resources_dir(to_string(env, resourcesDir));
 }
 
-// Loads STL/OBJ/3MF, centers it on a 200x200 bed. Returns the object count.
+// Vendor names with bundled profiles (resources/profiles/<vendor>.json), sorted.
+JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_listVendors(JNIEnv *env, jclass)
+{
+    namespace fs = boost::filesystem;
+    std::vector<std::string> out;
+    for (const fs::directory_entry &e : fs::directory_iterator(fs::path(resources_dir()) / PRESET_PROFILES_DIR)) {
+        const std::string stem = e.path().stem().string();
+        if (e.path().extension() == ".json" && stem != std::string(PresetBundle::ORCA_FILAMENT_LIBRARY) && stem != "blacklist" &&
+            fs::is_directory(e.path().parent_path() / stem))
+            out.push_back(stem);
+    }
+    std::sort(out.begin(), out.end(), [](const std::string &a, const std::string &b) {
+        return boost::algorithm::ilexicographical_compare(a, b);
+    });
+    return to_java(env, out);
+}
+
+// Loads one vendor's profiles (with the shared filament library) in place of the previous vendor.
+// Returns its printer names.
+JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_loadVendor(JNIEnv *env, jclass, jstring vendor)
+{
+    try {
+        const boost::filesystem::path dir = boost::filesystem::path(resources_dir()) / PRESET_PROFILES_DIR;
+        auto bundle = std::make_unique<PresetBundle>();
+        std::string errors = bundle->load_vendors({{PresetBundle::ORCA_FILAMENT_LIBRARY, dir}, {to_string(env, vendor), dir}},
+                                                  ForwardCompatibilitySubstitutionRule::EnableSilent, false).second;
+        if (bundle->printers.size() <= bundle->printers.num_default_presets())
+            throw std::runtime_error("No printers loaded: " + errors);
+        std::vector<std::string> names;
+        for (const Preset &p : bundle->printers)
+            if (p.is_system)
+                names.push_back(p.name);
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_bundle = std::move(bundle);
+        return to_java(env, names);
+    } catch (const std::exception &e) {
+        throw_java(env, e.what());
+        return nullptr;
+    }
+}
+
+// Selects a preset; type 0 = printer, 1 = filament, 2 = process. A printer change re-picks compatible
+// filament and process presets. Returns false if the name is unknown.
+JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_selectPreset(JNIEnv *env, jclass, jint type, jstring name)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    PresetCollection *c = collection(type);
+    const std::string n = to_string(env, name);
+    const Preset *found = c == nullptr ? nullptr : c->find_preset(n, false);
+    if (found == nullptr || found->is_default) // Orca's bare built-in defaults are not printer profiles
+        return JNI_FALSE;
+    c->select_preset_by_name(n, true);
+    if (type == 1)
+        g_bundle->filament_presets = {n};
+    g_bundle->update_compatible(PresetSelectCompatibleType::Always);
+    if (type == 0) {
+        // Like Orca's setup wizard: a new printer gets the process and filament its profile recommends.
+        const DynamicPrintConfig &pc = g_bundle->printers.get_selected_preset().config;
+        auto pick = [](PresetCollection &col, const std::string &want) {
+            const Preset *p = want.empty() ? nullptr : col.find_preset(want, false);
+            if (p != nullptr && p->is_compatible)
+                col.select_preset_by_name(want, true);
+            else if (col.get_selected_preset().is_default) // else the first compatible system preset
+                for (const Preset &q : col)
+                    if (q.is_system && q.is_compatible) {
+                        col.select_preset_by_name(q.name, true);
+                        break;
+                    }
+        };
+        pick(g_bundle->prints, pc.opt_string("default_print_profile"));
+        const auto *fil = pc.option<ConfigOptionStrings>("default_filament_profile");
+        pick(g_bundle->filaments, fil != nullptr && !fil->values.empty() ? fil->values.front() : std::string());
+        g_bundle->update_compatible(PresetSelectCompatibleType::Always); // filaments can depend on the process
+    }
+    if (type != 1)
+        g_bundle->filament_presets = {g_bundle->filaments.get_selected_preset_name()};
+    return JNI_TRUE;
+}
+
+// System presets of a type compatible with the selected printer (and process, for filaments); selected one first.
+JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_presetNames(JNIEnv *env, jclass, jint type)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    PresetCollection *c = collection(type);
+    if (c == nullptr)
+        return to_java(env, {});
+    const std::string selected = c->get_selected_preset_name();
+    std::vector<std::string> out{selected};
+    for (const Preset &p : *c)
+        if (p.is_system && p.is_compatible && p.name != selected)
+            out.push_back(p.name);
+    return to_java(env, out);
+}
+
+// Bed of the current config: printable_area bounding box min x, min y, max x, max y, then printable_height.
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_bed(JNIEnv *env, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const DynamicPrintConfig config = current_config();
+    const BoundingBoxf bb(config.option<ConfigOptionPoints>("printable_area")->values);
+    const float out[5] = {float(bb.min.x()), float(bb.min.y()), float(bb.max.x()), float(bb.max.y()),
+                          float(config.opt_float("printable_height"))};
+    jfloatArray arr = env->NewFloatArray(5);
+    env->SetFloatArrayRegion(arr, 0, 5, out);
+    return arr;
+}
+
+// Loads STL/OBJ/3MF, centered on the bed. Returns the object count.
 JNIEXPORT jint JNICALL Java_app_orcadroid_Native_loadModel(JNIEnv *env, jclass, jstring path)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     try {
         g_model = Model::read_from_file(to_string(env, path), nullptr, nullptr,
                                         LoadStrategy::LoadModel | LoadStrategy::AddDefaultInstances);
-        // shortcut: fixed bed center, until printer presets supply printable_area (Phase 3).
-        g_model.center_instances_around_point(Vec2d(100., 100.));
+        g_model.center_instances_around_point(bed_center());
         for (ModelObject *mo : g_model.objects)
             mo->ensure_on_bed();
         return jint(g_model.objects.size());
@@ -60,18 +216,17 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_loadModel(JNIEnv *env, jclass, 
     }
 }
 
-// Slices the loaded model with Orca's default config and writes G-code to outPath.
+// Slices the loaded model with the selected presets and writes G-code to outPath.
 // Returns "layers=<n> seconds=<estimated print time>".
 JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, jstring outPath)
 {
     try {
-        DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
-        // shortcut: Orca's bare defaults fail validation (relative E without G92 E0); replaced by printer presets in Phase 3.
-        config.set_deserialize_strict({{"layer_change_gcode", "G92 E0"}});
         Print print;
+        DynamicPrintConfig config;
         {
             // Print::apply copies the model, so edits can continue while process() runs.
             std::lock_guard<std::mutex> lock(g_mutex);
+            config = current_config();
             if (g_model.objects.empty())
                 throw std::runtime_error("No model loaded");
             print.apply(g_model, config);

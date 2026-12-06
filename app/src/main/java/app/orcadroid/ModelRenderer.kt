@@ -13,7 +13,6 @@ import kotlin.math.max
 import kotlin.math.sin
 
 // shortcut: fixed 200x200 bed, matching orcajni.cpp; comes from the printer preset in Phase 3.
-const val BED_SIZE = 200f
 
 /**
  * GLES 3 viewer: bed grid + flat-shaded meshes, Z-up world in millimetres.
@@ -36,7 +35,10 @@ class ModelRenderer : GLSurfaceView.Renderer {
     var yaw = -60f
     var pitch = 35f
     var distance = 380f
-    val target = floatArrayOf(BED_SIZE / 2, BED_SIZE / 2, 0f)
+    val target = floatArrayOf(100f, 100f, 0f)
+    /** Printable area: min x, min y, max x, max y (mm). */
+    private var bed = floatArrayOf(0f, 0f, 200f, 200f)
+    private var bedDirty = true
     private var width = 1
     private var height = 1
     private var sized = false // until the surface reports its size, fitView() is redone on resize
@@ -146,12 +148,17 @@ class ModelRenderer : GLSurfaceView.Renderer {
         return best
     }
 
+    fun setBed(minX: Float, minY: Float, maxX: Float, maxY: Float) = synchronized(lock) {
+        bed = floatArrayOf(minX, minY, maxX, maxY)
+        bedDirty = true
+    }
+
     /** Frames all objects (or the bed when empty). */
     fun fitView(): Unit = synchronized(lock) {
         refitOnResize = !sized
         if (objs.isEmpty()) {
-            target[0] = BED_SIZE / 2; target[1] = BED_SIZE / 2; target[2] = 0f
-            distance = 380f
+            target[0] = (bed[0] + bed[2]) / 2; target[1] = (bed[1] + bed[3]) / 2; target[2] = 0f
+            distance = 1.9f * maxOf(bed[2] - bed[0], bed[3] - bed[1])
             return@synchronized
         }
         val mn = FloatArray(3) { Float.MAX_VALUE }
@@ -166,14 +173,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         program = buildProgram()
-        val grid = ArrayList<Float>()
-        var v = 0f
-        while (v <= BED_SIZE + 0.01f) {
-            grid += listOf(v, 0f, 0f, v, BED_SIZE, 0f, 0f, v, 0f, BED_SIZE, v, 0f)
-            v += 10f
-        }
-        bedLineVertices = grid.size / 3
-        bedVbo = upload(grid.toFloatArray())
+        synchronized(lock) { bedDirty = true } // a new GL context lost the old buffers
         arrowVbo = upload(arrowMesh().also { arrowVertices = it.size / 6 })
         glEnable(GL_DEPTH_TEST)
         glClearColor(0.92f, 0.92f, 0.94f, 1f)
@@ -189,6 +189,11 @@ class ModelRenderer : GLSurfaceView.Renderer {
 
     override fun onDrawFrame(gl: GL10?) {
         val toDraw = synchronized(lock) {
+            if (bedDirty) {
+                if (bedVbo != 0) vbosToDelete += bedVbo
+                bedVbo = upload(gridLines(bed).also { bedLineVertices = it.size / 3 })
+                bedDirty = false
+            }
             vbosToDelete.forEach { glDeleteBuffers(1, intArrayOf(it), 0) }
             vbosToDelete.clear()
             objs.forEach { o ->
@@ -310,6 +315,18 @@ class ModelRenderer : GLSurfaceView.Renderer {
                 // Cone side and its base disc.
                 v(head * c0, head * s0, neck, c0, s0, 0.4f); v(head * c1, head * s1, neck, c1, s1, 0.4f); v(0f, 0f, 1f, (c0 + c1) / 2, (s0 + s1) / 2, 0.4f)
                 v(0f, 0f, neck, 0f, 0f, -1f); v(head * c1, head * s1, neck, 0f, 0f, -1f); v(head * c0, head * s0, neck, 0f, 0f, -1f)
+            }
+            return out.toFloatArray()
+        }
+
+        /** Bed outline plus a line every 10 mm, as x,y,z line pairs. */
+        fun gridLines(b: FloatArray): FloatArray {
+            val out = ArrayList<Float>()
+            for (axis in 0..1) {
+                val lo = b[axis]; val hi = b[axis + 2]
+                val (oLo, oHi) = b[1 - axis] to b[3 - axis]
+                val lines = listOf(lo, hi) + generateSequence(kotlin.math.ceil(lo / 10f) * 10f) { it + 10f }.takeWhile { it < hi }
+                for (v in lines) out += if (axis == 0) listOf(v, oLo, 0f, v, oHi, 0f) else listOf(oLo, v, 0f, oHi, v, 0f)
             }
             return out.toFloatArray()
         }
