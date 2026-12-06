@@ -2362,12 +2362,12 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_isUserPreset(JNIEnv *, jcla
 
 // Orca's greyed-out / hidden rules for the edited process preset: one "key\x1efield on\x1eline shown\x1ereason" per key
 // the rules switched off (later calls win, as in Orca). Like Orca, the rules may also fix a few dependent values.
-// shortcut: process only; filament/printer rules live in Tab.cpp toggle_options, port them next.
+// Filament and printer: TabFilament/TabPrinter::toggle_options.
 JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_settingToggles(JNIEnv *env, jclass, jint type)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     std::vector<std::string> out;
-    if (!g_bundle || type != 2)
+    if (!g_bundle || type < 0 || type > 2)
         return to_java(env, out);
     struct State { bool field = true, line = true; std::string reason; };
     std::map<std::string, State> states;
@@ -2380,10 +2380,13 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_settingToggles(JNIEnv *
         };
     };
     try {
-        g_toggle_bundle = g_bundle.get();
-        GUI::ConfigManipulation(record(false), record(true)).toggle_print_fff_options(&g_bundle->prints.get_edited_preset().config, 0, true);
+        if (type == 2) {
+            g_toggle_bundle = g_bundle.get();
+            GUI::ConfigManipulation(record(false), record(true)).toggle_print_fff_options(&g_bundle->prints.get_edited_preset().config, 0, true);
+        } else
+            GUI::toggle_tab_options(type, g_bundle.get(), record(false), record(true));
     } catch (const std::exception &e) {
-        BOOST_LOG_TRIVIAL(error) << "toggle_print_fff_options: " << e.what();
+        BOOST_LOG_TRIVIAL(error) << "setting toggles: " << e.what();
     }
     g_toggle_bundle = nullptr;
     for (const auto &[key, st] : states)

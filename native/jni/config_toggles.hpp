@@ -39,4 +39,9 @@ private:
     bool is_BBL_Printer = false; // no Bambu networking in OrcaDroid
 };
 
+// Orca's filament (type 1) and printer (type 0) tab rules, TabFilament/TabPrinter::toggle_options, on the edited presets
+// of bundle; field/line as for ConfigManipulation. Like Orca, they may also fix a few dependent values.
+void toggle_tab_options(int type, PresetBundle *bundle, const ConfigManipulation::ToggleCallback &field,
+                        const ConfigManipulation::ToggleCallback &line);
+
 } // namespace Slic3r::GUI
