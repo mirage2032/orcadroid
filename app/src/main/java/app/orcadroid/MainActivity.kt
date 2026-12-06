@@ -270,6 +270,27 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var calibrationDialog by mutableStateOf(false)
+
+    /** Starts an Orca calibration test: a new project with its model and Orca's settings for it. */
+    private fun calibrate(test: Calibration, start: Double, end: Double, step: Double, resize: Boolean) {
+        busy = true
+        status = "Preparing ${test.title}…"
+        lifecycleScope.launch {
+            startup.join()
+            status = withContext(Dispatchers.Default) {
+                runCatching {
+                    Native.calibrate(test.mode, start, end, step, resize)
+                    modelName = test.title.replace(' ', '_')
+                    "${test.title}: slice and print it"
+                }.getOrElse { "Failed: ${it.message}" }
+            }
+            refreshPresets() // the test edits the selected presets, as Orca's does
+            scene.reload()
+            busy = false
+        }
+    }
+
     /** Orca's Arrange (A): all objects, default settings. */
     private fun arrange() = modelJob("Arranging…") {
         val misfits = Native.arrange()
@@ -554,7 +575,12 @@ class MainActivity : ComponentActivity() {
             DropdownMenu(open, onDismissRequest = { open = false }) {
                 DropdownMenuItem(text = { Text("Open…") }, onClick = { open = false; openFile() })
                 DropdownMenuItem(text = { Text("Save project…") }, enabled = scene.objectCount > 0, onClick = { open = false; saveProjectFile() })
+                DropdownMenuItem(text = { Text("Calibration…") }, onClick = { open = false; calibrationDialog = true })
             }
+        }
+        if (calibrationDialog) CalibrationDialog(onDismiss = { calibrationDialog = false }) { test, start, end, step, resize ->
+            calibrationDialog = false
+            calibrate(test, start, end, step, resize)
         }
     }
 

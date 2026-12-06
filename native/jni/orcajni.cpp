@@ -10,6 +10,8 @@
 #include "libslic3r/Measure.hpp"
 #include "libslic3r/BrimEarsPoint.hpp"
 #include "libslic3r/LayOnFace.hpp"
+#include "libslic3r/calib.hpp"
+#include "libslic3r/Flow.hpp"
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/TriangleMeshSlicer.hpp"
 #include "libslic3r/Emboss.hpp"
@@ -60,6 +62,9 @@ Model g_model;
 // shortcut: full copies capped by count; Orca's UndoRedo shares unchanged meshes and caps by memory. Upgrade for big models.
 constexpr size_t UNDO_LIMIT = 30;
 std::deque<Model> g_undo, g_redo;
+// Orca's calibration state (Print::set_calib_params), set by the Calibration menu and cleared by any file load, as
+// Plater::priv::load_files does. Applied to each slice.
+Calib_Params g_calib;
 void push_undo()
 {
     g_undo.push_back(g_model);
@@ -190,6 +195,14 @@ std::string join_clean(const std::vector<std::string> &items)
     return boost::algorithm::join(clean, "\x1f");
 }
 } // namespace
+
+// Plater.cpp's set_config_values: every extruder's value of a vector option.
+template<class T, class Opt> static void set_config_values(DynamicPrintConfig *config, const std::string &key, T value)
+{
+    if (auto *opt = config->option<Opt>(key))
+        for (auto &v : opt->values)
+            v = value;
+}
 
 extern "C" {
 
@@ -544,6 +557,7 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_loadModel(JNIEnv *env, jclass, 
                 mo->add_instance();
         push_undo();
         g_model = std::move(loaded);
+        g_calib = Calib_Params(); // "SoftFever: ugly fix so we can exist pa calib mode"
         if (project) {
             g_plate_count = project_plates;
             g_current_plate = 0;
@@ -623,6 +637,7 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
             if (!any)
                 throw std::runtime_error("Nothing to slice on this plate");
             print.set_plate_origin(Vec3d(o.x(), o.y(), 0.));
+            print.set_calib_params(g_calib);
             print.apply(g_model, config);
         }
         std::string err = print.validate().string;
@@ -2338,6 +2353,280 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_settingToggles(JNIEnv *
         if (!st.field || !st.line)
             out.push_back(key + '\x1e' + (st.field ? "1" : "0") + '\x1e' + (st.line ? "1" : "0") + '\x1e' + one_line(st.reason));
     return to_java(env, out);
+}
+
+
+// ---- Calibration (Orca's Calibration menu: Plater::calib_* with the parameters of calib_dlg.cpp). Each test starts a
+// new project with Orca's model from resources/calib, sets Orca's overrides on the edited presets and the object, and
+// stores the Calib_Params the G-code generator reads. g_mutex held throughout.
+// shortcut: belt printers (_calib_apply_belt_mode, belt temperature towers) are not handled.
+
+// Plater::new_project + add_model: the model replaces the scene, centred on the current plate. Orca's new project also
+// drops the undo history, so a calibration cannot be undone into a model that keeps its calibration G-code.
+static ModelObject *calib_load(const std::string &file)
+{
+    Model loaded = Model::read_from_file(file, nullptr, nullptr, LoadStrategy::LoadModel | LoadStrategy::AddDefaultInstances);
+    if (loaded.objects.empty())
+        throw std::runtime_error("Could not load " + file);
+    for (ModelObject *mo : loaded.objects)
+        if (mo->instances.empty())
+            mo->add_instance();
+    g_undo.clear();
+    g_redo.clear();
+    g_model = std::move(loaded);
+    g_calib = Calib_Params();
+    g_model.center_instances_around_point(bed_center() + plate_origin(bed_box(), g_current_plate));
+    for (ModelObject *mo : g_model.objects)
+        mo->ensure_on_bed();
+    return g_model.objects.front();
+}
+
+// Plater::cut_horizontal on object 0, instance 0: the kept piece replaces the object.
+static void cut_horizontal(double z, ModelObjectCutAttributes attributes)
+{
+    ModelObject *object = g_model.objects.front();
+    const Vec3d offset = object->instances.front()->get_offset();
+    Cut cut(object, 0, Geometry::translation_transform(z * Vec3d::UnitZ() - offset), attributes);
+    const ModelObjectPtrs pieces = cut.perform_with_plane();
+    for (const ModelObject *p : pieces)
+        g_model.add_object(*p)->ensure_on_bed();
+    g_model.delete_object(size_t(0));
+}
+
+static double nozzle_at(const DynamicPrintConfig &printer, int extruder, double fallback)
+{
+    const auto *opt = printer.option<ConfigOptionFloats>("nozzle_diameter");
+    if (!opt || opt->values.empty())
+        return fallback;
+    const double d = opt->values[std::min<size_t>(size_t(std::max(extruder, 0)), opt->values.size() - 1)];
+    return d > 0 ? d : fallback;
+}
+
+static void raise_max_layer_height(DynamicPrintConfig *printer, double layer_height)
+{
+    if (auto *max_lh = printer->option<ConfigOptionFloats>("max_layer_height"))
+        for (double &v : max_lh->values)
+            v = std::max(v, layer_height);
+}
+
+static void calib_temp(Calib_Params params)
+{
+    constexpr double base_nozzle = 0.4, block_height = 10.0;
+    constexpr int temp_step = 5;
+    calib_load(resources_dir() + "/calib/temperature_tower/temperature_tower.drc");
+    auto *printer_config = &g_bundle->printers.get_edited_preset().config;
+    auto *filament_config = &g_bundle->filaments.get_edited_preset().config;
+    const long start_temp = lround(params.start);
+    const double nozzle_diameter = nozzle_at(*printer_config, params.extruder_id, base_nozzle);
+    const double nozzle_scale = nozzle_diameter / base_nozzle;
+    // The tower has 5 °C blocks from 500 down: cut off the blocks above the start and below the end temperature.
+    auto obj_bb = g_model.objects[0]->bounding_box_exact();
+    long block_count = lround((500 - params.end) / temp_step + 1);
+    if (block_count > 0 && block_count * block_height - EPSILON < obj_bb.size().z())
+        cut_horizontal(block_count * block_height - EPSILON, ModelObjectCutAttribute::KeepLower);
+    obj_bb = g_model.objects[0]->bounding_box_exact();
+    block_count = lround((500 - params.start) / temp_step);
+    if (block_count > 0 && block_count * block_height + EPSILON < obj_bb.size().z())
+        cut_horizontal(block_count * block_height + EPSILON, ModelObjectCutAttribute::KeepUpper);
+    ModelObject *obj = g_model.objects[0];
+    if (params.nozzle_based_resize && std::abs(nozzle_scale - 1.0) > EPSILON)
+        obj->scale(nozzle_scale, nozzle_scale, nozzle_scale);
+    obj->ensure_on_bed();
+    printer_config->set_key_value("resonance_avoidance", new ConfigOptionBool{false});
+    set_config_values<int, ConfigOptionInts>(filament_config, "nozzle_temperature_initial_layer", int(start_temp));
+    set_config_values<int, ConfigOptionInts>(filament_config, "nozzle_temperature", int(start_temp));
+    if (params.nozzle_based_resize)
+        obj->config.set_key_value("layer_height", new ConfigOptionFloat(nozzle_diameter / 2));
+    obj->config.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btOuterOnly));
+    obj->config.set_key_value("brim_width", new ConfigOptionFloat(5.0));
+    obj->config.set_key_value("brim_object_gap", new ConfigOptionFloat(0.0));
+    obj->config.set_key_value("alternate_extra_wall", new ConfigOptionBool(false));
+    obj->config.set_key_value("seam_slope_type", new ConfigOptionEnum<SeamScarfType>(SeamScarfType::None));
+    obj->config.set_key_value("overhang_reverse", new ConfigOptionBool(false));
+    obj->config.set_key_value("precise_z_height", new ConfigOptionBool(false));
+    auto *print_config = &g_bundle->prints.get_edited_preset().config;
+    print_config->set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
+    if (params.nozzle_based_resize)
+        print_config->set_key_value("initial_layer_print_height", new ConfigOptionFloat(nozzle_diameter / 2));
+    g_calib = params;
+}
+
+static void calib_max_vol_speed(Calib_Params params)
+{
+    ModelObject *obj = calib_load(resources_dir() + "/calib/volumetric_speed/SpeedTestStructure.drc");
+    auto *print_config = &g_bundle->prints.get_edited_preset().config;
+    auto *filament_config = &g_bundle->filaments.get_edited_preset().config;
+    auto *printer_config = &g_bundle->printers.get_edited_preset().config;
+    auto &obj_cfg = obj->config;
+    const BoundingBoxf bed_ext = get_extents(printer_config->option<ConfigOptionPoints>("printable_area")->values);
+    const double scale_obj = (bed_ext.size().x() - 10) / obj->bounding_box_exact().size().x();
+    if (scale_obj < 1.0)
+        obj->scale(scale_obj, 1, 1);
+    const double nozzle_diameter = printer_config->option<ConfigOptionFloats>("nozzle_diameter")->values[0];
+    const double line_width = nozzle_diameter * 1.75, layer_height = nozzle_diameter * 0.8;
+    raise_max_layer_height(printer_config, layer_height);
+    const double max_vol = filament_config->option<ConfigOptionFloats>("filament_max_volumetric_speed")->get_at(0);
+    set_config_values<double, ConfigOptionFloats>(filament_config, "filament_max_volumetric_speed", std::max(max_vol, 200.0));
+    filament_config->set_key_value("slow_down_layer_time", new ConfigOptionFloats{0.0});
+    printer_config->set_key_value("resonance_avoidance", new ConfigOptionBool{false});
+    obj_cfg.set_key_value("enable_overhang_speed", new ConfigOptionBoolsNullable(1, false));
+    obj_cfg.set_key_value("wall_loops", new ConfigOptionInt(1));
+    obj_cfg.set_key_value("alternate_extra_wall", new ConfigOptionBool(false));
+    obj_cfg.set_key_value("top_shell_layers", new ConfigOptionInt(0));
+    obj_cfg.set_key_value("bottom_shell_layers", new ConfigOptionInt(0));
+    obj_cfg.set_key_value("sparse_infill_density", new ConfigOptionPercent(0));
+    obj_cfg.set_key_value("outer_wall_line_width", new ConfigOptionFloatOrPercent(line_width, false));
+    obj_cfg.set_key_value("layer_height", new ConfigOptionFloat(layer_height));
+    obj_cfg.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btOuterAndInner));
+    obj_cfg.set_key_value("brim_width", new ConfigOptionFloat(5.0));
+    obj_cfg.set_key_value("brim_object_gap", new ConfigOptionFloat(0.0));
+    obj_cfg.set_key_value("precise_z_height", new ConfigOptionBool(false));
+    print_config->set_key_value("timelapse_type", new ConfigOptionEnum<TimelapseType>(tlTraditional));
+    print_config->set_key_value("spiral_mode", new ConfigOptionBool(true));
+    print_config->set_key_value("spiral_starting_flow_ratio", new ConfigOptionFloat(1));
+    print_config->set_key_value("max_volumetric_extrusion_rate_slope", new ConfigOptionFloat(0));
+    print_config->set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
+    const double height = (params.end - params.start + 1) / params.step;
+    if (height < obj->bounding_box_exact().size().z())
+        cut_horizontal(height, ModelObjectCutAttribute::KeepLower);
+    // The generator steps the speed in mm/s: convert the volumetric range with the wall's cross-section.
+    const double mm3_per_mm = Flow(float(line_width), float(layer_height), float(nozzle_diameter)).mm3_per_mm() *
+                              filament_config->option<ConfigOptionFloatsNullable>("filament_flow_ratio")->get_at(0);
+    params.end /= mm3_per_mm;
+    params.start /= mm3_per_mm;
+    params.step /= mm3_per_mm;
+    g_calib = params;
+}
+
+static void calib_retraction(Calib_Params params)
+{
+    ModelObject *obj = calib_load(resources_dir() + "/calib/retraction/retraction_tower.drc");
+    auto *print_config = &g_bundle->prints.get_edited_preset().config;
+    auto *printer_config = &g_bundle->printers.get_edited_preset().config;
+    print_config->set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
+    print_config->set_key_value("wipe_inward", new ConfigOptionBool(false));
+    const float nozzle_diameter = float(printer_config->option<ConfigOptionFloats>("nozzle_diameter")->get_at(0));
+    const float layer_height = nozzle_diameter <= 0.1f ? 0.05f : nozzle_diameter <= 0.2f ? 0.1f : 0.2f;
+    raise_max_layer_height(printer_config, layer_height);
+    printer_config->set_key_value("resonance_avoidance", new ConfigOptionBool{false});
+    printer_config->set_key_value("use_firmware_retraction", new ConfigOptionBool(false));
+    obj->config.set_key_value("wall_loops", new ConfigOptionInt(2));
+    obj->config.set_key_value("top_shell_layers", new ConfigOptionInt(0));
+    obj->config.set_key_value("bottom_shell_layers", new ConfigOptionInt(3));
+    obj->config.set_key_value("sparse_infill_density", new ConfigOptionPercent(0));
+    print_config->set_key_value("initial_layer_print_height", new ConfigOptionFloat(layer_height));
+    obj->config.set_key_value("layer_height", new ConfigOptionFloat(layer_height));
+    obj->config.set_key_value("alternate_extra_wall", new ConfigOptionBool(false));
+    obj->config.set_key_value("seam_position", new ConfigOptionEnum<SeamPosition>(spAligned));
+    obj->config.set_key_value("wall_sequence", new ConfigOptionEnum<WallSequence>(WallSequence::InnerOuter));
+    obj->config.set_key_value("overhang_reverse", new ConfigOptionBool(false));
+    obj->config.set_key_value("precise_z_height", new ConfigOptionBool(false));
+    obj->config.set_key_value("seam_slope_type", new ConfigOptionEnum<SeamScarfType>(SeamScarfType::None));
+    // Orca cuts EPSILON (1e-4) below a ring edge of the tower (1.4 + n mm); there cut_mesh leaves the left tower's cap
+    // broken and that tower slices away. 0.01 mm below the edge caps cleanly and prints the same layers.
+    const double height = 1.0 + 0.4 + (params.end - params.start) / params.step - 0.01;
+    if (height < obj->bounding_box_exact().size().z())
+        cut_horizontal(height, ModelObjectCutAttribute::KeepLower);
+    g_calib = params;
+}
+
+static void calib_vfa(Calib_Params params)
+{
+    calib_load(resources_dir() + "/calib/vfa/vfa.drc");
+    auto *print_config = &g_bundle->prints.get_edited_preset().config;
+    auto *filament_config = &g_bundle->filaments.get_edited_preset().config;
+    auto *printer_config = &g_bundle->printers.get_edited_preset().config;
+    const double nozzle_diameter = nozzle_at(*printer_config, params.extruder_id, vfa_base_nozzle_diameter);
+    // shortcut: no "Auto-adjust to max volumetric speed" (VFA_Test_Dlg lowers the layer height when the end speed
+    // exceeds the filament's limit); the tower uses nozzle/2.
+    const double layer_height = params.vfa_layer_height > 0.0 ? params.vfa_layer_height : nozzle_diameter / 2.0;
+    const double height = vfa_base_block_height * ((params.end - params.start) / params.step + 1) - EPSILON;
+    if (height < g_model.objects[0]->bounding_box_exact().size().z())
+        cut_horizontal(height, ModelObjectCutAttribute::KeepLower);
+    ModelObject *obj = g_model.objects[0];
+    if (params.nozzle_based_resize) {
+        const double xy_scale = nozzle_diameter / vfa_base_nozzle_diameter;
+        const double z_scale = (vfa_layers_per_block * layer_height) / vfa_base_block_height;
+        if (std::abs(xy_scale - 1.0) > EPSILON || std::abs(z_scale - 1.0) > EPSILON)
+            obj->scale(xy_scale, xy_scale, z_scale);
+    }
+    obj->ensure_on_bed();
+    printer_config->set_key_value("resonance_avoidance", new ConfigOptionBool{false});
+    filament_config->set_key_value("slow_down_layer_time", new ConfigOptionFloats{0.0});
+    set_config_values<bool, ConfigOptionBoolsNullable>(print_config, "enable_overhang_speed", false);
+    print_config->set_key_value("timelapse_type", new ConfigOptionEnum<TimelapseType>(tlTraditional));
+    print_config->set_key_value("wall_loops", new ConfigOptionInt(1));
+    print_config->set_key_value("alternate_extra_wall", new ConfigOptionBool(false));
+    print_config->set_key_value("top_shell_layers", new ConfigOptionInt(0));
+    print_config->set_key_value("bottom_shell_layers", new ConfigOptionInt(1));
+    print_config->set_key_value("sparse_infill_density", new ConfigOptionPercent(0));
+    print_config->set_key_value("detect_thin_wall", new ConfigOptionBool(false));
+    print_config->set_key_value("spiral_mode", new ConfigOptionBool(true));
+    print_config->set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
+    print_config->set_key_value("precise_z_height", new ConfigOptionBool(false));
+    if (params.nozzle_based_resize) {
+        print_config->set_key_value("initial_layer_print_height", new ConfigOptionFloat(layer_height));
+        obj->config.set_key_value("layer_height", new ConfigOptionFloat(layer_height));
+    }
+    obj->config.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btOuterOnly));
+    obj->config.set_key_value("brim_width", new ConfigOptionFloat(3.0));
+    obj->config.set_key_value("brim_object_gap", new ConfigOptionFloat(0.0));
+    params.vfa_layer_height = params.nozzle_based_resize ? layer_height : 0.0;
+    g_calib = params;
+}
+
+/*
+ * Starts one of Orca's calibration tests: mode is CalibMode (Calib_Temp_Tower, Calib_Vol_speed_Tower, Calib_VFA_Tower,
+ * Calib_Retraction_tower), with the dialog's start, end, step and "Auto-scale for nozzle". Throws with Orca's message on
+ * values its dialog rejects. Returns the object count.
+ */
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_calibrate(JNIEnv *env, jclass, jint mode, jdouble start, jdouble end,
+                                                           jdouble step, jboolean resize)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_bundle)
+        return throw_java(env, "No printer selected"), 0;
+    Calib_Params params;
+    params.mode = CalibMode(mode);
+    params.start = start;
+    params.end = end;
+    params.step = step;
+    params.nozzle_based_resize = resize;
+    try {
+        // The dialogs' ToDouble/ToULong fail on blank or non-numeric text.
+        if (!std::isfinite(start) || !std::isfinite(end) || (mode != int(CalibMode::Calib_Temp_Tower) && !std::isfinite(step)))
+            throw std::runtime_error("Please input valid values");
+        switch (params.mode) {
+        case CalibMode::Calib_Temp_Tower:
+            // Temp_Calibration_Dlg::on_start
+            if (start > 500 || end < 155 || end > start - 5)
+                throw std::runtime_error("Please input valid values:\nStart temp: <= 500\nEnd temp: >= 155\nStart temp >= End temp + 5");
+            params.start = double(lround(start));
+            params.end = double(lround(end));
+            calib_temp(params);
+            break;
+        case CalibMode::Calib_Vol_speed_Tower:
+            if (start <= 0 || step <= 0 || end < start + step)
+                throw std::runtime_error("Please input valid values:\nstart > 0\nstep >= 0\nend > start + step");
+            calib_max_vol_speed(params);
+            break;
+        case CalibMode::Calib_VFA_Tower:
+            if (start <= 10 || step <= 0 || end < start + step)
+                throw std::runtime_error("Please input valid values:\nstart > 10\nstep >= 0\nend > start + step");
+            calib_vfa(params);
+            break;
+        case CalibMode::Calib_Retraction_tower:
+            if (start < 0 || step <= 0 || end < start + step)
+                throw std::runtime_error("Please input valid values:\nstart > 0\nstep >= 0\nend > start + step");
+            calib_retraction(params);
+            break;
+        default: throw std::runtime_error("This calibration is not available yet");
+        }
+        return jint(g_model.objects.size());
+    } catch (const std::exception &e) {
+        throw_java(env, e.what());
+        return 0;
+    }
 }
 
 } // extern "C"

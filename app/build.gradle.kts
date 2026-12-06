@@ -6,9 +6,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-/** Packs Orca's printer/filament/process profiles (JSON only, no images) into assets/profiles.zip. */
+/** Packs Orca's printer/filament/process profiles (JSON only, no images) and its calibration models into assets/profiles.zip. */
 abstract class ProfilesZip : DefaultTask() {
     @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val profiles: DirectoryProperty
+    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val calib: DirectoryProperty
     @get:OutputDirectory abstract val output: DirectoryProperty
 
     @TaskAction fun pack() {
@@ -20,12 +21,20 @@ abstract class ProfilesZip : DefaultTask() {
                 f.inputStream().use { it.copyTo(zip) }
                 zip.closeEntry()
             }
+            // resources/calib: the models Orca's calibration menu loads (its .py generator script is not needed).
+            val calibRoot = calib.get().asFile
+            calibRoot.walkTopDown().filter { it.isFile && it.extension != "py" }.sorted().forEach { f ->
+                zip.putNextEntry(ZipEntry("calib/" + f.relativeTo(calibRoot).invariantSeparatorsPath))
+                f.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
         }
     }
 }
 
 val profilesZip = tasks.register<ProfilesZip>("profilesZip") {
     profiles.set(rootProject.layout.projectDirectory.dir("native/OrcaSlicer/resources/profiles"))
+    calib.set(rootProject.layout.projectDirectory.dir("native/OrcaSlicer/resources/calib"))
 }
 
 android {

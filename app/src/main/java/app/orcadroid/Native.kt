@@ -167,6 +167,13 @@ object Native {
     @JvmStatic external fun cutObject(obj: Int, cx: Float, cy: Float, cz: Float, rx: Float, ry: Float, flags: Int,
                                       connectors: FloatArray, conn: FloatArray, kind: IntArray, groove: FloatArray): Int
 
+    /**
+     * Orca's calibration tests (Calibration menu): [mode] is CalibMode (see [Calibration]), with the dialog's start, end,
+     * step and "Auto-scale for nozzle". Replaces the scene with the test model and edits the selected presets as Orca
+     * does; throws Orca's message on invalid values. Returns the object count.
+     */
+    @JvmStatic external fun calibrate(mode: Int, start: Double, end: Double, step: Double, resize: Boolean): Int
+
     /** Where the world ray meets the cut plane, if inside [obj]'s cross-section there; empty otherwise. */
     @JvmStatic external fun cutPlanePoint(obj: Int, cx: Float, cy: Float, cz: Float, rx: Float, ry: Float,
                                           ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float): FloatArray
