@@ -27,7 +27,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
     private val renderer = scene.renderer
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
 
-    private enum class Mode { NONE, ORBIT, DRAG_OBJECT, DRAG_AXIS, TWO_FINGER }
+    private enum class Mode { NONE, ORBIT, PAN, DRAG_OBJECT, DRAG_AXIS, TWO_FINGER }
 
     private var mode = Mode.NONE
     private var lastX = 0f
@@ -72,6 +72,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
     init {
         setEGLContextClientVersion(3)
         setEGLConfigChooser(8, 8, 8, 8, 16, 0)
+        preserveEGLContextOnPause = true // keep meshes on the GPU across app switches where the driver allows
         setRenderer(renderer)
         renderMode = RENDERMODE_WHEN_DIRTY
     }
@@ -85,7 +86,11 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 moved = false
                 // Gizmo arrows win over the object: they sit on top of it.
                 axis = if (scene.selected >= 0) renderer.axisAt(e.x, e.y) else -1
+                // Mouse: right or middle drag pans, like Orca on the desktop.
+                val panButtons = e.buttonState and (MotionEvent.BUTTON_SECONDARY or MotionEvent.BUTTON_TERTIARY)
+                if (panButtons != 0) axis = -1
                 mode = when {
+                    panButtons != 0 -> Mode.PAN
                     axis >= 0 -> Mode.DRAG_AXIS
                     scene.selected >= 0 && renderer.pick(e.x, e.y) == scene.selected -> Mode.DRAG_OBJECT
                     else -> Mode.ORBIT
@@ -114,6 +119,20 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
         return true
     }
 
+    /** Mouse wheel zooms; the button events are taken so a right click is not turned into Back. */
+    override fun onGenericMotionEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_SCROLL -> {
+                val v = e.getAxisValue(MotionEvent.AXIS_VSCROLL)
+                renderer.distance = (renderer.distance * (1f - 0.1f * v)).coerceIn(10f, 5000f)
+                requestRender()
+                return true
+            }
+            MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> return true
+        }
+        return super.onGenericMotionEvent(e)
+    }
+
     private fun endGesture() {
         mode = Mode.NONE
         if (renderer.activeAxis >= 0) { renderer.activeAxis = -1; requestRender() }
@@ -125,6 +144,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 renderer.yaw -= (e.x - lastX) * 0.3f
                 renderer.pitch = (renderer.pitch + (e.y - lastY) * 0.3f).coerceIn(-89f, 89f)
             }
+            Mode.PAN -> pan(e.x - lastX, e.y - lastY)
             Mode.DRAG_OBJECT -> {
                 // Screen-aligned: finger left/right = camera right, finger up/down = away from/toward the camera,
                 // at one constant mm-per-pixel rate. A bed-plane hit test explodes at shallow camera angles.

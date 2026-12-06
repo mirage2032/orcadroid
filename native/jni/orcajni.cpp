@@ -22,6 +22,13 @@ using namespace Slic3r;
 namespace {
 std::mutex g_mutex;
 Model g_model;
+// Slicing progress, written by Orca's status callback (any thread), polled by the UI.
+std::mutex g_progress_mutex;
+int g_progress = 0;
+std::string g_progress_text;
+// The Print being processed, for cancelSlice(); guarded by g_progress_mutex.
+Print *g_active_print = nullptr;
+
 // Profiles of the chosen vendor plus OrcaFilamentLibrary; null until loadVendor().
 std::unique_ptr<PresetBundle> g_bundle;
 
@@ -268,7 +275,17 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
         std::string err = print.validate().string;
         if (!err.empty())
             throw std::runtime_error(err);
-        print.set_status_silent();
+        print.set_status_callback([](const PrintBase::SlicingStatus &st) {
+            if (st.percent < 0)
+                return; // warning-only updates
+            std::lock_guard<std::mutex> l(g_progress_mutex);
+            g_progress = st.percent;
+            g_progress_text = st.text;
+        });
+        struct Active { // registers the print for cancelSlice() while it runs
+            explicit Active(Print *p) { std::lock_guard<std::mutex> l(g_progress_mutex); g_active_print = p; g_progress = 0; g_progress_text.clear(); }
+            ~Active() { std::lock_guard<std::mutex> l(g_progress_mutex); g_active_print = nullptr; }
+        } active(&print);
         print.process();
         GCodeProcessorResult result;
         print.export_gcode(to_string(env, outPath), &result, nullptr);
@@ -276,10 +293,28 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
         std::string summary = "layers=" + std::to_string(print.objects().front()->layer_count()) +
                               " seconds=" + std::to_string(int(mode.time));
         return env->NewStringUTF(summary.c_str());
+    } catch (const CanceledException &) {
+        throw_java(env, "Canceled");
+        return nullptr;
     } catch (const std::exception &e) {
         throw_java(env, e.what());
         return nullptr;
     }
+}
+
+// Latest slicing progress as "percent\tstep text".
+JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_sliceProgress(JNIEnv *env, jclass)
+{
+    std::lock_guard<std::mutex> l(g_progress_mutex);
+    return env->NewStringUTF((std::to_string(g_progress) + "\t" + g_progress_text).c_str());
+}
+
+// Asks a running slice() to stop; it then throws "Canceled".
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_cancelSlice(JNIEnv *, jclass)
+{
+    std::lock_guard<std::mutex> l(g_progress_mutex);
+    if (g_active_print != nullptr)
+        g_active_print->cancel();
 }
 
 JNIEXPORT jint JNICALL Java_app_orcadroid_Native_objectCount(JNIEnv *, jclass)

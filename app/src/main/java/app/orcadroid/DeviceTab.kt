@@ -1,0 +1,47 @@
+package app.orcadroid
+
+import android.annotation.SuppressLint
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import java.net.URI
+
+/** Web page of the printer (Mainsail/Fluidd on the Moonraker host, port 80), as Orca's Device tab shows it. */
+fun deviceUrl(moonrakerUrl: String): String? = runCatching {
+    val u = moonrakerUrl.trim().let { if ("://" in it) it else "http://$it" }
+    URI(u).host?.let { "http://$it/" }
+}.getOrNull()
+
+@SuppressLint("SetJavaScriptEnabled") // Mainsail and Fluidd are JavaScript apps; the page is the user's own printer
+@Composable
+fun DeviceTab(url: String?, onSetup: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(modifier.fillMaxSize()) { // opaque: covers the 3D view, which stays alive underneath
+        if (url == null) {
+            Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.Start) {
+                Text("No printer connected yet.", style = MaterialTheme.typography.titleMedium)
+                Button(onClick = onSetup) { Text("Set up Klipper connection") }
+            }
+        } else {
+            AndroidView(factory = { ctx ->
+                WebView(ctx).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    webViewClient = WebViewClient() // stay inside the tab instead of opening a browser
+                    loadUrl(url)
+                }
+            }, update = { if (it.url?.startsWith(url) != true) it.loadUrl(url) }, modifier = Modifier.fillMaxSize())
+        }
+    }
+}

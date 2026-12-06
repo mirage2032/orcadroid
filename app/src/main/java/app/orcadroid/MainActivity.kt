@@ -1,66 +1,100 @@
 package app.orcadroid
 
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.BottomSheetScaffold
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.lifecycle.lifecycleScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import kotlinx.coroutines.Job
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.Locale
-import kotlin.math.PI
 
 class MainActivity : ComponentActivity() {
     private lateinit var view: ModelView
     private lateinit var scene: Scene
+    private lateinit var startup: Job
+    private val prefs by lazy { getSharedPreferences("presets", MODE_PRIVATE) }
+    private val presetKeys = listOf("printer", "filament", "process")
+    private val gcodeFile get() = File(cacheDir, "plate.gcode")
+
+    /** Selected printer, filament and process names, by Native.PRINTER/FILAMENT/PROCESS; null before a printer is chosen. */
+    private var presetNames by mutableStateOf(arrayOfNulls<String>(3))
+    private var picker by mutableStateOf<Picker?>(null)
+    private var status by mutableStateOf("")
+    private var busy by mutableStateOf(false)
+    /** Running slice: percent and Orca's step text; null when not slicing. */
+    private var progress by mutableStateOf<Pair<Int, String>?>(null)
+    /** Scene revision the G-code in cache/plate.gcode was sliced from; -1 for none. */
+    private var slicedRevision by mutableStateOf(-1)
+    private var modelName = "plate"
+    private var sendDialog by mutableStateOf(false)
+    private var connectionDialog by mutableStateOf(false)
+    private var moonrakerUrl by mutableStateOf("")
+    /** Opens the system file picker; set by the composition (it owns the launcher). */
+    private var openFile: () -> Unit = {}
+    private var copied = -1 // object index remembered by Ctrl+C
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge() // status bar icons follow the light theme instead of white on white
         super.onCreate(savedInstanceState)
         Native.init(filesDir.absolutePath, cacheDir.absolutePath, File(filesDir, "resources").absolutePath)
-        val renderer = ModelRenderer()
+        val renderer = ModelRenderer().apply { meshSource = { Native.getMesh(it) } }
         scene = Scene(renderer) { if (::view.isInitialized) view.requestRender() }
         view = ModelView(this, scene)
-        setContent { MaterialTheme { PrepareScreen() } }
+        moonrakerUrl = prefs.getString("moonraker_url", "")!!
+        setContent { MaterialTheme { androidx.compose.material3.Surface(Modifier.fillMaxSize()) { AppShell() } } }
         startup = lifecycleScope.launch {
             busy = true
             status = "Preparing printer profiles…"
@@ -72,58 +106,27 @@ class MainActivity : ComponentActivity() {
             refreshPresets()
             busy = false
         }
+        handleViewIntent(intent)
         // Debug builds only: `am start --es model <path in app storage>` loads a model without the picker (for adb testing).
         val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         intent.getStringExtra("model")?.takeIf { debuggable }?.let { path -> load { File(path) } }
     }
 
-    private lateinit var startup: Job
-    private val prefs by lazy { getSharedPreferences("presets", MODE_PRIVATE) }
-    /** Selected printer, filament and process names, by Native.PRINTER/FILAMENT/PROCESS; null before a printer is chosen. */
-    private var presetNames by mutableStateOf(arrayOfNulls<String>(3))
-    private var picker by mutableStateOf<Picker?>(null)
-
-    /** A list to choose from; [onPick] runs on the main thread. */
-    private class Picker(val title: String, val rows: List<PickRow>, val onCancel: () -> Unit = {}, val onPick: (String) -> Unit)
-
-    /** One choice: drill-down labels (last one shown at the deepest level) and the value it picks. */
-    private data class PickRow(val path: List<String>, val value: String)
-
-    private fun flatRows(values: Array<String>) = values.map { PickRow(listOf(it), it) }
-
-    /** Printers: model, then nozzle. Filaments: brand, material, profile. Processes: one list. */
-    private fun presetRows(type: Int) = Native.presetRows(type).map { row ->
-        val (name, group, sub) = row.split('\t')
-        when (type) {
-            Native.PRINTER -> PickRow(listOf(group, sub), name)
-            Native.FILAMENT -> PickRow(listOf(group, sub, name), name)
-            else -> PickRow(listOf(name), name)
-        }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleViewIntent(intent)
     }
 
-    private val presetKeys = listOf("printer", "filament", "process")
-
-    /** Scene revision the G-code in cache/plate.gcode was sliced from; -1 for none. */
-    private var slicedRevision by mutableStateOf(-1)
-    private var modelName = "plate"
-    private var sendDialog by mutableStateOf(false)
-    private var connectionDialog by mutableStateOf(false)
-    private val gcodeFile get() = File(cacheDir, "plate.gcode")
-
-    private fun moonraker() = Moonraker(prefs.getString("moonraker_url", "")!!, prefs.getString("moonraker_key", "")!!)
-
-    private fun send(print: Boolean) {
-        busy = true
-        status = "Uploading…"
-        val name = "$modelName.gcode"
-        lifecycleScope.launch {
-            status = withContext(Dispatchers.IO) {
-                runCatching { moonraker().upload(gcodeFile, name, print) }
-                    .fold({ if (print) "Printing $it" else "Uploaded $it" }, { "Upload failed: ${it.message}" })
-            }
-            busy = false
-        }
+    /** "Open with OrcaDroid" from a file manager, browser download or chat app. */
+    private fun handleViewIntent(intent: Intent?) {
+        val uri = intent?.data?.takeIf { intent.action == Intent.ACTION_VIEW } ?: return
+        load { copyToCache(uri) }
     }
+
+    override fun onResume() { super.onResume(); view.onResume() }
+    override fun onPause() { view.onPause(); super.onPause() }
+
+    // ---- presets ----
 
     /** Re-selects the saved vendor and presets (worker thread). */
     private fun restorePresets() {
@@ -180,11 +183,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onResume() { super.onResume(); view.onResume() }
-    override fun onPause() { view.onPause(); super.onPause() }
-
-    private var status by mutableStateOf("")
-    private var busy by mutableStateOf(false)
+    // ---- model, slicing, output ----
 
     private fun load(file: () -> File) {
         busy = true
@@ -204,210 +203,222 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val canSlice get() = !busy && presetNames[Native.PRINTER] != null && scene.objectCount > 0
+    private val canSend get() = !busy && slicedRevision == scene.revision
+
     private fun slice() {
+        if (!canSlice) return
         busy = true
-        status = "Slicing…"
+        status = ""
+        progress = 0 to "Starting"
         val revision = scene.revision
         lifecycleScope.launch {
+            val poll = launch {
+                while (isActive) {
+                    val (pct, text) = Native.sliceProgress().split('\t', limit = 2)
+                    progress = (pct.toIntOrNull() ?: 0) to text
+                    delay(200)
+                }
+            }
+            // shortcut: runs in the app process only; Android may stop a long slice if the app is backgrounded. Foreground service later.
             val result = withContext(Dispatchers.Default) {
                 runCatching { "Sliced: ${Native.slice(gcodeFile.path)}, ${gcodeFile.length() / 1024} KB" }
             }
-            status = result.getOrElse { "Failed: ${it.message}" }
+            poll.cancel()
+            progress = null
+            status = result.getOrElse { if (it.message == "Canceled") "Slicing canceled" else "Failed: ${it.message}" }
             slicedRevision = if (result.isSuccess) revision else -1
             busy = false
         }
     }
 
+    private fun send(print: Boolean) {
+        busy = true
+        status = "Uploading…"
+        val name = "$modelName.gcode"
+        lifecycleScope.launch {
+            status = withContext(Dispatchers.IO) {
+                runCatching { Moonraker(moonrakerUrl, prefs.getString("moonraker_key", "")!!).upload(gcodeFile, name, print) }
+                    .fold({ if (print) "Printing $it" else "Uploaded $it" }, { "Upload failed: ${it.message}" })
+            }
+            busy = false
+        }
+    }
+
+    private fun exportGcode(uri: Uri) {
+        lifecycleScope.launch {
+            status = withContext(Dispatchers.IO) {
+                runCatching {
+                    contentResolver.openOutputStream(uri)!!.use { out -> gcodeFile.inputStream().use { it.copyTo(out) } }
+                    "Saved $modelName.gcode"
+                }.getOrElse { "Save failed: ${it.message}" }
+            }
+        }
+    }
+
+    // ---- keyboard (Orca's desktop shortcuts, for tablets and Chromebooks) ----
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val r = scene.renderer
+        val step = if (event.isShiftPressed) 10f else 1f
+        val handled = when {
+            event.isCtrlPressed -> when (keyCode) {
+                KeyEvent.KEYCODE_O -> { openFile(); true }
+                KeyEvent.KEYCODE_R -> { slice(); true }
+                KeyEvent.KEYCODE_C -> { copied = scene.selected; true }
+                KeyEvent.KEYCODE_V -> { if (copied in 0 until scene.objectCount) scene.reload(select = Native.duplicateObject(copied)); true }
+                else -> false
+            }
+            keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL -> { scene.deleteSelected(); true }
+            keyCode == KeyEvent.KEYCODE_ESCAPE && scene.selected >= 0 -> { scene.select(-1); true }
+            keyCode == KeyEvent.KEYCODE_Z -> { r.fitView(); true }
+            keyCode in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_6 -> {
+                // 0 iso, 1 top, 2 bottom, 3 front, 4 rear, 5 left, 6 right
+                val (yaw, pitch) = listOf(-60f to 35f, -90f to 89f, -90f to -89f, -90f to 0f, 90f to 0f, 180f to 0f, 0f to 0f)[keyCode - KeyEvent.KEYCODE_0]
+                r.setView(yaw, pitch); true
+            }
+            keyCode in listOf(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN) -> {
+                val p = scene.pose
+                if (p != null) {
+                    val dx = when (keyCode) { KeyEvent.KEYCODE_DPAD_LEFT -> -step; KeyEvent.KEYCODE_DPAD_RIGHT -> step; else -> 0f }
+                    val dy = when (keyCode) { KeyEvent.KEYCODE_DPAD_DOWN -> -step; KeyEvent.KEYCODE_DPAD_UP -> step; else -> 0f }
+                    scene.applyPose(p.copy(x = p.x + dx, y = p.y + dy))
+                }
+                p != null
+            }
+            else -> false
+        }
+        if (handled) view.requestRender()
+        return handled || super.onKeyDown(keyCode, event)
+    }
+
+    // ---- UI ----
+
+    /** Orca's layout on wide screens (sidebar + 3D view); on phones the sidebar is a pull-up sheet. */
+    @OptIn(ExperimentalMaterial3Api::class)
     @Composable
-    private fun PrepareScreen() {
+    private fun AppShell() {
         val openDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) load { copyToCache(uri) }
         }
+        val saveDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/x.gcode")) { uri ->
+            if (uri != null) exportGcode(uri)
+        }
+        openFile = { openDocument.launch(arrayOf("*/*")) }
+        val save = { saveDocument.launch("$modelName.gcode") }
+        val wide = LocalConfiguration.current.screenWidthDp >= 600
+        var tab by rememberSaveable { mutableIntStateOf(0) }
+        // One GL view for both layouts: moved, not recreated, when the layout switches (rotation, fold).
+        val viewport = remember { movableContentOf { AndroidView(factory = { view }, modifier = Modifier.fillMaxSize()) } }
 
-        Box(Modifier.fillMaxSize()) {
-            AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
-            Column(Modifier.safeDrawingPadding().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(enabled = !busy, onClick = { openDocument.launch(arrayOf("*/*")) }) { Text("Open") }
-                    val printer = presetNames[Native.PRINTER] != null
-                    Button(enabled = !busy && printer && scene.objectCount > 0, onClick = ::slice) { Text("Slice") }
-                    Button(enabled = !busy && slicedRevision == scene.revision, onClick = {
-                        if (prefs.getString("moonraker_url", "").isNullOrBlank()) connectionDialog = true else sendDialog = true
-                    }) { Text("Send") }
+        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SingleChoiceSegmentedButtonRow {
+                    listOf("Prepare", "Device").forEachIndexed { i, label ->
+                        SegmentedButton(selected = tab == i, onClick = { tab = i }, shape = SegmentedButtonDefaults.itemShape(i, 2)) { Text(label) }
+                    }
                 }
+                Spacer(Modifier.weight(1f))
+                OutlinedButton(enabled = !busy, onClick = openFile) { Text("Open") }
+                if (wide) ActionButtons(save)
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (wide) {
+                    Row(Modifier.fillMaxSize()) {
+                        Column(Modifier.width(360.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            StatusLine()
+                            SidebarContent()
+                        }
+                        Box(Modifier.weight(1f).fillMaxHeight()) { viewport() }
+                    }
+                } else {
+                    BottomSheetScaffold(
+                        sheetPeekHeight = 136.dp,
+                        sheetContent = {
+                            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ActionButtons(save)
+                                StatusLine()
+                                SidebarContent()
+                                Spacer(Modifier.padding(8.dp))
+                            }
+                        },
+                    ) { padding -> Box(Modifier.fillMaxSize().padding(bottom = padding.calculateBottomPadding())) { viewport() } }
+                }
+                if (tab == 1) DeviceTab(deviceUrl(moonrakerUrl), onSetup = { connectionDialog = true })
+            }
+        }
+
+        picker?.let { p -> PickerDialog(p, onClose = { picker = null }) }
+        if (sendDialog) SendDialog("$modelName.gcode", moonrakerUrl, onDismiss = { sendDialog = false },
+            onUpload = ::send, onConnection = { connectionDialog = true })
+        if (connectionDialog) ConnectionDialog(moonrakerUrl, prefs.getString("moonraker_key", "")!!, onDismiss = { connectionDialog = false }) { url, key ->
+            prefs.edit().putString("moonraker_url", url).putString("moonraker_key", key).apply()
+            moonrakerUrl = url
+            if (canSend) sendDialog = true
+        }
+    }
+
+    @Composable
+    private fun ActionButtons(save: () -> Unit) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(enabled = canSlice, onClick = ::slice) { Text("Slice") }
+            Button(enabled = canSend, onClick = { if (moonrakerUrl.isBlank()) connectionDialog = true else sendDialog = true }) { Text("Send") }
+            OutlinedButton(enabled = canSend, onClick = save, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("Save") }
+        }
+    }
+
+    @Composable
+    private fun StatusLine() {
+        val p = progress
+        if (p != null) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${p.first}% ${p.second}", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    TextButton(onClick = { Native.cancelSlice() }) { Text("Cancel") }
+                }
+                LinearProgressIndicator(progress = { p.first / 100f }, modifier = Modifier.fillMaxWidth())
+            }
+        } else if (status.isNotEmpty()) {
+            Text(status, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+
+    /** Printer, filament and process (Orca's sidebar top), then the selected object's panel. */
+    @Composable
+    private fun SidebarContent() {
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp)) {
                 PresetRow("Printer", presetNames[Native.PRINTER] ?: "Choose…", !busy, ::pickPrinter)
                 presetNames[Native.FILAMENT]?.let { PresetRow("Filament", it, !busy) { pickPreset(Native.FILAMENT, "Filament") } }
                 presetNames[Native.PROCESS]?.let { PresetRow("Process", it, !busy) { pickPreset(Native.PROCESS, "Process") } }
-                if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodyMedium)
-            }
-            this@MainActivity.picker?.let { PickerDialog(it) }
-            if (sendDialog) SendDialog()
-            if (connectionDialog) ConnectionDialog()
-            scene.pose?.let { pose ->
-                ObjectPanel(pose, Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(12.dp))
             }
         }
+        scene.pose?.let { ObjectPanel(scene, it) }
     }
 
     @Composable
     private fun PresetRow(label: String, value: String, enabled: Boolean, onClick: () -> Unit) {
-        TextButton(onClick = onClick, enabled = enabled, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
-            Text("$label: $value", maxLines = 1, overflow = TextOverflow.Ellipsis)
+        // Plain clickable row: a TextButton's pill shape clips the first letters of left-aligned text.
+        Column(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick).padding(vertical = 6.dp)) {
+            Text(label, style = MaterialTheme.typography.labelMedium)
+            Text(value, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.primary)
         }
     }
 
-    /** Confirms what goes where: starting a print moves a real machine. */
-    @Composable
-    private fun SendDialog() {
-        val close = { sendDialog = false }
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = close,
-            title = { Text("Send to Klipper") },
-            text = { Text("$modelName.gcode → ${prefs.getString("moonraker_url", "")}") },
-            confirmButton = { TextButton(onClick = { close(); send(print = true) }) { Text("Upload and print") } },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = { close(); connectionDialog = true }) { Text("Connection") }
-                    TextButton(onClick = { close(); send(print = false) }) { Text("Upload only") }
-                }
-            },
-        )
-    }
-
-    /** Moonraker address and optional API key, with a reachability test. */
-    @Composable
-    private fun ConnectionDialog() {
-        var url by remember { mutableStateOf(prefs.getString("moonraker_url", "")!!) }
-        var key by remember { mutableStateOf(prefs.getString("moonraker_key", "")!!) }
-        var result by remember { mutableStateOf("") }
-        val close = { connectionDialog = false }
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = close,
-            title = { Text("Klipper (Moonraker)") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(url, { url = it }, label = { Text("Address, e.g. 192.168.1.50:7125") }, singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
-                    // shortcut: key kept in app-private prefs (sandboxed, not encrypted); use Keystore if keys get stricter scope.
-                    OutlinedTextField(key, { key = it }, label = { Text("API key (optional)") }, singleLine = true)
-                    TextButton(onClick = {
-                        result = "Testing…"
-                        lifecycleScope.launch {
-                            result = withContext(Dispatchers.IO) {
-                                runCatching { "Klipper ${Moonraker(url, key).info()}" }.getOrElse { "Failed: ${it.message}" }
-                            }
-                        }
-                    }) { Text("Test") }
-                    if (result.isNotEmpty()) Text(result)
-                }
-            },
-            confirmButton = {
-                TextButton(enabled = url.isNotBlank(), onClick = {
-                    prefs.edit().putString("moonraker_url", url.trim()).putString("moonraker_key", key.trim()).apply()
-                    close()
-                    if (slicedRevision == scene.revision) sendDialog = true
-                }) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
-        )
-    }
-
-    /** Drill-down list (maker > model > nozzle, brand > material > profile); levels with one choice are skipped. Search finds profiles at any level. */
-    @Composable
-    private fun PickerDialog(p: Picker) {
-        var query by remember(p) { mutableStateOf("") }
-        var chosen by remember(p) { mutableStateOf(listOf<String>()) }
-        val dismiss = { picker = null; p.onCancel() }
-        val depth = p.rows.maxOf { it.path.size }
-        // Follow single-choice levels down so nobody taps through a one-item list.
-        var path = chosen
-        fun options(prefix: List<String>) = p.rows.filter { it.path.take(prefix.size) == prefix }
-            .map { it.path[prefix.size] }.distinct()
-            .sortedWith(compareBy<String> { it != "Generic" }.thenBy(String.CASE_INSENSITIVE_ORDER) { it }) // Generic: the usual pick
-        while (path.size < depth - 1 && options(path).size == 1) path = path + options(path).single()
-        Dialog(onDismissRequest = dismiss) {
-            Card {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text((listOf(p.title) + path).joinToString(" › "), style = MaterialTheme.typography.titleMedium)
-                    OutlinedTextField(query, { query = it }, label = { Text("Search") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    val q = query.trim()
-                    // (label, row to pick or null to go one level deeper)
-                    val entries: List<Pair<String, PickRow?>> = if (q.isNotEmpty())
-                        p.rows.filter { it.value.contains(q, true) || it.path.any { l -> l.contains(q, true) } }
-                            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.value }).map { it.value to it }
-                    else options(path).map { label ->
-                        label to if (path.size == depth - 1) p.rows.first { it.path == path + label } else null
-                    }
-                    LazyColumn(Modifier.heightIn(max = 480.dp)) {
-                        items(entries) { (label, row) ->
-                            TextButton(onClick = {
-                                if (row != null) { picker = null; p.onPick(row.value) } else chosen = path + label
-                            }, modifier = Modifier.fillMaxWidth()) {
-                                Text(if (row == null) "$label  ›" else label, modifier = Modifier.fillMaxWidth())
-                            }
-                        }
-                    }
-                    Row(Modifier.align(Alignment.End)) {
-                        if (chosen.isNotEmpty() && q.isEmpty()) TextButton(onClick = {
-                            // Back past levels that were skipped automatically.
-                            var back = chosen.dropLast(1)
-                            while (back.isNotEmpty() && options(back.dropLast(1)).size == 1) back = back.dropLast(1)
-                            chosen = back
-                        }) { Text("Back") }
-                        TextButton(onClick = dismiss) { Text("Cancel") }
-                    }
-                }
-            }
-        }
-    }
-
-    /** Exact values and actions for the selected object (Orca's gizmo fields + right-click menu). */
-    @Composable
-    private fun ObjectPanel(pose: Pose, modifier: Modifier) {
-        val deg = (180 / PI).toFloat()
-        Card(modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    NumField("X mm", pose.x, Modifier.weight(1f)) { scene.applyPose(pose.copy(x = it)) }
-                    NumField("Y mm", pose.y, Modifier.weight(1f)) { scene.applyPose(pose.copy(y = it)) }
-                    NumField("Rot Z°", pose.rz * deg, Modifier.weight(1f)) { scene.applyPose(pose.copy(rz = it / deg)) }
-                    NumField("Scale %", pose.scale * 100, Modifier.weight(1f)) {
-                        if (it > 0f) scene.applyPose(pose.copy(scale = it / 100))
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val quarter = (PI / 2).toFloat()
-                    OutlinedButton(onClick = { scene.applyPose(pose.copy(rx = pose.rx + quarter)) }) { Text("X+90°") }
-                    OutlinedButton(onClick = { scene.applyPose(pose.copy(ry = pose.ry + quarter)) }) { Text("Y+90°") }
-                    OutlinedButton(onClick = { scene.duplicateSelected() }) { Text("Copy") }
-                    OutlinedButton(onClick = { scene.deleteSelected() }) { Text("Delete") }
-                }
-            }
-        }
-    }
-
-    /** Number field that commits on the keyboard's Done action; shows the live value otherwise. */
-    @Composable
-    private fun NumField(label: String, value: Float, modifier: Modifier, onCommit: (Float) -> Unit) {
-        val shown = String.format(Locale.US, "%.1f", value)
-        var text by remember(shown) { mutableStateOf(shown) }
-        OutlinedTextField(
-            value = text,
-            onValueChange = { text = it },
-            label = { Text(label) },
-            singleLine = true,
-            modifier = modifier,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { text.replace(',', '.').toFloatOrNull()?.let(onCommit) }),
-        )
-    }
-
-    /** libslic3r needs a real path with the original extension: copy the picked document into the cache. */
+    /** libslic3r needs a real path with the model's extension: copy the document into the cache. */
     private fun copyToCache(uri: Uri): File {
-        val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+        val display = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
-        } ?: "model.stl"
-        val file = File(cacheDir, File(name).name) // File(name).name drops any path in a hostile display name
+        } ?: uri.lastPathSegment
+        var name = File(display ?: "model").name // .name drops any path in a hostile display name
+        if ('.' !in name) { // some apps hand out names without extension: take it from the MIME type
+            val type = contentResolver.getType(uri).orEmpty()
+            name += when { "3mf" in type || "3dmanufacturing" in type -> ".3mf"; "obj" in type -> ".obj"; else -> ".stl" }
+        }
+        val file = File(cacheDir, name)
         contentResolver.openInputStream(uri)!!.use { input -> file.outputStream().use { input.copyTo(it) } }
         return file
     }

@@ -55,6 +55,12 @@ class ModelRenderer : GLSurfaceView.Renderer {
         objs.clear()
     }
 
+    /** Re-reads object i's mesh when the GL context was lost and its buffer with it (called on the GL thread). */
+    var meshSource: ((Int) -> FloatArray)? = null
+
+    /** Camera direction in degrees: yaw 0 looks from +X, -90 from the front (-Y); pitch 89 from the top. */
+    fun setView(yawDeg: Float, pitchDeg: Float) = synchronized(lock) { yaw = yawDeg; pitch = pitchDeg }
+
     fun add(mesh: FloatArray, state: FloatArray) = synchronized(lock) { objs += Obj(mesh, state.copyOf()) }
 
     fun setState(i: Int, state: FloatArray) = synchronized(lock) { state.copyInto(objs[i].state) }
@@ -173,7 +179,13 @@ class ModelRenderer : GLSurfaceView.Renderer {
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         program = buildProgram()
-        synchronized(lock) { bedDirty = true } // a new GL context lost the old buffers
+        synchronized(lock) {
+            // A new GL context: every old buffer id is gone; re-upload lazily in onDrawFrame.
+            bedDirty = true
+            bedVbo = 0
+            vbosToDelete.clear()
+            objs.forEach { it.vbo = 0 }
+        }
         arrowVbo = upload(arrowMesh().also { arrowVertices = it.size / 6 })
         glEnable(GL_DEPTH_TEST)
         glClearColor(0.92f, 0.92f, 0.94f, 1f)
@@ -196,8 +208,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
             }
             vbosToDelete.forEach { glDeleteBuffers(1, intArrayOf(it), 0) }
             vbosToDelete.clear()
-            objs.forEach { o ->
-                o.pending?.let { mesh ->
+            objs.forEachIndexed { i, o ->
+                (o.pending ?: if (o.vbo == 0) meshSource?.invoke(i) else null)?.let { mesh ->
                     o.vbo = upload(mesh)
                     o.vertexCount = mesh.size / 6
                     o.pending = null

@@ -40,6 +40,12 @@ object Native {
     /** Slices the current model and writes G-code to [outPath]; returns "layers=N seconds=S". */
     @JvmStatic external fun slice(outPath: String): String
 
+    /** Progress of a running slice() as "percent\tstep text"; safe to poll from any thread. */
+    @JvmStatic external fun sliceProgress(): String
+
+    /** Stops a running slice(), which then throws RuntimeException("Canceled"). */
+    @JvmStatic external fun cancelSlice()
+
     @JvmStatic external fun objectCount(): Int
 
     /** Object-space triangles: x,y,z,nx,ny,nz per vertex, 3 vertices per triangle. */
