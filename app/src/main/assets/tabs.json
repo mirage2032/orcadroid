@@ -1,0 +1,4268 @@
+{
+ "print": [
+  {
+   "title": "Quality",
+   "groups": [
+    {
+     "title": "Layer height",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "layer_height"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "initial_layer_print_height"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "enable_mixed_color_sublayer"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Line width",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "line_width"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "initial_layer_line_width"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "outer_wall_line_width"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "inner_wall_line_width"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "top_surface_line_width"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "sparse_infill_line_width"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "internal_solid_infill_line_width"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_line_width"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "bridge_line_width"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Seam",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "seam_position"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "staggered_inner_seams"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "seam_gap"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "seam_slope_type"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "seam_slope_conditional"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "scarf_angle_threshold"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "scarf_overhang_threshold"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "scarf_joint_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "seam_slope_start_height"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "seam_slope_entire_loop"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "seam_slope_min_length"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "seam_slope_steps"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "scarf_joint_flow_ratio"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "seam_slope_inner_walls"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "role_based_wipe_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wipe_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wipe_on_loops"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wipe_inward"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wipe_inward_distance"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wipe_before_external_loop"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Precision",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "slice_closing_radius"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "resolution"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "enable_arc_fitting"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "xy_hole_compensation"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "xy_contour_compensation"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "elefant_foot_compensation"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "elefant_foot_layers_density"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "elefant_foot_compensation_layers"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "precise_outer_wall"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "precise_z_height"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "hole_to_polyhole"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "hole_to_polyhole_threshold"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "hole_to_polyhole_twisted"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "hole_to_polyhole_max_edges"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Ironing",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "ironing_type"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "ironing_pattern"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "ironing_flow"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "ironing_spacing"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "ironing_inset"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "ironing_angle"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "ironing_angle_fixed"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Z contouring",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "zaa_enabled"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "zaa_minimize_perimeter_height"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "zaa_min_z"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "zaa_dont_alternate_fill_direction"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Wall generator",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "wall_generator"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wall_transition_angle"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wall_transition_filter_deviation"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wall_transition_length"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wall_distribution_count"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "initial_layer_min_bead_width"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "min_bead_width"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "min_feature_size"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "min_length_factor"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wall_maximum_resolution"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wall_maximum_deviation"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Walls and surfaces",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "wall_sequence"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "is_infill_first"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wall_direction"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "print_flow_ratio"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "top_solid_infill_flow_ratio"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "bottom_solid_infill_flow_ratio"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "set_other_flow_ratios"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "first_layer_flow_ratio"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "outer_wall_flow_ratio"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "inner_wall_flow_ratio"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "overhang_flow_ratio"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "sparse_infill_flow_ratio"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "internal_solid_infill_flow_ratio"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "gap_fill_flow_ratio"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_flow_ratio"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_interface_flow_ratio"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "only_one_wall_first_layer"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "only_one_wall_top"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "min_width_top_surface"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "reduce_crossing_wall"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "max_travel_detour_distance"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "small_area_infill_flow_compensation"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "small_area_infill_flow_compensation_model"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Bridging",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "bridge_flow"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "internal_bridge_flow"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "bridge_density"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "internal_bridge_density"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "thick_bridges"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "thick_internal_bridges"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "enable_extra_bridge_layer"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "dont_filter_internal_bridges"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "counterbore_hole_bridging"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Overhangs",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "detect_overhang_wall"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "unsupported_wall_last"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "make_overhang_printable"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "make_overhang_printable_angle"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "make_overhang_printable_hole_size"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "extra_perimeters_on_overhangs"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "overhang_reverse"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "overhang_reverse_internal_only"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "overhang_reverse_threshold"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Strength",
+   "groups": [
+    {
+     "title": "Walls",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "wall_loops"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "alternate_extra_wall"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "detect_thin_wall"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Top/bottom shells",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "top_shell_layers"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "top_shell_thickness"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "top_color_penetration_layers"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "top_surface_density"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "top_surface_pattern"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "top_surface_fill_order"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "top_layer_direction"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "top_surface_expansion"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "top_surface_expansion_margin"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "top_surface_expansion_direction"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "bottom_shell_layers"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "bottom_shell_thickness"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "bottom_color_penetration_layers"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "bottom_surface_density"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "bottom_surface_pattern"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "bottom_surface_fill_order"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "bottom_layer_direction"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "center_of_surface_pattern"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "top_bottom_infill_wall_overlap"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Infill",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "sparse_infill_density"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "fill_multiline"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "sparse_infill_pattern"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "adaptive_infill_mode"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "adaptive_infill_interior_density"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "adaptive_infill_gradient"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "gyroid_optimized"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "sparse_infill_smooth_factor"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "infill_direction"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "sparse_infill_rotate_template"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "skin_infill_density"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "skeleton_infill_density"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "infill_lock_depth"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "skin_infill_depth"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "skin_infill_line_width"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "skeleton_infill_line_width"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "symmetric_infill_y_axis"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "infill_complete_top"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "infill_shift_step"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "lateral_lattice_angle_1"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "lateral_lattice_angle_2"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "infill_overhang_angle"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "lightning_overhang_angle"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "lightning_prune_angle"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "lightning_straightening_angle"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "infill_anchor_max"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "infill_anchor"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "internal_solid_infill_pattern"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "solid_infill_direction"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "solid_infill_rotate_template"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "gap_fill_target"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filter_out_gap_fill"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "separated_infills"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "infill_wall_overlap"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Advanced",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "align_infill_direction_to_model"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "extra_solid_infills"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "bridge_angle"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "internal_bridge_angle"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "relative_bridge_angle"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "minimum_sparse_infill_area"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "infill_combination"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "infill_combination_max_layer_height"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "detect_narrow_internal_solid_infill"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "ensure_vertical_shell_thickness"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Speed",
+   "groups": [
+    {
+     "title": "First layer speed",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "initial_layer_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "initial_layer_infill_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "initial_layer_travel_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "slow_down_layers"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Other layers speed",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "outer_wall_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "inner_wall_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "small_perimeter_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "small_perimeter_threshold"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "sparse_infill_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "internal_solid_infill_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "top_surface_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "gap_infill_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "ironing_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_interface_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "small_support_perimeter_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "small_support_perimeter_threshold"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Overhang speed",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "enable_overhang_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "slowdown_for_curled_perimeters"
+       ]
+      },
+      {
+       "label": "Overhang speed",
+       "keys": [
+        "overhang_1_4_speed",
+        "overhang_2_4_speed",
+        "overhang_3_4_speed",
+        "overhang_4_4_speed"
+       ]
+      },
+      {
+       "label": "Bridge",
+       "keys": [
+        "bridge_speed",
+        "internal_bridge_speed"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Travel speed",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "travel_speed"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Acceleration",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "default_acceleration"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "outer_wall_acceleration"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "inner_wall_acceleration"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "bridge_acceleration"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "sparse_infill_acceleration"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "internal_solid_infill_acceleration"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "initial_layer_acceleration"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "initial_layer_travel_acceleration"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "top_surface_acceleration"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "travel_acceleration"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "accel_to_decel_enable"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "accel_to_decel_factor"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Junction Deviation",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "default_junction_deviation"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Jerk(XY)",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "default_jerk"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "outer_wall_jerk"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "inner_wall_jerk"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "infill_jerk"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "top_surface_jerk"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "initial_layer_jerk"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "initial_layer_travel_jerk"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "travel_jerk"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Advanced",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "max_volumetric_extrusion_rate_slope"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "max_volumetric_extrusion_rate_slope_segment_length"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "extrusion_rate_smoothing_external_perimeter_only"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Support",
+   "groups": [
+    {
+     "title": "Support",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "enable_support"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_type"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_style"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_threshold_angle"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_threshold_overlap"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "raft_first_layer_density"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "raft_first_layer_expansion"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_on_build_plate_only"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_critical_regions_only"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_remove_small_overhang"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Raft",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "raft_layers"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "raft_contact_distance"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "raft_expansion"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Filament for Supports",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "support_filament"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_interface_filament"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_interface_not_for_body"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Support ironing",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "support_ironing"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_ironing_pattern"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_ironing_flow"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_ironing_spacing"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Advanced",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "support_top_z_distance"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_bottom_z_distance"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "tree_support_wall_count"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_base_pattern"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_base_pattern_spacing"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_angle"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_interface_top_layers"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_interface_bottom_layers"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_interface_pattern"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_interface_spacing"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_bottom_interface_spacing"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_expansion"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_object_xy_distance"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_object_first_layer_gap"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "bridge_no_support"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "max_bridge_length"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "independent_support_layer_height"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Tree supports",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "tree_support_tip_diameter"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "tree_support_branch_distance"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "tree_support_branch_distance_organic"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "tree_support_top_rate"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "tree_support_branch_diameter"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "tree_support_branch_diameter_organic"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "tree_support_branch_diameter_angle"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "tree_support_branch_angle"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "tree_support_branch_angle_organic"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "tree_support_angle_slow"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "tree_support_auto_brim"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "tree_support_brim_width"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Multimaterial",
+   "groups": [
+    {
+     "title": "Prime tower",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "enable_prime_tower"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "prime_tower_skip_points"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "enable_tower_interface_features"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "enable_tower_interface_cooldown_during_tower"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "prime_tower_enable_framework"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "prime_tower_width"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "belt_purge_tower_width"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "prime_volume"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "prime_tower_brim_width"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "prime_tower_infill_gap"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wipe_tower_rotation_angle"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wipe_tower_bridging"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wipe_tower_extra_spacing"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wipe_tower_extra_flow"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wipe_tower_max_purge_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wipe_tower_wall_type"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wipe_tower_cone_angle"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wipe_tower_extra_rib_length"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wipe_tower_rib_width"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wipe_tower_fillet_wall"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wipe_tower_no_sparse_layers"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wipe_tower_sparse_layers_combination"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "single_extruder_multi_material_priming"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Filament for Features",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "outer_wall_filament_id"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "inner_wall_filament_id"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "sparse_infill_filament_id"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "internal_solid_filament_id"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "top_surface_filament_id"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "bottom_surface_filament_id"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wipe_tower_filament"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Ooze prevention",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "ooze_prevention"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "standby_temperature_delta"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "preheat_time"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "preheat_steps"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Flush options",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "flush_into_infill"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "flush_into_objects"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "flush_into_support"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Advanced",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "interlocking_beam"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "toolchange_ordering"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "toolchange_cyclic_order"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "toolchange_cyclic_first_layer"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "interface_shells"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "mmu_segmented_region_max_width"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "mmu_segmented_region_interlocking_depth"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "interlocking_beam_width"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "interlocking_orientation"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "interlocking_beam_layer_count"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "interlocking_depth"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "interlocking_boundary_avoidance"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Others",
+   "groups": [
+    {
+     "title": "Skirt",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "skirt_loops"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "skirt_type"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "min_skirt_length"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "skirt_distance"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "skirt_start_angle"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "skirt_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "skirt_height"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "draft_shield"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "single_loop_draft_shield"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Brim",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "brim_type"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "brim_width"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "leading_brim_length"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "extra_brim_width"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "brim_object_gap"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "brim_flow_ratio"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "brim_use_efc_outline"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "combine_brims"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "brim_ears_max_angle"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "brim_ears_detection_length"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "brim_ears_outer_only"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Special mode",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "slicing_mode"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "print_sequence"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "print_order"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "spiral_mode"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "spiral_mode_smooth"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "spiral_mode_max_xy_smoothing"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "spiral_starting_flow_ratio"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "spiral_finishing_flow_ratio"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "timelapse_type"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "enable_wrapping_detection"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Fuzzy skin",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "fuzzy_skin"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "fuzzy_skin_mode"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "fuzzy_skin_noise_type"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "fuzzy_skin_point_distance"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "fuzzy_skin_thickness"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "fuzzy_skin_scale"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "fuzzy_skin_octaves"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "fuzzy_skin_persistence"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "fuzzy_skin_ripples_per_layer"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "fuzzy_skin_ripple_offset"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "fuzzy_skin_layers_between_ripple_offset"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "fuzzy_skin_first_layer"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "G-code output",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "reduce_infill_retraction"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "gcode_add_line_number"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "gcode_comments"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "high_precision_gcode"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "gcode_label_objects"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "exclude_object"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "exclude_object_tolerance"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filename_format"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Change extrusion role G-code",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "process_change_extrusion_role_gcode"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Post-processing Scripts",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "post_process"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Slicing Pipeline Plugin",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "slicing_pipeline_plugin"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Plugin Configuration",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "print_plugin_config_overrides"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Notes",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "notes"
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "filament": [
+  {
+   "title": "Filament",
+   "groups": [
+    {
+     "title": "Basic information",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "filament_type"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_vendor"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_soluble"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_is_support"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_change_length"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "required_nozzle_HRC"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "default_filament_colour"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_diameter"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_adhesiveness_category"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_density"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_shrink"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_shrinkage_compensation_z"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_cost"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "temperature_vitrification"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "idle_temperature"
+       ]
+      },
+      {
+       "label": "Recommended nozzle temperature",
+       "keys": [
+        "nozzle_temperature_range_low",
+        "nozzle_temperature_range_high"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Flow ratio and Pressure Advance",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "pellet_flow_coefficient"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_flow_ratio"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "enable_pressure_advance"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "pressure_advance"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "adaptive_pressure_advance"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "adaptive_pressure_advance_overhangs"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "adaptive_pressure_advance_bridges"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "adaptive_pressure_advance_model"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Print chamber temperature",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "activate_chamber_temp_control"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Print temperature",
+     "lines": [
+      {
+       "label": "Nozzle",
+       "keys": [
+        "nozzle_temperature_initial_layer",
+        "nozzle_temperature"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Bed temperature",
+     "lines": [
+      {
+       "label": "Cool Plate (SuperTack)",
+       "keys": [
+        "supertack_plate_temp_initial_layer",
+        "supertack_plate_temp"
+       ]
+      },
+      {
+       "label": "Cool Plate",
+       "keys": [
+        "cool_plate_temp_initial_layer",
+        "cool_plate_temp"
+       ]
+      },
+      {
+       "label": "Textured Cool Plate",
+       "keys": [
+        "textured_cool_plate_temp_initial_layer",
+        "textured_cool_plate_temp"
+       ]
+      },
+      {
+       "label": "Engineering Plate",
+       "keys": [
+        "eng_plate_temp_initial_layer",
+        "eng_plate_temp"
+       ]
+      },
+      {
+       "label": "Smooth PEI Plate / High Temp Plate",
+       "keys": [
+        "hot_plate_temp_initial_layer",
+        "hot_plate_temp"
+       ]
+      },
+      {
+       "label": "Textured PEI Plate",
+       "keys": [
+        "textured_plate_temp_initial_layer",
+        "textured_plate_temp"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Volumetric speed limitation",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "filament_adaptive_volumetric_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_max_volumetric_speed"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Cooling",
+   "groups": [
+    {
+     "title": "Cooling for specific layer",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "close_fan_the_first_x_layers"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "initial_layer_fan_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "full_fan_speed_layer"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Part cooling fan",
+     "lines": [
+      {
+       "label": "Min fan speed threshold",
+       "keys": [
+        "fan_min_speed",
+        "fan_cooling_layer_time"
+       ]
+      },
+      {
+       "label": "Max fan speed threshold",
+       "keys": [
+        "fan_max_speed",
+        "slow_down_layer_time"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "reduce_fan_stop_start_freq"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "slow_down_for_layer_cooling"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "dont_slow_down_outer_wall"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "slow_down_min_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "enable_overhang_bridge_fan"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "overhang_fan_threshold"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "overhang_fan_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "internal_bridge_fan_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_material_interface_fan_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "ironing_fan_speed"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Auxiliary part cooling fan",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "additional_cooling_fan_speed"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Exhaust fan",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "activate_air_filtration"
+       ]
+      },
+      {
+       "label": "During print",
+       "keys": [
+        "activate_air_filtration_during_print",
+        "during_print_exhaust_fan_speed"
+       ]
+      },
+      {
+       "label": "Complete print",
+       "keys": [
+        "activate_air_filtration_on_completion",
+        "complete_print_exhaust_fan_speed"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Advanced",
+   "groups": [
+    {
+     "title": "Filament start G-code",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "filament_start_gcode"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Change extrusion role G-code",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "filament_change_extrusion_role_gcode"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Filament end G-code",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "filament_end_gcode"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Plugin Configuration",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "filament_plugin_config_overrides"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Multimaterial",
+   "groups": [
+    {
+     "title": "Wipe tower parameters",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "filament_minimal_purge_on_wipe_tower"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_tower_interface_pre_extrusion_dist"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_tower_interface_pre_extrusion_length"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_tower_ironing_area"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_tower_interface_purge_volume"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_tower_interface_print_temp"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Prime volume",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "filament_prime_volume"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_prime_volume_nc"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Multi Filament",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "long_retractions_when_ec"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "retraction_distances_when_ec"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Tool change parameters with single extruder MM printers",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "filament_loading_speed_start"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_loading_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_unloading_speed_start"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_unloading_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_toolchange_delay"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_cooling_moves"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_cooling_initial_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_cooling_final_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_stamping_loading_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_stamping_distance"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_ramming_parameters"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Tool change parameters with multi extruder MM printers",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "filament_multitool_ramming"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_multitool_ramming_volume"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "filament_multitool_ramming_flow"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Dependencies",
+   "groups": [
+    {
+     "title": "Compatible printers",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "compatible_printers"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "compatible_printers_condition"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Compatible process profiles",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "compatible_prints"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "compatible_prints_condition"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Notes",
+   "groups": [
+    {
+     "title": "Notes",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "filament_notes"
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "printer": [
+  {
+   "title": "Basic information",
+   "groups": [
+    {
+     "title": "Printable space",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "printable_area"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "parallel_printheads_count"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "bed_exclude_area"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "bed_exclude_volumes"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "bed_exclude_volume_mode"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "printable_height"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_multi_bed_types"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "best_object_pos"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "z_offset"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "preferred_orientation"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Advanced",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "printer_structure"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "gcode_flavor"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "gcode_skip_config_block"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "pellet_modded_printer"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "bbl_use_printhost"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "printer_agent"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "use_3mf"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "scan_first_layer"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "enable_power_loss_recovery"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "disable_m73"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Belt printer",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "belt_printer"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "belt_printer_infinite_y"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "belt_slice_rotation_angle"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "belt_slice_rotation"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "belt_support_floor_offset"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Machine frame transforms",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "gcode_remap_x"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "gcode_remap_y"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "gcode_remap_z"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "belt_frame_tilt_decouple"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "belt_frame_tilt_angle"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "thumbnails"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "use_relative_e_distances"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "use_firmware_retraction"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "time_cost"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "build_plate_tilt_x"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "build_plate_tilt_y"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Plugin Configuration",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "printer_plugin_config_overrides"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Cooling Fan",
+     "lines": [
+      {
+       "label": "Fan speed-up time",
+       "keys": [
+        "fan_speedup_time",
+        "fan_speedup_overhangs"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "fan_kickstart"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "part_cooling_fan_min_pwm"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Extruder Clearance",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "extruder_clearance_radius"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "extruder_clearance_dist_to_rod"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "extruder_clearance_height_to_rod"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "extruder_clearance_height_to_lid"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Adaptive bed mesh",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "bed_mesh_min"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "bed_mesh_max"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "bed_mesh_probe_distance"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "adaptive_bed_mesh_margin"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Accessory",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "nozzle_hrc"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "auxiliary_fan"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "fan_direction"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_chamber_temp_control"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "support_air_filtration"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "cooling_filter_enabled"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Machine G-code",
+   "groups": [
+    {
+     "title": "File header G-code",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "file_start_gcode"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Machine start G-code",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "machine_start_gcode"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Machine end G-code",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "machine_end_gcode"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Printing by object G-code",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "printing_by_object_gcode"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Before layer change G-code",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "before_layer_change_gcode"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Layer change G-code",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "layer_change_gcode"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Timelapse G-code",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "time_lapse_gcode"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Clumping Detection G-code",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "wrapping_detection_gcode"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Change filament G-code",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "change_filament_gcode"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Change extrusion role G-code",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "change_extrusion_role_gcode"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Pause G-code",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "machine_pause_gcode"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Template Custom G-code",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "template_custom_gcode"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Notes",
+   "groups": [
+    {
+     "title": "Notes",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "printer_notes"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Motion ability",
+   "groups": [
+    {
+     "title": "Advanced",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "emit_machine_limits_to_gcode"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Resonance Compensation",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "resonance_avoidance"
+       ]
+      },
+      {
+       "label": "Resonance Avoidance Speed",
+       "keys": [
+        "min_resonance_avoidance_speed",
+        "max_resonance_avoidance_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "input_shaping_emit"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "input_shaping_type"
+       ]
+      },
+      {
+       "label": "Frequency",
+       "keys": [
+        "input_shaping_freq_x",
+        "input_shaping_freq_y"
+       ]
+      },
+      {
+       "label": "Damping",
+       "keys": [
+        "input_shaping_damp_x",
+        "input_shaping_damp_y"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Speed limitation",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "machine_max_speed_x"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "machine_max_speed_y"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "machine_max_speed_z"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "machine_max_speed_e"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Acceleration limitation",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "machine_max_acceleration_x"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "machine_max_acceleration_y"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "machine_max_acceleration_z"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "machine_max_acceleration_e"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "machine_max_acceleration_extruding"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "machine_max_acceleration_retracting"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "machine_max_acceleration_travel"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Jerk limitation",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "machine_max_junction_deviation"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "machine_max_jerk_x"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "machine_max_jerk_y"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "machine_max_jerk_z"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "machine_max_jerk_e"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Multimaterial",
+   "groups": [
+    {
+     "title": "Single extruder multi-material setup",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "single_extruder_multi_material"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "manual_filament_change"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "bed_temperature_formula"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Wipe tower",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "wipe_tower_type"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "purge_in_prime_tower"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "enable_filament_ramming"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "tool_change_on_wipe_tower"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wait_for_temp_on_wipe_tower"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Belt purge tower",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "enable_belt_purge_tower"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Single extruder multi-material parameters",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "cooling_tube_retraction"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "cooling_tube_length"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "parking_pos_retraction"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "extra_loading_move"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "high_current_on_filament_swap"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Advanced",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "machine_load_filament_time"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "machine_unload_filament_time"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "machine_tool_change_time"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "IDEX/IQEX Configuration",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "is_imex"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "imex_firmware_managed_zones"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "imex_gantry_count"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "imex_tools_per_gantry"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "imex_tool_layout"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "imex_nozzle_clearance_x"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "imex_nozzle_clearance_y"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "imex_carriage_margin"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "imex_viz_theme"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Extruder",
+   "groups": [
+    {
+     "title": "Basic information",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "nozzle_diameter"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "nozzle_type"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "nozzle_volume"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "extruder_printable_height"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "extruder_printable_area"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "extruder_bed_exclude_volumes"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Layer height limits",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "min_layer_height"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "max_layer_height"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Position",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "extruder_offset"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Retraction",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "retraction_length"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "retract_restart_extra"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "retraction_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "deretraction_speed"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "retraction_minimum_travel"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "retract_when_changing_layer"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wipe"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "wipe_distance"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "retract_before_wipe"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "retract_after_wipe"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Z-Hop",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "retract_lift_enforce"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "z_hop_types"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "z_hop"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "travel_slope"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "retract_lift_above"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "retract_lift_below"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Retraction when switching material",
+     "lines": [
+      {
+       "label": "",
+       "keys": [
+        "retract_length_toolchange"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "retract_restart_extra_toolchange"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "long_retractions_when_cut"
+       ]
+      },
+      {
+       "label": "",
+       "keys": [
+        "retraction_distances_when_cut"
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

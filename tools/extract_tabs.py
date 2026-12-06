@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Extracts Orca's settings layout (pages > groups > lines of option keys) from Tab.cpp into JSON.
+
+Usage: extract_tabs.py <Tab.cpp> <PublishSettings.cpp> <out.json>
+The app shows exactly these pages, groups and lines, so the editor follows upstream when Orca is upgraded.
+Self-check: run with --test.
+"""
+import json, re, sys
+
+FUNCS = {  # tab -> build functions, in the order Orca adds their pages
+    "print": ["TabPrint::build"],
+    "filament": ["TabFilament::build"],
+    "printer": ["TabPrinter::build_fff", "TabPrinter::build_kinematics_page", "TabPrinter::build_unregular_pages"],
+}
+
+def body(src, name):
+    m = re.search(r'^\S[^\n]*\b' + re.escape(name) + r'\s*\([^)]*\)\s*\{', src, re.M)
+    if not m:
+        raise SystemExit(f"{name} not found in Tab.cpp")
+    depth, i = 1, m.end()
+    while depth:
+        c = src[i]
+        if c == '"':  # skip string literals (may contain braces)
+            i += 1
+            while src[i] != '"':
+                i += 2 if src[i] == '\\' else 1
+        elif c == '{': depth += 1
+        elif c == '}': depth -= 1
+        i += 1
+    return src[m.end():i - 1]
+
+def strip_comments(code):
+    code = re.sub(r'/\*.*?\*/', '', code, flags=re.S)
+    out = []
+    for line in code.split('\n'):
+        # drop // comments outside string literals
+        q, cut = False, len(line)
+        for j, c in enumerate(line):
+            if c == '"' and (j == 0 or line[j - 1] != '\\'): q = not q
+            elif not q and line.startswith('//', j): cut = j; break
+        out.append(line[:cut])
+    return '\n'.join(out)
+
+# Option lists Tab.cpp loops over that live in other files: function name -> keys (filled from PublishSettings.cpp).
+EXTERNAL_LISTS = {}
+
+def read_external_lists(src):
+    for name, items in re.findall(r'(publishable_printer_\w+_options)\(\)\s*\{.*?=\s*\{(.*?)\};', src, re.S):
+        EXTERNAL_LISTS[name] = re.findall(r'\{\s*"([^"]+)"', items)
+
+def expand_loops(code):
+    """for (const std::string &v : list) { ... "x" + v ... } with list a literal vector -> unrolled body."""
+    lists = {n: re.findall(r'"([^"]*)"', items)
+             for n, items in re.findall(r'std::vector<std::string>\s+(\w+)\s*\{([^}]*)\}', code)}
+    def unroll(m):
+        var, name, inner = m.group(1), m.group(2), m.group(3)
+        if name not in lists: return inner
+        return '\n'.join(re.sub(r'\b' + var + r'\b', f'"{item}"', inner) for item in lists[name])
+    def unroll_external(m):  # for (const X& opt : list_fn()) ...append_single_option_line(opt.key, ...);
+        var, fn, stmt = m.group(1), m.group(2), m.group(3)
+        return '\n'.join(re.sub(r'\b' + var + r'\.key\b', f'"{k}"', stmt) for k in EXTERNAL_LISTS.get(fn, []))
+    code = re.sub(r'for\s*\(\s*const\s+\w+\s*&\s*(\w+)\s*:\s*(\w+)\(\)\s*\)\s*([^;{]*;)', unroll_external, code)
+    code = re.sub(r'for\s*\(\s*const\s+std::string\s*&\s*(\w+)\s*:\s*(\w+)\s*\)\s*\{([^{}]*)\}', unroll, code)
+    return re.sub(r'"([^"]*)"\s*\+\s*"([^"]*)"', r'"\1\2"', code)
+
+TOKEN = re.compile(r'''
+    add_options_page\(\s*L\("(?P<page>[^"]+)"
+  | new_optgroup\(\s*L\("(?P<group>[^"]+)"
+  | append_single_option_line\(\s*"(?P<single>[^"]+)"
+  | append_option_line\(\s*\w+\s*,\s*"(?P<aol>[^"]+)"
+  | create_line_with_widget\(\s*[\w.()]+\s*,\s*"(?P<widget>[^"]+)"
+  | (?P<optvar>\w+)\s*=\s*\w+->get_option\(\s*"(?P<optkey>[^"]+)"
+  | append_single_option_line\(\s*(?P<usevar>\w+)\s*[,)]
+  | (?:Line\s+)?(?P<linevar>\w+)\s*(?:=\s*)?(?:Line\s*)?\{\s*L\("(?P<linelabel>[^"]*)"
+  | (?P<appvar>\w+)\.append_option\(\s*\w+->get_option\(\s*"(?P<appkey>[^"]+)"
+  | append_line\(\s*(?P<endvar>\w+)\s*\)
+''', re.X)
+
+def parse(code):
+    pages, page, group, optvars, lines = [], None, None, {}, {}
+    def add(keys, label=""):
+        if group is not None and keys: group["lines"].append({"label": label, "keys": keys})
+    for m in TOKEN.finditer(expand_loops(strip_comments(code))):
+        g = m.groupdict()
+        if g["page"]:
+            page = {"title": g["page"], "groups": []}; pages.append(page); group = None
+        elif g["group"] and page is not None:
+            group = {"title": g["group"], "lines": []}; page["groups"].append(group)
+        elif g["single"]: add([g["single"]])
+        elif g["aol"]: add([g["aol"]])
+        elif g["widget"]: add([g["widget"]])  # Orca's custom widget (e.g. bed shape dialog); the app edits the value
+        elif g["optvar"]: optvars[g["optvar"]] = g["optkey"]
+        elif g["usevar"]: add([optvars[g["usevar"]]] if g["usevar"] in optvars else [])
+        elif g["linevar"]: lines[g["linevar"]] = (g["linelabel"], [])
+        elif g["appvar"] and g["appvar"] in lines: lines[g["appvar"]][1].append(g["appkey"])
+        elif g["endvar"] and g["endvar"] in lines:
+            label, keys = lines.pop(g["endvar"]); add(keys, label)
+    # Pages Orca builds conditionally can appear twice; keep the first. Drop empty groups/pages.
+    seen, out = set(), []
+    for p in pages:
+        p["groups"] = [gr for gr in p["groups"] if gr["lines"]]
+        if p["groups"] and p["title"] not in seen:
+            seen.add(p["title"]); out.append(p)
+    return out
+
+def test():
+    code = '''
+        auto page = add_options_page(L("Quality"), "x");
+        auto optgroup = page->new_optgroup(L("Layer height"), L"y");
+        create_line_with_widget(optgroup.get(), "printable_area", "icon", [this](wxWindow* parent) { return 0; });
+        optgroup->append_single_option_line("layer_height","z"); // optgroup->append_single_option_line("gone");
+        Option option = optgroup->get_option("filename_format");
+        optgroup->append_single_option_line(option, "doc");
+        Line line = { L("Overhang speed"), L("tip {x}") };
+        line.append_option(optgroup->get_option("overhang_1_4_speed", 0));
+        line.append_option(optgroup->get_option("overhang_2_4_speed", 0));
+        optgroup->append_line(line);
+        const std::vector<std::string> axes{ "x", "y" };
+        for (const std::string &axis : axes) { append_option_line(optgroup, "machine_max_jerk_" + axis, "d"); }
+        for (const PublishablePrinterOption& opt : publishable_printer_z_hop_options())
+            optgroup->append_single_option_line(opt.key, opt.icon, extruder_idx);
+    '''
+    read_external_lists('''const std::vector<PublishablePrinterOption>& publishable_printer_z_hop_options()
+    { static const std::vector<PublishablePrinterOption> options = { { "z_hop", "a" }, { "travel_slope", "b" }, }; return options; }''')
+    pages = parse(code)
+    lines = pages[0]["groups"][0]["lines"]
+    assert [l["keys"] for l in lines] == [["printable_area"], ["layer_height"], ["filename_format"], ["overhang_1_4_speed", "overhang_2_4_speed"],
+                                          ["machine_max_jerk_x"], ["machine_max_jerk_y"], ["z_hop"], ["travel_slope"]], lines
+    assert lines[3]["label"] == "Overhang speed"
+    print("ok")
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--test"]:
+        test(); sys.exit()
+    src = open(sys.argv[1], encoding="utf-8").read()
+    read_external_lists(open(sys.argv[2], encoding="utf-8").read())
+    tabs = {tab: [p for f in funcs for p in parse(body(src, f))] for tab, funcs in FUNCS.items()}
+    with open(sys.argv[3], "w", encoding="utf-8") as f:
+        json.dump(tabs, f, indent=1)

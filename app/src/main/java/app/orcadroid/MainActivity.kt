@@ -85,6 +85,14 @@ class MainActivity : ComponentActivity() {
     /** Opens the system file picker; set by the composition (it owns the launcher). */
     private var openFile: () -> Unit = {}
     private var copied = -1 // object index remembered by Ctrl+C
+    /** Orca's Simple/Advanced/Expert mode (index into MODES). */
+    private var mode by mutableIntStateOf(0)
+    /** Bumped when presets are switched, so settings panels reload their values. */
+    private var settingsRevision by mutableIntStateOf(0)
+    /** Settings changed from the saved preset, per type (Orca shows "(modified)"). */
+    private var dirty by mutableStateOf(IntArray(3))
+    /** Preset type whose settings are open full screen (printer or filament), or -1. */
+    private var settingsDialog by mutableIntStateOf(-1)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge() // status bar icons follow the light theme instead of white on white
@@ -94,6 +102,7 @@ class MainActivity : ComponentActivity() {
         scene = Scene(renderer) { if (::view.isInitialized) view.requestRender() }
         view = ModelView(this, scene)
         moonrakerUrl = prefs.getString("moonraker_url", "")!!
+        mode = prefs.getInt("mode", 0)
         setContent { MaterialTheme { androidx.compose.material3.Surface(Modifier.fillMaxSize()) { AppShell() } } }
         startup = lifecycleScope.launch {
             busy = true
@@ -142,8 +151,17 @@ class MainActivity : ComponentActivity() {
         val vendor = prefs.getString("vendor", null)
         presetNames = Array(3) { t -> if (vendor == null) null else Native.presetNames(t).firstOrNull() }
         prefs.edit().apply { presetNames.forEachIndexed { t, n -> putString(presetKeys[t], n) } }.apply()
+        dirty = IntArray(3) { Native.dirtyCount(it) }
+        settingsRevision++
         scene.changed()
         scene.refreshBed()
+    }
+
+    /** A setting was edited: the G-code is stale, and printer edits can change the bed. */
+    private fun settingChanged(type: Int) {
+        dirty = dirty.copyOf().also { it[type] = Native.dirtyCount(type) }
+        scene.changed()
+        if (type == Native.PRINTER) scene.refreshBed()
     }
 
     private fun pickPrinter() {
@@ -352,6 +370,7 @@ class MainActivity : ComponentActivity() {
         }
 
         picker?.let { p -> PickerDialog(p, onClose = { picker = null }) }
+        if (settingsDialog >= 0) SettingsDialog(settingsDialog)
         if (sendDialog) SendDialog("$modelName.gcode", moonrakerUrl, onDismiss = { sendDialog = false },
             onUpload = ::send, onConnection = { connectionDialog = true })
         if (connectionDialog) ConnectionDialog(moonrakerUrl, prefs.getString("moonraker_key", "")!!, onDismiss = { connectionDialog = false }) { url, key ->
@@ -391,20 +410,54 @@ class MainActivity : ComponentActivity() {
     private fun SidebarContent() {
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp)) {
-                PresetRow("Printer", presetNames[Native.PRINTER] ?: "Choose…", !busy, ::pickPrinter)
-                presetNames[Native.FILAMENT]?.let { PresetRow("Filament", it, !busy) { pickPreset(Native.FILAMENT, "Filament") } }
-                presetNames[Native.PROCESS]?.let { PresetRow("Process", it, !busy) { pickPreset(Native.PROCESS, "Process") } }
+                PresetRow("Printer", presetNames[Native.PRINTER] ?: "Choose…", Native.PRINTER, !busy, ::pickPrinter)
+                presetNames[Native.FILAMENT]?.let { PresetRow("Filament", it, Native.FILAMENT, !busy) { pickPreset(Native.FILAMENT, "Filament") } }
+                presetNames[Native.PROCESS]?.let { PresetRow("Process", it, Native.PROCESS, !busy) { pickPreset(Native.PROCESS, "Process") } }
             }
         }
         scene.pose?.let { ObjectPanel(scene, it) }
+        if (presetNames[Native.PROCESS] != null) {
+            // Orca shows the process settings right in the sidebar.
+            ModeSwitch(mode) { mode = it; prefs.edit().putInt("mode", it).apply() }
+            SettingsPanel(this, Native.PROCESS, mode, settingsRevision) { settingChanged(Native.PROCESS) }
+        }
+    }
+
+    /** Printer or filament settings, full screen (Orca opens them from the edit icon next to the preset). */
+    @Composable
+    private fun SettingsDialog(type: Int) {
+        androidx.compose.ui.window.Dialog(onDismissRequest = { settingsDialog = -1 },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+            androidx.compose.material3.Surface(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(presetNames[type].orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (dirty[type] > 0) TextButton(onClick = {
+                            Native.revertOption(type, null); settingsRevision++; settingChanged(type)
+                        }) { Text("Revert all") }
+                        TextButton(onClick = { settingsDialog = -1 }) { Text("Done") }
+                    }
+                    ModeSwitch(mode) { mode = it; prefs.edit().putInt("mode", it).apply() }
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                        SettingsPanel(this@MainActivity, type, mode, settingsRevision) { settingChanged(type) }
+                    }
+                }
+            }
+        }
     }
 
     @Composable
-    private fun PresetRow(label: String, value: String, enabled: Boolean, onClick: () -> Unit) {
-        // Plain clickable row: a TextButton's pill shape clips the first letters of left-aligned text.
-        Column(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick).padding(vertical = 6.dp)) {
-            Text(label, style = MaterialTheme.typography.labelMedium)
-            Text(value, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.primary)
+    private fun PresetRow(label: String, value: String, type: Int, enabled: Boolean, onClick: () -> Unit) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            // Plain clickable row: a TextButton's pill shape clips the first letters of left-aligned text.
+            Column(Modifier.weight(1f).clickable(enabled = enabled, onClick = onClick).padding(vertical = 6.dp)) {
+                Text(label, style = MaterialTheme.typography.labelMedium)
+                Text(if (dirty[type] > 0) "$value (modified)" else value, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.primary)
+            }
+            // shortcut: switching presets drops unsaved edits without asking; add Orca's keep/discard/save dialog with user presets.
+            if (type != Native.PROCESS && presetNames[type] != null) TextButton(enabled = enabled, onClick = { settingsDialog = type }) { Text("Edit") }
         }
     }
 

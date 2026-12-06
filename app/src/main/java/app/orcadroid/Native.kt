@@ -30,6 +30,21 @@ object Native {
     /** Printable area min x, min y, max x, max y, then printable height (mm). */
     @JvmStatic external fun bed(): FloatArray
 
+    /** Definitions of settings, fields joined by \u001e (see orcajni.cpp); "" for unknown keys. */
+    @JvmStatic external fun optionDefs(keys: Array<String>): Array<String>
+
+    /** "value\u001edirty(1/0)" per key from the edited preset of [type]; "" when the preset has no such key. */
+    @JvmStatic external fun optionValues(type: Int, keys: Array<String>): Array<String>
+
+    /** Changes a setting of the edited preset; throws with Orca's message on an invalid value. */
+    @JvmStatic external fun setOption(type: Int, key: String, value: String)
+
+    /** Back to the saved preset's value; [key] null reverts every setting of the preset. */
+    @JvmStatic external fun revertOption(type: Int, key: String?)
+
+    /** Number of settings changed from the saved preset. */
+    @JvmStatic external fun dirtyCount(type: Int): Int
+
     const val PRINTER = 0
     const val FILAMENT = 1
     const val PROCESS = 2

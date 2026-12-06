@@ -14,6 +14,11 @@
 
 #include <exception>
 #include <memory>
+#include <algorithm>
+#include <sstream>
+#include <boost/algorithm/string/classification.hpp>
+#include <boost/algorithm/string/split.hpp>
+#include <boost/algorithm/string/join.hpp>
 #include <mutex>
 #include <string>
 
@@ -83,6 +88,66 @@ std::string to_string(JNIEnv *env, jstring s)
 void throw_java(JNIEnv *env, const char *msg)
 {
     env->ThrowNew(env->FindClass("java/lang/RuntimeException"), msg);
+}
+
+// Settings editor: options edited as one text (lists, polygons) rather than one element per extruder/filament.
+bool edited_whole(const ConfigOptionDef &def)
+{
+    switch (def.type) {
+    case coPoints: case coPointsGroups: case coIntsGroups: return true;
+    case coStrings:
+        return def.opt_key == "compatible_printers" || def.opt_key == "compatible_prints" || def.gui_flags == "serialized" ||
+               def.gui_type == ConfigOptionDef::GUIType::plugin_picker;
+    default: return false;
+    }
+}
+
+// Value of key as the editor shows it: element idx of per-extruder/filament vectors, else the whole value.
+std::string option_text(const DynamicPrintConfig &cfg, const ConfigOptionDef &def, int idx)
+{
+    const ConfigOption *opt = cfg.option(def.opt_key);
+    if (opt == nullptr)
+        return {};
+    if (def.type == coStrings && edited_whole(def))
+        return boost::algorithm::join(static_cast<const ConfigOptionStrings *>(opt)->values, "\n");
+    if (!opt->is_vector() || edited_whole(def))
+        return opt->serialize();
+    std::vector<std::string> v = static_cast<const ConfigOptionVectorBase *>(opt)->vserialize();
+    return v.empty() ? std::string() : v[std::min(size_t(std::max(idx, 0)), v.size() - 1)];
+}
+
+// Sets key from the editor's text (inverse of option_text). Throws on values Orca would reject.
+void set_option_text(DynamicPrintConfig &cfg, const ConfigOptionDef &def, int idx, const std::string &text)
+{
+    const ConfigOption *opt = cfg.option(def.opt_key);
+    if (def.type == coStrings && edited_whole(def)) {
+        std::vector<std::string> lines;
+        boost::algorithm::split(lines, text, boost::is_any_of("\n"));
+        lines.erase(std::remove_if(lines.begin(), lines.end(), [](const std::string &l) { return l.empty(); }), lines.end());
+        cfg.set_key_value(def.opt_key, new ConfigOptionStrings(lines));
+        return;
+    }
+    if (opt == nullptr || !opt->is_vector() || edited_whole(def))
+        return cfg.set_deserialize_strict(def.opt_key, text);
+    std::vector<std::string> v = static_cast<const ConfigOptionVectorBase *>(opt)->vserialize();
+    if (v.empty())
+        v.push_back(text);
+    v[std::min(size_t(std::max(idx, 0)), v.size() - 1)] = text;
+    cfg.set_deserialize_strict(def.opt_key, def.type == coStrings ? escape_strings_cstyle(v) : boost::algorithm::join(v, ","));
+}
+
+std::string one_line(std::string s)
+{
+    std::replace(s.begin(), s.end(), '\x1e', ' ');
+    std::replace(s.begin(), s.end(), '\x1f', ' ');
+    return s;
+}
+std::string join_clean(const std::vector<std::string> &items)
+{
+    std::vector<std::string> clean;
+    for (const std::string &i : items)
+        clean.push_back(one_line(i));
+    return boost::algorithm::join(clean, "\x1f");
 }
 } // namespace
 
@@ -421,6 +486,99 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_duplicateObject(JNIEnv *env, jc
     mi.set_offset(mi.get_offset() + Vec3d(10., 10., 0.));
     copy->invalidate_bounding_box();
     return jint(g_model.objects.size() - 1);
+}
+
+// ---- settings editor ----
+
+// For each key: fields separated by \x1e (key, type, label, sidetext, tooltip, mode, min, max, enum values, enum labels,
+// gui type, multiline/code flag); list fields separated by \x1f. Empty string for keys libslic3r does not know.
+JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_optionDefs(JNIEnv *env, jclass, jobjectArray keys)
+{
+    std::vector<std::string> out;
+    const jsize n = env->GetArrayLength(keys);
+    for (jsize i = 0; i < n; ++i) {
+        auto js = jstring(env->GetObjectArrayElement(keys, i));
+        const std::string key = to_string(env, js);
+        env->DeleteLocalRef(js);
+        const ConfigOptionDef *d = print_config_def.get(key);
+        if (d == nullptr) {
+            out.emplace_back();
+            continue;
+        }
+        const char S = '\x1e';
+        std::ostringstream ss;
+        ss << key << S << int(d->type & ~coVectorType) << S << one_line(d->label.empty() ? d->full_label : d->label) << S
+           << one_line(d->sidetext) << S << one_line(d->tooltip) << S << int(d->mode) << S << d->min << S << d->max << S
+           << join_clean(d->enum_values) << S << join_clean(d->enum_labels)
+           << S << int(d->gui_type) << S << ((d->multiline || d->is_code || d->full_width || edited_whole(*d)) ? 1 : 0);
+        out.push_back(ss.str());
+    }
+    return to_java(env, out);
+}
+
+// Current values of keys in the edited preset of type, plus a parallel dirty flag ("1"/"0") after a \x1e.
+JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_optionValues(JNIEnv *env, jclass, jint type, jobjectArray keys)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<std::string> out;
+    PresetCollection *c = collection(type);
+    const jsize n = env->GetArrayLength(keys);
+    for (jsize i = 0; i < n; ++i) {
+        auto js = jstring(env->GetObjectArrayElement(keys, i));
+        const std::string key = to_string(env, js);
+        env->DeleteLocalRef(js);
+        const ConfigOptionDef *d = print_config_def.get(key);
+        if (c == nullptr || d == nullptr || !c->get_edited_preset().config.has(key)) {
+            out.emplace_back();
+            continue;
+        }
+        const ConfigOption *edited = c->get_edited_preset().config.option(key);
+        const ConfigOption *saved = c->get_selected_preset().config.option(key);
+        const bool dirty = saved == nullptr || !(*edited == *saved);
+        out.push_back(option_text(c->get_edited_preset().config, *d, 0) + '\x1e' + (dirty ? "1" : "0"));
+    }
+    return to_java(env, out);
+}
+
+// Sets one option of the edited preset (element 0 of per-extruder/filament values).
+// shortcut: edits element 0 only, upgrade with multi-extruder/multi-filament (phase H).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_setOption(JNIEnv *env, jclass, jint type, jstring key, jstring value)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    PresetCollection *c = collection(type);
+    const std::string k = to_string(env, key);
+    const ConfigOptionDef *d = print_config_def.get(k);
+    if (c == nullptr || d == nullptr)
+        return throw_java(env, "Unknown setting");
+    try {
+        DynamicPrintConfig cfg = c->get_edited_preset().config; // edit a copy: a bad value must not half-apply
+        set_option_text(cfg, *d, 0, to_string(env, value));
+        c->get_edited_preset().config = std::move(cfg);
+    } catch (const std::exception &e) {
+        throw_java(env, e.what());
+    }
+}
+
+// Puts one option (or, with key null, every option) of the edited preset back to the saved preset's value.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_revertOption(JNIEnv *env, jclass, jint type, jstring key)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    PresetCollection *c = collection(type);
+    if (c == nullptr)
+        return;
+    if (key == nullptr)
+        return c->discard_current_changes();
+    const std::string k = to_string(env, key);
+    if (const ConfigOption *saved = c->get_selected_preset().config.option(k))
+        c->get_edited_preset().config.set_key_value(k, saved->clone());
+}
+
+// Number of options changed from the saved preset.
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_dirtyCount(JNIEnv *, jclass, jint type)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    PresetCollection *c = collection(type);
+    return c == nullptr ? 0 : jint(c->current_dirty_options().size());
 }
 
 } // extern "C"
