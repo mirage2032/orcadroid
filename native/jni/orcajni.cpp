@@ -155,9 +155,11 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_getInstance(JNIEnv *env,
     return instance_state(env, *g_model.objects[obj]);
 }
 
-// Sets XY position, rotation (radians) and uniform scale of instance 0, then drops it onto the bed.
-JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_setInstance(JNIEnv *env, jclass, jint obj, jfloat x, jfloat y,
-                                                                    jfloat rx, jfloat ry, jfloat rz, jfloat scale)
+// Sets position, rotation (radians) and uniform scale of instance 0, then drops it onto the bed.
+// allowSink keeps an object that is partly below the bed there (Orca's sinking); otherwise it rests on the bed.
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_setInstance(JNIEnv *env, jclass, jint obj, jfloat x, jfloat y, jfloat z,
+                                                                    jfloat rx, jfloat ry, jfloat rz, jfloat scale,
+                                                                    jboolean allowSink)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (obj < 0 || size_t(obj) >= g_model.objects.size() || !(scale > 0.f)) {
@@ -168,9 +170,9 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_setInstance(JNIEnv *env,
     ModelInstance &mi = *mo.instances.front();
     mi.set_rotation(Vec3d(rx, ry, rz));
     mi.set_scaling_factor(Vec3d(scale, scale, scale));
-    mi.set_offset(Vec3d(x, y, mi.get_offset().z()));
+    mi.set_offset(Vec3d(x, y, z));
     mo.invalidate_bounding_box();
-    mo.ensure_on_bed();
+    mo.ensure_on_bed(allowSink);
     return instance_state(env, mo);
 }
 

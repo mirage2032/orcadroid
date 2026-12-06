@@ -27,7 +27,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
     private val renderer = scene.renderer
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
 
-    private enum class Mode { NONE, ORBIT, DRAG_OBJECT, TWO_FINGER }
+    private enum class Mode { NONE, ORBIT, DRAG_OBJECT, DRAG_AXIS, TWO_FINGER }
 
     private var mode = Mode.NONE
     private var lastX = 0f
@@ -37,7 +37,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
     private var moved = false
 
     // Gesture start values.
-    private var dragStartBed: FloatArray? = null
+    private var axis = -1
     private var startPose: Pose? = null
     private var startSpan = 1f
     private var startAngle = 0f
@@ -47,6 +47,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
 
     private val detector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            if (renderer.axisAt(e.x, e.y) >= 0) return true // a tap on a gizmo arrow keeps the selection
             val hit = renderer.pick(e.x, e.y)
             scene.select(if (hit == scene.selected) -1 else hit)
             return true
@@ -82,10 +83,15 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
             MotionEvent.ACTION_DOWN -> {
                 downX = e.x; downY = e.y; lastX = e.x; lastY = e.y
                 moved = false
-                val onSelected = scene.selected >= 0 && renderer.pick(e.x, e.y) == scene.selected
-                mode = if (onSelected) Mode.DRAG_OBJECT else Mode.ORBIT
-                dragStartBed = if (onSelected) renderer.bedPoint(e.x, e.y) else null
+                // Gizmo arrows win over the object: they sit on top of it.
+                axis = if (scene.selected >= 0) renderer.axisAt(e.x, e.y) else -1
+                mode = when {
+                    axis >= 0 -> Mode.DRAG_AXIS
+                    scene.selected >= 0 && renderer.pick(e.x, e.y) == scene.selected -> Mode.DRAG_OBJECT
+                    else -> Mode.ORBIT
+                }
                 startPose = scene.pose
+                if (axis >= 0) { renderer.activeAxis = axis; requestRender() }
             }
             MotionEvent.ACTION_POINTER_DOWN -> if (e.pointerCount == 2) {
                 mode = Mode.TWO_FINGER
@@ -102,10 +108,15 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 if (moved) onMove(e)
                 lastX = e.x; lastY = e.y
             }
-            MotionEvent.ACTION_POINTER_UP -> mode = Mode.NONE // lifting one of two fingers ends the gesture
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> mode = Mode.NONE
+            MotionEvent.ACTION_POINTER_UP -> endGesture() // lifting one of two fingers ends the gesture
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> endGesture()
         }
         return true
+    }
+
+    private fun endGesture() {
+        mode = Mode.NONE
+        if (renderer.activeAxis >= 0) { renderer.activeAxis = -1; requestRender() }
     }
 
     private fun onMove(e: MotionEvent) {
@@ -115,10 +126,35 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 renderer.pitch = (renderer.pitch + (e.y - lastY) * 0.3f).coerceIn(-89f, 89f)
             }
             Mode.DRAG_OBJECT -> {
-                val start = dragStartBed ?: return
+                // Screen-aligned: finger left/right = camera right, finger up/down = away from/toward the camera,
+                // at one constant mm-per-pixel rate. A bed-plane hit test explodes at shallow camera angles.
                 val p = startPose ?: return
-                val now = renderer.bedPoint(e.x, e.y) ?: return
-                scene.applyPose(p.copy(x = p.x + now[0] - start[0], y = p.y + now[1] - start[1]))
+                val c = renderer.gizmoCenter() ?: return
+                val yaw = Math.toRadians(renderer.yaw.toDouble())
+                val right = floatArrayOf(-sin(yaw).toFloat(), cos(yaw).toFloat(), 0f)
+                val away = floatArrayOf(-cos(yaw).toFloat(), -sin(yaw).toFloat(), 0f)
+                val s = renderer.screenPerMm(c, right)
+                val mmPerPx = 1f / hypot(s[0], s[1]).coerceAtLeast(1e-3f)
+                val dx = (e.x - downX) * mmPerPx
+                val dy = -(e.y - downY) * mmPerPx
+                scene.applyPose(p.copy(x = p.x + dx * right[0] + dy * away[0], y = p.y + dx * right[1] + dy * away[1]))
+            }
+            Mode.DRAG_AXIS -> {
+                // Move along one world axis by the finger's travel along that axis's on-screen direction.
+                val p = startPose ?: return
+                val c = renderer.gizmoCenter() ?: return
+                val s = renderer.screenPerMm(c, floatArrayOf(0f, 0f, 0f).also { it[axis] = 1f })
+                val len2 = s[0] * s[0] + s[1] * s[1]
+                if (len2 < 0.01f) return // axis points at the camera: no usable screen direction
+                val t = ((e.x - downX) * s[0] + (e.y - downY) * s[1]) / len2
+                scene.applyPose(
+                    when (axis) {
+                        0 -> p.copy(x = p.x + t)
+                        1 -> p.copy(y = p.y + t)
+                        else -> p.copy(z = p.z + t)
+                    },
+                    allowSink = axis == 2,
+                )
             }
             Mode.TWO_FINGER -> if (e.pointerCount >= 2) {
                 val factor = span(e) / startSpan

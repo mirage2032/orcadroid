@@ -29,6 +29,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
     private val objs = ArrayList<Obj>()
     private val vbosToDelete = ArrayList<Int>()
     @Volatile var selected = -1
+    /** Move-gizmo axis being dragged (0 = X, 1 = Y, 2 = Z), drawn highlighted; -1 for none. */
+    @Volatile var activeAxis = -1
 
     // Orbit camera around [target]; mutated on the UI thread under [lock].
     var yaw = -60f
@@ -43,6 +45,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
     private var program = 0
     private var bedVbo = 0
     private var bedLineVertices = 0
+    private var arrowVbo = 0
+    private var arrowVertices = 0
 
     fun clear() = synchronized(lock) {
         objs.forEach { if (it.vbo != 0) vbosToDelete += it.vbo }
@@ -54,6 +58,45 @@ class ModelRenderer : GLSurfaceView.Renderer {
     fun setState(i: Int, state: FloatArray) = synchronized(lock) { state.copyInto(objs[i].state) }
 
     fun state(i: Int): FloatArray = synchronized(lock) { objs[i].state.copyOf() }
+
+    /** Screen position (pixels) of a world point. */
+    fun project(p: FloatArray): FloatArray {
+        val v = FloatArray(4)
+        Matrix.multiplyMV(v, 0, viewProj(), 0, floatArrayOf(p[0], p[1], p[2], 1f), 0)
+        return floatArrayOf((v[0] / v[3] + 1f) / 2f * width, (1f - v[1] / v[3]) / 2f * height)
+    }
+
+    /** Pixels per millimetre along world [dir] at world point [p]. */
+    fun screenPerMm(p: FloatArray, dir: FloatArray): FloatArray {
+        val a = project(p)
+        val b = project(floatArrayOf(p[0] + dir[0], p[1] + dir[1], p[2] + dir[2]))
+        return floatArrayOf(b[0] - a[0], b[1] - a[1])
+    }
+
+    /** Centre of the selected object's bounding box, where the move gizmo sits; null without selection. */
+    fun gizmoCenter(): FloatArray? = synchronized(lock) {
+        val s = objs.getOrNull(selected)?.state ?: return null
+        floatArrayOf((s[16] + s[19]) / 2, (s[17] + s[20]) / 2, (s[18] + s[21]) / 2)
+    }
+
+    /** Arrow length in mm: a constant fraction of the view, so the gizmo keeps its on-screen size. */
+    fun arrowLength() = distance * 0.15f
+
+    /** Gizmo axis (0..2) whose arrow is within reach of a touch, or -1. */
+    fun axisAt(px: Float, py: Float): Int {
+        val c = gizmoCenter() ?: return -1
+        val a = project(c)
+        val reach = 0.05f * minOf(width, height) // finger-sized, ~70 px on a phone
+        var best = -1
+        var bestD = reach
+        for (axis in 0..2) {
+            val tip = c.copyOf().also { it[axis] += arrowLength() }
+            val b = project(tip)
+            val d = segmentDistance(px, py, a[0], a[1], b[0], b[1])
+            if (d < bestD) { bestD = d; best = axis }
+        }
+        return best
+    }
 
     fun count(): Int = synchronized(lock) { objs.size }
 
@@ -103,14 +146,6 @@ class ModelRenderer : GLSurfaceView.Renderer {
         return best
     }
 
-    /** Point where the ray through a pixel meets the bed plane z = 0, or null if it points away. */
-    fun bedPoint(px: Float, py: Float): FloatArray? {
-        val (o, d) = ray(px, py)
-        if (d[2] >= -1e-6f) return null
-        val t = -o[2] / d[2]
-        return floatArrayOf(o[0] + d[0] * t, o[1] + d[1] * t)
-    }
-
     /** Frames all objects (or the bed when empty). */
     fun fitView(): Unit = synchronized(lock) {
         refitOnResize = !sized
@@ -139,6 +174,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
         }
         bedLineVertices = grid.size / 3
         bedVbo = upload(grid.toFloatArray())
+        arrowVbo = upload(arrowMesh().also { arrowVertices = it.size / 6 })
         glEnable(GL_DEPTH_TEST)
         glClearColor(0.92f, 0.92f, 0.94f, 1f)
     }
@@ -195,11 +231,36 @@ class ModelRenderer : GLSurfaceView.Renderer {
             Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
             glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
             glUniformMatrix4fv(uModel, 1, false, model, 0)
-            if (i == selected) glUniform3f(uColor, 0.20f, 0.65f, 0.35f) else glUniform3f(uColor, 0.95f, 0.55f, 0.15f)
+            // Selection is light orange, not green/blue, so it does not read as a gizmo axis.
+            if (i == selected) glUniform3f(uColor, 1.0f, 0.78f, 0.45f) else glUniform3f(uColor, 0.95f, 0.55f, 0.15f)
             glBindBuffer(GL_ARRAY_BUFFER, vbo)
             glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
             glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
             glDrawArrays(GL_TRIANGLES, 0, count)
+        }
+
+        // Move gizmo: X/Y/Z arrows at the selection's centre, drawn over the model so they stay grabbable.
+        val c = gizmoCenter() ?: return
+        glClear(GL_DEPTH_BUFFER_BIT)
+        glBindBuffer(GL_ARRAY_BUFFER, arrowVbo)
+        glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
+        glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
+        val len = arrowLength()
+        val model = FloatArray(16)
+        for (axis in 0..2) {
+            Matrix.setIdentityM(model, 0)
+            Matrix.translateM(model, 0, c[0], c[1], c[2])
+            when (axis) { // the arrow mesh points along +Z
+                0 -> Matrix.rotateM(model, 0, 90f, 0f, 1f, 0f)
+                1 -> Matrix.rotateM(model, 0, -90f, 1f, 0f, 0f)
+            }
+            Matrix.scaleM(model, 0, len, len, len)
+            Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+            glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
+            glUniformMatrix4fv(uModel, 1, false, model, 0)
+            val color = if (axis == activeAxis) floatArrayOf(1f, 0.9f, 0.1f) else AXIS_COLORS[axis]
+            glUniform3f(uColor, color[0], color[1], color[2])
+            glDrawArrays(GL_TRIANGLES, 0, arrowVertices)
         }
     }
 
@@ -228,6 +289,39 @@ class ModelRenderer : GLSurfaceView.Renderer {
 
     private companion object {
         const val FOV_Y = 40f
+        val AXIS_COLORS = arrayOf(floatArrayOf(0.85f, 0.15f, 0.15f), floatArrayOf(0.15f, 0.7f, 0.2f), floatArrayOf(0.15f, 0.35f, 0.9f))
+
+        /** Unit arrow along +Z: 8-sided shaft (0..0.78) and cone head (0.78..1); x,y,z,nx,ny,nz per vertex. */
+        fun arrowMesh(): FloatArray {
+            val out = ArrayList<Float>()
+            val sides = 8
+            val shaft = 0.025f
+            val head = 0.07f
+            val neck = 0.78f
+            fun v(x: Float, y: Float, z: Float, nx: Float, ny: Float, nz: Float) { out += listOf(x, y, z, nx, ny, nz) }
+            for (i in 0 until sides) {
+                val a0 = 2 * Math.PI * i / sides
+                val a1 = 2 * Math.PI * (i + 1) / sides
+                val c0 = cos(a0).toFloat(); val s0 = sin(a0).toFloat()
+                val c1 = cos(a1).toFloat(); val s1 = sin(a1).toFloat()
+                // Shaft side quad.
+                v(shaft * c0, shaft * s0, 0f, c0, s0, 0f); v(shaft * c1, shaft * s1, 0f, c1, s1, 0f); v(shaft * c1, shaft * s1, neck, c1, s1, 0f)
+                v(shaft * c0, shaft * s0, 0f, c0, s0, 0f); v(shaft * c1, shaft * s1, neck, c1, s1, 0f); v(shaft * c0, shaft * s0, neck, c0, s0, 0f)
+                // Cone side and its base disc.
+                v(head * c0, head * s0, neck, c0, s0, 0.4f); v(head * c1, head * s1, neck, c1, s1, 0.4f); v(0f, 0f, 1f, (c0 + c1) / 2, (s0 + s1) / 2, 0.4f)
+                v(0f, 0f, neck, 0f, 0f, -1f); v(head * c1, head * s1, neck, 0f, 0f, -1f); v(head * c0, head * s0, neck, 0f, 0f, -1f)
+            }
+            return out.toFloatArray()
+        }
+
+        /** Distance in pixels from point p to segment a-b. */
+        fun segmentDistance(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
+            val dx = bx - ax
+            val dy = by - ay
+            val len2 = dx * dx + dy * dy
+            val t = if (len2 < 1e-6f) 0f else (((px - ax) * dx + (py - ay) * dy) / len2).coerceIn(0f, 1f)
+            return kotlin.math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+        }
         const val VERTEX = """#version 300 es
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNrm;

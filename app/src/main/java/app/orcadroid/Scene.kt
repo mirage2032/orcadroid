@@ -5,8 +5,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
-/** Position on the bed (mm), rotation (radians, XYZ Euler) and uniform scale of an object's instance. */
-data class Pose(val x: Float, val y: Float, val rx: Float, val ry: Float, val rz: Float, val scale: Float)
+/** Instance offset (mm), rotation (radians, XYZ Euler) and uniform scale of an object. */
+data class Pose(val x: Float, val y: Float, val z: Float, val rx: Float, val ry: Float, val rz: Float, val scale: Float)
 
 /** Native model <-> renderer <-> Compose state. Call from the main thread (load may run on a worker). */
 class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
@@ -36,14 +36,17 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         redraw()
     }
 
-    /** Applies a pose to the selected object; the native side drops it onto the bed. */
-    fun applyPose(p: Pose) {
+    /**
+     * Applies a pose to the selected object; the native side drops it onto the bed.
+     * [allowSink] (Z-arrow drags only) lets it sink partly below the bed, like Orca; any other edit puts it back on the bed.
+     */
+    fun applyPose(p: Pose, allowSink: Boolean = false) {
         val i = selected
         if (i < 0) return
-        val state = Native.setInstance(i, p.x, p.y, p.rx, p.ry, p.rz, p.scale)
+        val state = Native.setInstance(i, p.x, p.y, p.z, p.rx, p.ry, p.rz, p.scale, allowSink)
         renderer.setState(i, state)
         // Keep the caller's angles: re-deriving Euler angles from the matrix can flip between equivalent forms.
-        pose = p.copy(x = state[22], y = state[23])
+        pose = p.copy(x = state[22], y = state[23], z = state[24])
         redraw()
     }
 
@@ -58,5 +61,5 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         reload(select = Native.duplicateObject(selected))
     }
 
-    private fun poseOf(s: FloatArray) = Pose(s[22], s[23], s[25], s[26], s[27], s[28])
+    private fun poseOf(s: FloatArray) = Pose(s[22], s[23], s[24], s[25], s[26], s[27], s[28])
 }
