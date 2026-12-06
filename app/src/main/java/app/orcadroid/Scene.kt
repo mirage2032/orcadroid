@@ -17,6 +17,11 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         private set
     var objectCount by mutableIntStateOf(0)
         private set
+    /** Bumped on every change to what would be sliced; G-code from an older revision is stale. */
+    var revision by mutableIntStateOf(0)
+        private set
+
+    fun changed() { revision++ }
 
     /** Rebuilds the scene from the native model (after load, delete, duplicate). */
     fun reload(select: Int = -1) {
@@ -24,6 +29,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         val n = Native.objectCount()
         for (i in 0 until n) renderer.add(Native.getMesh(i), Native.getInstance(i))
         objectCount = n
+        changed()
         select(if (select in 0 until n) select else -1)
         if (select < 0) renderer.fitView()
         redraw()
@@ -55,6 +61,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         renderer.setState(i, state)
         // Keep the caller's angles: re-deriving Euler angles from the matrix can flip between equivalent forms.
         pose = p.copy(x = state[22], y = state[23], z = state[24])
+        changed()
         redraw()
     }
 

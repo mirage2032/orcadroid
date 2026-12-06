@@ -88,6 +88,28 @@ class MainActivity : ComponentActivity() {
 
     private val presetKeys = listOf("printer", "filament", "process")
 
+    /** Scene revision the G-code in cache/plate.gcode was sliced from; -1 for none. */
+    private var slicedRevision by mutableStateOf(-1)
+    private var modelName = "plate"
+    private var sendDialog by mutableStateOf(false)
+    private var connectionDialog by mutableStateOf(false)
+    private val gcodeFile get() = File(cacheDir, "plate.gcode")
+
+    private fun moonraker() = Moonraker(prefs.getString("moonraker_url", "")!!, prefs.getString("moonraker_key", "")!!)
+
+    private fun send(print: Boolean) {
+        busy = true
+        status = "Uploading…"
+        val name = "$modelName.gcode"
+        lifecycleScope.launch {
+            status = withContext(Dispatchers.IO) {
+                runCatching { moonraker().upload(gcodeFile, name, print) }
+                    .fold({ if (print) "Printing $it" else "Uploaded $it" }, { "Upload failed: ${it.message}" })
+            }
+            busy = false
+        }
+    }
+
     /** Re-selects the saved vendor and presets (worker thread). */
     private fun restorePresets() {
         val vendor = prefs.getString("vendor", null) ?: return
@@ -102,6 +124,7 @@ class MainActivity : ComponentActivity() {
         val vendor = prefs.getString("vendor", null)
         presetNames = Array(3) { t -> if (vendor == null) null else Native.presetNames(t).firstOrNull() }
         prefs.edit().apply { presetNames.forEachIndexed { t, n -> putString(presetKeys[t], n) } }.apply()
+        scene.changed()
         scene.refreshBed()
     }
 
@@ -157,6 +180,7 @@ class MainActivity : ComponentActivity() {
             status = withContext(Dispatchers.Default) {
                 runCatching {
                     val model = file()
+                    modelName = model.nameWithoutExtension.ifBlank { "plate" }
                     "${model.name}: ${Native.loadModel(model.path)} object(s)"
                 }.getOrElse { "Failed: ${it.message}" }
             }
@@ -168,13 +192,13 @@ class MainActivity : ComponentActivity() {
     private fun slice() {
         busy = true
         status = "Slicing…"
+        val revision = scene.revision
         lifecycleScope.launch {
-            status = withContext(Dispatchers.Default) {
-                runCatching {
-                    val gcode = File(cacheDir, "plate.gcode")
-                    "Sliced: ${Native.slice(gcode.path)}, ${gcode.length() / 1024} KB"
-                }.getOrElse { "Failed: ${it.message}" }
+            val result = withContext(Dispatchers.Default) {
+                runCatching { "Sliced: ${Native.slice(gcodeFile.path)}, ${gcodeFile.length() / 1024} KB" }
             }
+            status = result.getOrElse { "Failed: ${it.message}" }
+            slicedRevision = if (result.isSuccess) revision else -1
             busy = false
         }
     }
@@ -192,6 +216,9 @@ class MainActivity : ComponentActivity() {
                     Button(enabled = !busy, onClick = { openDocument.launch(arrayOf("*/*")) }) { Text("Open") }
                     val printer = presetNames[Native.PRINTER] != null
                     Button(enabled = !busy && printer && scene.objectCount > 0, onClick = ::slice) { Text("Slice") }
+                    Button(enabled = !busy && slicedRevision == scene.revision, onClick = {
+                        if (prefs.getString("moonraker_url", "").isNullOrBlank()) connectionDialog = true else sendDialog = true
+                    }) { Text("Send") }
                 }
                 PresetRow("Printer", presetNames[Native.PRINTER] ?: "Choose…", !busy, ::pickPrinter)
                 presetNames[Native.FILAMENT]?.let { PresetRow("Filament", it, !busy) { pickPreset(Native.FILAMENT, "Filament") } }
@@ -199,6 +226,8 @@ class MainActivity : ComponentActivity() {
                 if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodyMedium)
             }
             this@MainActivity.picker?.let { PickerDialog(it) }
+            if (sendDialog) SendDialog()
+            if (connectionDialog) ConnectionDialog()
             scene.pose?.let { pose ->
                 ObjectPanel(pose, Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(12.dp))
             }
@@ -210,6 +239,62 @@ class MainActivity : ComponentActivity() {
         TextButton(onClick = onClick, enabled = enabled, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
             Text("$label: $value", maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+    }
+
+    /** Confirms what goes where: starting a print moves a real machine. */
+    @Composable
+    private fun SendDialog() {
+        val close = { sendDialog = false }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = close,
+            title = { Text("Send to Klipper") },
+            text = { Text("$modelName.gcode → ${prefs.getString("moonraker_url", "")}") },
+            confirmButton = { TextButton(onClick = { close(); send(print = true) }) { Text("Upload and print") } },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { close(); connectionDialog = true }) { Text("Connection") }
+                    TextButton(onClick = { close(); send(print = false) }) { Text("Upload only") }
+                }
+            },
+        )
+    }
+
+    /** Moonraker address and optional API key, with a reachability test. */
+    @Composable
+    private fun ConnectionDialog() {
+        var url by remember { mutableStateOf(prefs.getString("moonraker_url", "")!!) }
+        var key by remember { mutableStateOf(prefs.getString("moonraker_key", "")!!) }
+        var result by remember { mutableStateOf("") }
+        val close = { connectionDialog = false }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = close,
+            title = { Text("Klipper (Moonraker)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(url, { url = it }, label = { Text("Address, e.g. 192.168.1.50:7125") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+                    // shortcut: key kept in app-private prefs (sandboxed, not encrypted); use Keystore if keys get stricter scope.
+                    OutlinedTextField(key, { key = it }, label = { Text("API key (optional)") }, singleLine = true)
+                    TextButton(onClick = {
+                        result = "Testing…"
+                        lifecycleScope.launch {
+                            result = withContext(Dispatchers.IO) {
+                                runCatching { "Klipper ${Moonraker(url, key).info()}" }.getOrElse { "Failed: ${it.message}" }
+                            }
+                        }
+                    }) { Text("Test") }
+                    if (result.isNotEmpty()) Text(result)
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = url.isNotBlank(), onClick = {
+                    prefs.edit().putString("moonraker_url", url.trim()).putString("moonraker_key", key.trim()).apply()
+                    close()
+                    if (slicedRevision == scene.revision) sendDialog = true
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
+        )
     }
 
     /** Searchable list; vendors and filaments run to hundreds of entries. */
