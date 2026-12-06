@@ -366,17 +366,28 @@ class MainActivity : ComponentActivity() {
         status = ""
         progress = 0 to "Starting"
         val revision = scene.revision
+        // The slice notification needs this on Android 13+; asked once, slicing works either way.
+        if (android.os.Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("asked_notifications", false)) {
+            prefs.edit().putBoolean("asked_notifications", true).apply()
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 0)
+        }
+        SliceService.start(this)
         lifecycleScope.launch {
             val poll = launch {
+                var shown = -1
                 while (isActive) {
                     val (pct, text) = Native.sliceProgress().split('\t', limit = 2)
                     progress = (pct.toIntOrNull() ?: 0) to text
+                    if (progress!!.first != shown) { shown = progress!!.first; SliceService.update(this@MainActivity, shown, text) }
                     delay(200)
                 }
             }
-            // shortcut: runs in the app process only; Android may stop a long slice if the app is backgrounded. Foreground service later.
-            val result = withContext(Dispatchers.Default) {
-                runCatching { "Sliced: ${Native.slice(gcodeFile.path)}, ${gcodeFile.length() / 1024} KB" }
+            val result = try {
+                withContext(Dispatchers.Default) {
+                    runCatching { "Sliced: ${Native.slice(gcodeFile.path)}, ${gcodeFile.length() / 1024} KB" }
+                }
+            } finally {
+                SliceService.stop(this@MainActivity) // also when the activity goes away mid-slice
             }
             poll.cancel()
             progress = null
