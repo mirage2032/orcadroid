@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Extracts Orca's settings layout (pages > groups > lines of option keys) from Tab.cpp into JSON.
 
-Usage: extract_tabs.py <Tab.cpp> <PublishSettings.cpp> <out.json>
+Usage: extract_tabs.py <Tab.cpp> <PublishSettings.cpp> <GUI_Factories.cpp> <out.json>
 The app shows exactly these pages, groups and lines, so the editor follows upstream when Orca is upgraded.
+Also takes the settings an object or part may override (Orca's "Add settings" menu, GUI_Factories.cpp) as
+"object_settings": {"object"|"part": {category: [[key, label], ...]}}.
 Self-check: run with --test.
 """
 import json, re, sys
@@ -103,6 +105,48 @@ def parse(code):
             seen.add(p["title"]); out.append(p)
     return out
 
+def braced(src, start):
+    """Text inside the {...} block opening at or after start (string-literal aware)."""
+    i = src.index('{', start)
+    depth, j = 1, i + 1
+    while depth:
+        c = src[j]
+        if c == '"':
+            j += 1
+            while src[j] != '"':
+                j += 2 if src[j] == '\\' else 1
+        elif c == '{': depth += 1
+        elif c == '}': depth -= 1
+        j += 1
+    return src[i + 1:j - 1]
+
+def category_table(src, name):
+    """SettingsFactory::<name> = { { L("Category"), { {"key", "label", priority}, ... } }, ... } -> {category: [(priority, key, label)]}."""
+    m = re.search(r'SettingsFactory::' + name + r'\s*=', src)
+    if not m:
+        raise SystemExit(f"{name} not found in GUI_Factories.cpp")
+    block = strip_comments(braced(src, m.end()))
+    cats, cur = {}, None
+    tok = re.compile(r'L\("([^"]+)"\)\s*,\s*\{|\{\s*"([^"]+)"\s*,\s*(?:L\()?"([^"]*)"\)?\s*,\s*(\d+)\s*\}')
+    for t in tok.finditer(block):
+        if t.group(1):
+            cur = cats.setdefault(t.group(1), [])
+        else:
+            cur.append((int(t.group(4)), t.group(2), t.group(3)))
+    return cats
+
+def by_priority(cats):
+    # Orca sorts each category by priority (stable here, so equal priorities keep source order).
+    return {c: [[k, l] for _, k, l in sorted(v, key=lambda e: e[0])] for c, v in cats.items()}
+
+def object_settings(src):
+    obj, part = category_table(src, "OBJECT_CATEGORY_SETTINGS"), category_table(src, "PART_CATEGORY_SETTINGS")
+    # An object offers its part settings plus its own, merged per category (SettingsFactory::get_all_visible_options).
+    merged = {c: list(v) for c, v in part.items()}
+    for c, v in obj.items():
+        merged.setdefault(c, []).extend(v)
+    return {"object": by_priority(merged), "part": by_priority(part)}
+
 def test():
     code = '''
         auto page = add_options_page(L("Quality"), "x");
@@ -127,6 +171,13 @@ def test():
     assert [l["keys"] for l in lines] == [["printable_area"], ["layer_height"], ["filename_format"], ["overhang_1_4_speed", "overhang_2_4_speed"],
                                           ["machine_max_jerk_x"], ["machine_max_jerk_y"], ["z_hop"], ["travel_slope"]], lines
     assert lines[3]["label"] == "Overhang speed"
+    t = category_table('''std::map<std::string, std::vector<SimpleSettingData>> SettingsFactory::PART_CATEGORY_SETTINGS =
+        {{L("Quality"), {{"ironing_type", "", 8}, {"bridge_density", "", 1}}},
+         {L("Strength"), {{"wall_loops", "", 1}, // {"gone", "", 1},
+                          {"top_shell_layers", L("Top solid layers"), 1}}}};''', "PART_CATEGORY_SETTINGS")
+    t = by_priority(t)
+    assert t == {"Quality": [["bridge_density", ""], ["ironing_type", ""]],
+                 "Strength": [["wall_loops", ""], ["top_shell_layers", "Top solid layers"]]}, t
     print("ok")
 
 if __name__ == "__main__":
@@ -135,5 +186,6 @@ if __name__ == "__main__":
     src = open(sys.argv[1], encoding="utf-8").read()
     read_external_lists(open(sys.argv[2], encoding="utf-8").read())
     tabs = {tab: [p for f in funcs for p in parse(body(src, f))] for tab, funcs in FUNCS.items()}
-    with open(sys.argv[3], "w", encoding="utf-8") as f:
+    tabs["object_settings"] = object_settings(open(sys.argv[3], encoding="utf-8").read())
+    with open(sys.argv[4], "w", encoding="utf-8") as f:
         json.dump(tabs, f, indent=1)

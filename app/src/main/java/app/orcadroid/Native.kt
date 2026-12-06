@@ -138,6 +138,16 @@ object Native {
 
     @JvmStatic external fun renameObject(obj: Int, name: String)
 
+    /** Setting overrides of object [obj], or of its volume [vol] when vol >= 0 (Orca's per-object settings). */
+    @JvmStatic external fun objectOptionKeys(obj: Int, vol: Int): Array<String>
+
+    @JvmStatic external fun objectOptionValues(obj: Int, vol: Int, keys: Array<String>): Array<String>
+
+    /** Sets an override from text; null adds it with the process value. Throws RuntimeException on a bad value. */
+    @JvmStatic external fun setObjectOption(obj: Int, vol: Int, key: String, value: String?)
+
+    @JvmStatic external fun removeObjectOption(obj: Int, vol: Int, key: String)
+
     /** Returns the index of the copy. */
     @JvmStatic external fun duplicateObject(obj: Int): Int
 }

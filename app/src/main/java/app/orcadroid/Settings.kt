@@ -80,6 +80,13 @@ val MODES = listOf("Simple", "Advanced", "Expert")
 object SettingsLayout {
     private var tabs: Map<Int, List<SettingsPage>>? = null
     private val defs = HashMap<String, OptionDef?>()
+    /** Orca's "Add settings" menu: for "object" or "part", category -> (key, label override or ""). */
+    private var objectSettings: Map<String, Map<String, List<Pair<String, String>>>> = emptyMap()
+
+    fun objectCategories(context: Context, part: Boolean): Map<String, List<Pair<String, String>>> {
+        if (tabs == null) tabs = load(context)
+        return objectSettings[if (part) "part" else "object"].orEmpty()
+    }
 
     fun pages(context: Context, type: Int): List<SettingsPage> {
         val all = tabs ?: load(context).also { tabs = it }
@@ -105,8 +112,18 @@ object SettingsLayout {
                 })
             }
         }.entries.associate { (name, pages) -> byName.getValue(name) to pages }
+        val os = json.getJSONObject("object_settings")
+        objectSettings = os.keys().asSequence().associateWith { kind ->
+            val cats = os.getJSONObject(kind)
+            // Orca keeps the categories in a std::map: alphabetical.
+            cats.keys().asSequence().sorted().associateWith { c ->
+                val a = cats.getJSONArray(c)
+                List(a.length()) { a.getJSONArray(it).let { e -> e.getString(0) to e.getString(1) } }
+            }
+        }
         // Look up every definition once; keys libslic3r does not know (GUI-only ones) are dropped.
-        val keys = result.values.flatten().flatMap { p -> p.groups.flatMap { g -> g.lines.flatMap { it.keys } } }.distinct()
+        val keys = (result.values.flatten().flatMap { p -> p.groups.flatMap { g -> g.lines.flatMap { it.keys } } } +
+            objectSettings.values.flatMap { it.values.flatten().map { e -> e.first } }).distinct()
         Native.optionDefs(keys.toTypedArray()).forEachIndexed { i, d ->
             defs[keys[i]] = d.takeIf { it.isNotEmpty() }?.let { OptionDef(it.split('\u001e')) }
                 ?.takeIf { it.guiType !in listOf(OptionDef.GUI_PLUGIN_PICKER, OptionDef.GUI_PLUGIN_CONFIG, OptionDef.GUI_PRINTER_AGENT) }
@@ -192,8 +209,8 @@ fun ModeSwitch(mode: Int, onMode: (Int) -> Unit) {
 
 /** Label (tap for Orca's tooltip), the editor for the option's type, and the orange revert mark when changed. */
 @Composable
-private fun OptionRow(def: OptionDef, value: String, dirty: Boolean, enabled: Boolean, reason: String,
-                      apply: (String, String) -> String?, revert: (String) -> Unit) {
+internal fun OptionRow(def: OptionDef, value: String, dirty: Boolean, enabled: Boolean, reason: String,
+                      apply: (String, String) -> String?, revert: (String) -> Unit, label: String = def.label) {
     var showTip by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val commit: (String) -> Unit = { text -> if (text != value) error = validate(def, text) ?: apply(def.key, text) }
@@ -205,7 +222,7 @@ private fun OptionRow(def: OptionDef, value: String, dirty: Boolean, enabled: Bo
                     Box(Modifier.size(10.dp).background(Color(0xFFF08C00), CircleShape))
                 }
             }
-            Text(def.label, Modifier.weight(1f).clickable { showTip = !showTip }, style = MaterialTheme.typography.bodyMedium,
+            Text(label, Modifier.weight(1f).clickable { showTip = !showTip }, style = MaterialTheme.typography.bodyMedium,
                 maxLines = if (showTip) 3 else 1, overflow = TextOverflow.Ellipsis,
                 color = if (enabled) Color.Unspecified else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f))
             Spacer(Modifier.width(8.dp))

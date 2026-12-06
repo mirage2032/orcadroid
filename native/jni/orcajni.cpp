@@ -622,6 +622,82 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_renameObject(JNIEnv *env, jclas
     g_model.objects[obj]->name = to_string(env, name);
 }
 
+// Settings of object obj (vol < 0) or of its volume vol, as Orca's object list edits them; null if out of range.
+static ModelConfig *model_config(int obj, int vol)
+{
+    if (obj < 0 || size_t(obj) >= g_model.objects.size())
+        return nullptr;
+    ModelObject *mo = g_model.objects[obj];
+    if (vol < 0)
+        return &mo->config;
+    return size_t(vol) < mo->volumes.size() ? &mo->volumes[vol]->config : nullptr;
+}
+
+// Keys the object or volume overrides, in Orca's order, without the filament ("extruder").
+JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_objectOptionKeys(JNIEnv *env, jclass, jint obj, jint vol)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<std::string> keys;
+    if (const ModelConfig *mc = model_config(obj, vol))
+        for (const std::string &k : mc->keys())
+            if (k != "extruder")
+                keys.push_back(k);
+    return to_java(env, keys);
+}
+
+// Override values as the editor shows them ("" where not overridden).
+JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_objectOptionValues(JNIEnv *env, jclass, jint obj, jint vol, jobjectArray keys)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<std::string> out;
+    const ModelConfig *mc = model_config(obj, vol);
+    for (jsize i = 0, n = env->GetArrayLength(keys); i < n; ++i) {
+        auto *k = static_cast<jstring>(env->GetObjectArrayElement(keys, i));
+        const ConfigOptionDef *def = print_config_def.get(to_string(env, k));
+        env->DeleteLocalRef(k);
+        out.push_back(mc && def ? option_text(mc->get(), *def, 0) : std::string());
+    }
+    return to_java(env, out);
+}
+
+// Sets an override from the editor's text; null value adds the key with the current process value, as Orca's
+// "Add settings" does. Throws on values Orca would reject.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_setObjectOption(JNIEnv *env, jclass, jint obj, jint vol, jstring key, jstring value)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    ModelConfig *mc = model_config(obj, vol);
+    const std::string k = to_string(env, key);
+    const ConfigOptionDef *def = print_config_def.get(k);
+    if (!mc || !def)
+        return throw_java(env, "Bad object or setting");
+    try {
+        DynamicPrintConfig cfg = mc->get();
+        if (!cfg.has(k)) {
+            const DynamicPrintConfig global = current_config();
+            const ConfigOption *opt = global.option(k);
+            if (!opt)
+                return throw_java(env, ("Unknown setting " + k).c_str());
+            cfg.set_key_value(k, opt->clone()); // starts from the process value; vectors keep their other elements
+        }
+        if (value != nullptr)
+            set_option_text(cfg, *def, 0, to_string(env, value));
+        push_undo();
+        mc->assign_config(std::move(cfg));
+    } catch (const std::exception &e) {
+        throw_java(env, e.what());
+    }
+}
+
+// Removes an override; the object then follows the process again.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_removeObjectOption(JNIEnv *env, jclass, jint obj, jint vol, jstring key)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (ModelConfig *mc = model_config(obj, vol)) {
+        push_undo();
+        mc->erase(to_string(env, key));
+    }
+}
+
 JNIEXPORT void JNICALL Java_app_orcadroid_Native_deleteObject(JNIEnv *env, jclass, jint obj)
 {
     std::lock_guard<std::mutex> lock(g_mutex);

@@ -54,6 +54,7 @@ fun readObjectList(): List<ListedObject> {
  */
 @Composable
 fun ObjectList(scene: Scene, enabled: Boolean) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     // Re-read on every model change.
     val objects = remember(scene.revision, scene.objectCount) { readObjectList() }
     var renaming by remember { mutableIntStateOf(-1) }
@@ -75,6 +76,9 @@ fun ObjectList(scene: Scene, enabled: Boolean) {
                     if (o.instances > 1) Text("×${o.instances}", style = MaterialTheme.typography.labelMedium)
                     if (o.overrides > 0) Text("  ${o.overrides} setting(s)", style = MaterialTheme.typography.labelMedium)
                     if (selected) TextButton(enabled = enabled, onClick = { renaming = i }) { Text("Rename") }
+                }
+                if (selected) Column(Modifier.padding(start = 24.dp, end = 4.dp)) {
+                    ObjectSettings(context, i, -1, scene.revision, enabled) { scene.changed() }
                 }
                 if (o.volumes.size > 1 || o.volumes.any { it.type != 0 }) for (v in o.volumes) {
                     Row(Modifier.fillMaxWidth().padding(start = 32.dp, end = 12.dp, top = 2.dp, bottom = 2.dp)) {
