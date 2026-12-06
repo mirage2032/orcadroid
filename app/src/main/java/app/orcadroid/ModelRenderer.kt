@@ -35,6 +35,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
     @Volatile var activeAxis = -1
     /** Which of Orca's gizmos the selection shows: GIZMO_MOVE, GIZMO_ROTATE or GIZMO_SCALE. */
     @Volatile var gizmo = GIZMO_MOVE
+    /** Cut gizmo plane: point x, y, z and unit normal; null when the cut gizmo is off. */
+    @Volatile var cutPlane: FloatArray? = null
 
     // Orbit camera around [target]; mutated on the UI thread under [lock].
     var yaw = -60f
@@ -132,6 +134,12 @@ class ModelRenderer : GLSurfaceView.Renderer {
         var best = -1
         var bestD = reach
         for (axis in 0..2) {
+            if (gizmo == GIZMO_CUT) { // one handle: the arrow along the plane's normal
+                val p = cutPlane ?: return -1
+                val a0 = project(floatArrayOf(p[0], p[1], p[2]))
+                val b = project(FloatArray(3) { p[it] + p[3 + it] * arrowLength() })
+                return if (axis == 0 && segmentDistance(px, py, a0[0], a0[1], b[0], b[1]) < reach) 0 else -1
+            }
             val d = if (gizmo == GIZMO_ROTATE) {
                 // Distance to the ring's outline on screen.
                 val u = floatArrayOf(0f, 0f, 0f).also { it[(axis + 1) % 3] = ringRadius() }
@@ -293,6 +301,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
         val uLit = glGetUniformLocation(program, "uLit")
         val uUseAttr = glGetUniformLocation(program, "uUseAttr")
         glUniform1f(uUseAttr, 0f)
+        val uAlpha = glGetUniformLocation(program, "uAlpha")
+        glUniform1f(uAlpha, 1f)
 
         // Bed grid: unlit lines, constant normal.
         val identity = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
@@ -361,6 +371,30 @@ class ModelRenderer : GLSurfaceView.Renderer {
 
         // Gizmo at the selection's centre, drawn over the model so it stays grabbable.
         val c = gizmoCenter() ?: return
+        cutPlane?.takeIf { gizmo == GIZMO_CUT }?.let { p ->
+            // Cut plane: a translucent square through the object, hidden where the part above it is in front.
+            val size = synchronized(lock) { objs.getOrNull(selected)?.state }?.let { st ->
+                1.3f * maxOf(st[19] - st[16], st[20] - st[17], st[21] - st[18])
+            } ?: arrowLength()
+            val m = frame(floatArrayOf(p[0], p[1], p[2]), floatArrayOf(p[3], p[4], p[5]), 0.01f, size)
+            Matrix.multiplyMM(mvp, 0, vp, 0, m, 0)
+            glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
+            glUniformMatrix4fv(uModel, 1, false, m, 0)
+            glBindBuffer(GL_ARRAY_BUFFER, cubeVbo)
+            glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
+            glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
+            glEnable(GL_BLEND)
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+            glDepthMask(false)
+            glUniform1f(uLit, 0f)
+            glUniform1f(uAlpha, 0.45f)
+            glUniform3f(uColor, 0.9f, 0.9f, 0.95f)
+            glDrawArrays(GL_TRIANGLES, 0, cubeVertices)
+            glUniform1f(uAlpha, 1f)
+            glUniform1f(uLit, 1f)
+            glDepthMask(true)
+            glDisable(GL_BLEND)
+        }
         glClear(GL_DEPTH_BUFFER_BIT)
         fun color(axis: Int) = (if (axis == activeAxis) floatArrayOf(1f, 0.9f, 0.1f) else AXIS_COLORS[axis]).also { glUniform3f(uColor, it[0], it[1], it[2]) }
         fun draw(m: FloatArray, vertices: Int) {
@@ -387,6 +421,15 @@ class ModelRenderer : GLSurfaceView.Renderer {
                 color(axis)
                 draw(m, ringVertices)
             }
+            return
+        }
+        cutPlane?.takeIf { gizmo == GIZMO_CUT }?.let { p ->
+            // Cut gizmo arrow, to drag the plane along its normal (the plane itself was drawn depth-tested).
+            glBindBuffer(GL_ARRAY_BUFFER, arrowVbo)
+            glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
+            glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
+            if (activeAxis == 0) color(0) else glUniform3f(uColor, 0.15f, 0.35f, 0.9f) // highlighted while dragged
+            draw(frame(floatArrayOf(p[0], p[1], p[2]), floatArrayOf(p[3], p[4], p[5]), arrowLength(), arrowLength()), arrowVertices)
             return
         }
         if (gizmo == GIZMO_SCALE) {
@@ -558,10 +601,11 @@ in vec4 vColor;
 uniform vec3 uColor;
 uniform float uLit;
 uniform float uUseAttr; // 1: per-vertex RGBA (volume overlays), 0: uColor, opaque
+uniform float uAlpha;   // extra opacity for uColor (the cut plane)
 out vec4 outColor;
 void main() {
     float d = abs(dot(normalize(vN), normalize(vec3(0.3, 0.5, 1.0))));
-    vec4 c = mix(vec4(uColor, 1.0), vColor, uUseAttr);
+    vec4 c = mix(vec4(uColor, uAlpha), vColor, uUseAttr);
     outColor = vec4(c.rgb * mix(1.0, 0.35 + 0.65 * d, uLit), c.a);
 }
 """

@@ -27,7 +27,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
     private val renderer = scene.renderer
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
 
-    private enum class Mode { NONE, ORBIT, PAN, DRAG_OBJECT, DRAG_AXIS, DRAG_ROTATE, DRAG_SCALE, TWO_FINGER }
+    private enum class Mode { NONE, ORBIT, PAN, DRAG_OBJECT, DRAG_AXIS, DRAG_ROTATE, DRAG_SCALE, DRAG_CUT, TWO_FINGER }
 
     private var mode = Mode.NONE
     private var lastX = 0f
@@ -93,6 +93,8 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 if (panButtons != 0) axis = -1
                 mode = when {
                     panButtons != 0 -> Mode.PAN
+                    axis >= 0 && renderer.gizmo == GIZMO_CUT -> Mode.DRAG_CUT
+                    renderer.gizmo == GIZMO_CUT -> Mode.ORBIT // the object stays put while cutting
                     axis >= 0 && renderer.gizmo == GIZMO_ROTATE -> Mode.DRAG_ROTATE
                     axis >= 0 && renderer.gizmo == GIZMO_SCALE -> Mode.DRAG_SCALE
                     axis >= 0 -> Mode.DRAG_AXIS
@@ -100,7 +102,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                     else -> Mode.ORBIT
                 }
                 startPose = scene.pose
-                startCenter = renderer.gizmoCenter()
+                startCenter = if (renderer.gizmo == GIZMO_CUT) scene.cutCenter?.copyOf() else renderer.gizmoCenter()
                 if (axis >= 0) { renderer.activeAxis = axis; requestRender() }
             }
             MotionEvent.ACTION_POINTER_DOWN -> if (e.pointerCount == 2) {
@@ -180,6 +182,17 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                     },
                     allowSink = axis == 2,
                 )
+            }
+            Mode.DRAG_CUT -> {
+                // Slide the plane along its normal by the finger's travel along the arrow on screen.
+                val c = startCenter ?: return
+                val p = renderer.cutPlane ?: return
+                val n = floatArrayOf(p[3], p[4], p[5])
+                val s = renderer.screenPerMm(c, n)
+                val len2 = s[0] * s[0] + s[1] * s[1]
+                if (len2 < 0.01f) return
+                val t = ((e.x - downX) * s[0] + (e.y - downY) * s[1]) / len2
+                scene.setCut(FloatArray(3) { c[it] + n[it] * t }, scene.cutRx, scene.cutRy)
             }
             Mode.DRAG_ROTATE -> {
                 // Turn about the world axis by the finger's angle around the gizmo centre on screen, like Orca's rings.

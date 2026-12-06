@@ -6,6 +6,7 @@
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/GCode/WipeTower.hpp"
 #include "libslic3r/BuildVolume.hpp"
+#include "libslic3r/CutUtils.hpp"
 #include "libslic3r/Geometry.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/ModelArrange.hpp"
@@ -779,6 +780,50 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_addVolume(JNIEnv *env, jclass, 
         mo.ensure_on_bed();
     const auto it = std::find(mo.volumes.begin(), mo.volumes.end(), nv);
     return jint(it - mo.volumes.begin());
+}
+
+// Orca's Cut tool, cut by plane (GLGizmoCut3D::perform_cut without connectors or grooves): the plane goes through
+// world point c, tilted by rx, ry (radians, Orca's rotation convention) from horizontal. flags: bit 0 keep upper,
+// 1 keep lower, 2 cut to parts, 3 place upper on cut, 4 place lower on cut, 5 flip upper, 6 flip lower.
+// The pieces replace the object at the end of the list; returns how many there are.
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_cutObject(JNIEnv *env, jclass, jint obj, jfloat cx, jfloat cy, jfloat cz,
+                                                           jfloat rx, jfloat ry, jint flags)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size() || g_model.objects[obj]->instances.empty()) {
+        throw_java(env, "Bad object index");
+        return 0;
+    }
+    if ((flags & 3) == 0) {
+        throw_java(env, "Keep the upper part, the lower part or both");
+        return 0;
+    }
+    try {
+        push_undo();
+        ModelObject *mo = g_model.objects[obj];
+        using A = ModelObjectCutAttribute;
+        ModelObjectCutAttributes attributes = only_if(flags & 1, A::KeepUpper) | only_if(flags & 2, A::KeepLower) |
+                                              only_if(flags & 4, A::KeepAsParts) | only_if(flags & 8, A::PlaceOnCutUpper) |
+                                              only_if(flags & 16, A::PlaceOnCutLower) | only_if(flags & 32, A::FlipUpper) |
+                                              only_if(flags & 64, A::FlipLower) |
+                                              only_if(mo->cut_id.id().invalid(), A::InvalidateCutInfo);
+        // update_object_cut_id(): a recut of both halves of an already cut object keeps their link.
+        if (attributes.has(A::KeepUpper) && attributes.has(A::KeepLower) && !attributes.has(A::InvalidateCutInfo))
+            mo->cut_id.increase_check_sum(1);
+        const Transform3d m = Geometry::translation_transform(Vec3d(cx, cy, cz) - mo->instances.front()->get_offset()) *
+                              Geometry::rotation_transform(Vec3d(rx, ry, 0.));
+        Cut cut(mo, 0, m, attributes);
+        const ModelObjectPtrs &pieces = cut.perform_with_plane();
+        // shortcut: Orca offers to repair open edges left by the cut (CGAL); not done here.
+        // apply_cut_object_to_model(): the pieces replace the object (copies: the Cut owns its results).
+        for (const ModelObject *p : pieces)
+            g_model.add_object(*p)->ensure_on_bed();
+        g_model.delete_object(size_t(obj));
+        return jint(pieces.size());
+    } catch (const std::exception &e) {
+        throw_java(env, e.what());
+        return 0;
+    }
 }
 
 // Volume vol's position in world coordinates (instance 0), as Orca's part manipulation panel shows it.

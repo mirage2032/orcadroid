@@ -160,6 +160,20 @@ object Native {
     /** Plate under the object, or -1. */
     @JvmStatic external fun objectPlate(obj: Int): Int
 
+    /**
+     * Orca's Cut by plane through world point (cx, cy, cz), tilted rx, ry radians. [flags]: CUT_* bits.
+     * The pieces replace the object at the end of the object list; returns their count.
+     */
+    @JvmStatic external fun cutObject(obj: Int, cx: Float, cy: Float, cz: Float, rx: Float, ry: Float, flags: Int): Int
+
+    const val CUT_KEEP_UPPER = 1
+    const val CUT_KEEP_LOWER = 2
+    const val CUT_TO_PARTS = 4
+    const val CUT_PLACE_UPPER = 8
+    const val CUT_PLACE_LOWER = 16
+    const val CUT_FLIP_UPPER = 32
+    const val CUT_FLIP_LOWER = 64
+
     /** Position of volume [vol] of [obj] in world coordinates (mm). */
     @JvmStatic external fun getVolumePosition(obj: Int, vol: Int): FloatArray
 

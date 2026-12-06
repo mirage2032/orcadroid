@@ -39,7 +39,37 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     fun showGizmo(g: Int) {
         gizmo = g
         renderer.gizmo = g
+        if (g == GIZMO_CUT) resetCut() else renderer.cutPlane = null
         redraw()
+    }
+
+    /** Cut plane: a point on it (world mm) and its tilt about X and Y (radians), as Orca's cut gizmo. */
+    var cutCenter by mutableStateOf<FloatArray?>(null)
+        private set
+    var cutRx by mutableStateOf(0f)
+        private set
+    var cutRy by mutableStateOf(0f)
+        private set
+
+    /** Orca starts the plane level through the middle of the object. */
+    fun resetCut() = setCut(renderer.gizmoCenter(), 0f, 0f)
+
+    fun setCut(center: FloatArray?, rx: Float, ry: Float) {
+        cutCenter = center
+        cutRx = rx
+        cutRy = ry
+        val m = Transform.matrix(rx, ry, 0f)
+        renderer.cutPlane = center?.let { floatArrayOf(it[0], it[1], it[2], m[2], m[5], m[8]) }
+        redraw()
+    }
+
+    /** Performs the cut with Native.CUT_* [flags]; the pieces are selected one by one in the list, the first here. */
+    fun cut(flags: Int) {
+        val c = cutCenter ?: return
+        if (selected < 0) return
+        val n = Native.cutObject(selected, c[0], c[1], c[2], cutRx, cutRy, flags)
+        showGizmo(GIZMO_MOVE)
+        reload(select = Native.objectCount() - n)
     }
     private var lastPoseEdit = 0L
     private var lastPoseObject = -1
@@ -117,6 +147,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         selected = i
         renderer.selected = i
         pose = if (i >= 0) poseOf(renderer.state(i)) else null
+        if (gizmo == GIZMO_CUT) resetCut()
         redraw()
     }
 
@@ -163,3 +194,4 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
 const val GIZMO_MOVE = 0
 const val GIZMO_ROTATE = 1
 const val GIZMO_SCALE = 2
+const val GIZMO_CUT = 3

@@ -314,7 +314,7 @@ class MainActivity : ComponentActivity() {
         }
         // Orca's Move / Rotate / Scale gizmos (keys M, R, S) for the selection.
         if (scene.selected >= 0) Row(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(GIZMO_MOVE to "Move", GIZMO_ROTATE to "Rotate", GIZMO_SCALE to "Scale").forEach { (g, label) ->
+            listOf(GIZMO_MOVE to "Move", GIZMO_ROTATE to "Rotate", GIZMO_SCALE to "Scale", GIZMO_CUT to "Cut").forEach { (g, label) ->
                 FilterChip(selected = scene.gizmo == g, onClick = { scene.showGizmo(g) }, label = { Text(label) })
             }
         }
@@ -413,6 +413,7 @@ class MainActivity : ComponentActivity() {
             keyCode == KeyEvent.KEYCODE_M -> { scene.showGizmo(GIZMO_MOVE); true }
             keyCode == KeyEvent.KEYCODE_R -> { scene.showGizmo(GIZMO_ROTATE); true }
             keyCode == KeyEvent.KEYCODE_S -> { scene.showGizmo(GIZMO_SCALE); true }
+            keyCode == KeyEvent.KEYCODE_C && scene.selected >= 0 -> { scene.showGizmo(GIZMO_CUT); true }
             keyCode == KeyEvent.KEYCODE_ESCAPE && scene.selected >= 0 -> { scene.select(-1); true }
             keyCode == KeyEvent.KEYCODE_Z -> { r.fitView(); true }
             keyCode in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_6 -> {
@@ -582,7 +583,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (tab == TAB_PREPARE) ObjectList(scene, !busy)
-        scene.pose?.let { ObjectPanel(scene, it) }
+        scene.pose?.let { if (scene.gizmo == GIZMO_CUT) CutPanel(scene) else ObjectPanel(scene, it) }
         if (presetNames[Native.PROCESS] != null) {
             // Orca shows the process settings right in the sidebar.
             ModeSwitch(mode) { mode = it; prefs.edit().putInt("mode", it).apply() }
