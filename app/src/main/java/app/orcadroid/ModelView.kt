@@ -53,6 +53,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
             if (renderer.gizmo == GIZMO_TEXT && scene.selected >= 0) { scene.textTap(e.x, e.y); return true }
             if (renderer.gizmo == GIZMO_SVG && scene.selected >= 0) { scene.svgTap(e.x, e.y); return true }
             if (renderer.gizmo == GIZMO_BRIM && scene.selected >= 0) { scene.brimTap(e.x, e.y); return true }
+            if (renderer.gizmo == GIZMO_CUT && scene.selected >= 0 && scene.editingConnectors) { scene.cutTap(e.x, e.y); return true }
             if (renderer.gizmo == GIZMO_FLATTEN && scene.selected >= 0) { scene.flattenTap(e.x, e.y); return true }
             if (renderer.axisAt(e.x, e.y) >= 0) return true // a tap on a gizmo arrow keeps the selection
             val hit = renderer.pick(e.x, e.y)

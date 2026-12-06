@@ -37,6 +37,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
     @Volatile var gizmo = GIZMO_MOVE
     /** Cut gizmo plane: point x, y, z and unit normal; null when the cut gizmo is off. */
     @Volatile var cutPlane: FloatArray? = null
+    // Cut connectors: world x, y, z, radius each, drawn as rings on the cut plane.
+    @Volatile var cutConnectors = FloatArray(0)
     // Measure tool: selected features, their measurement, and the plane highlight's buffer (rebuilt on change).
     private var measureFeatures: List<FloatArray> = emptyList()
     private var measureResult: FloatArray? = null
@@ -508,6 +510,13 @@ class ModelRenderer : GLSurfaceView.Renderer {
             return
         }
         cutPlane?.takeIf { gizmo == GIZMO_CUT }?.let { p ->
+            val cc = cutConnectors
+            if (cc.isNotEmpty()) {
+                glBindBuffer(GL_ARRAY_BUFFER, ringVbo); attribs()
+                glUniform3f(uColor, 0.95f, 0.45f, 0.15f)
+                for (k in 0 until cc.size / 4)
+                    draw(frame(floatArrayOf(cc[4 * k], cc[4 * k + 1], cc[4 * k + 2]), floatArrayOf(p[3], p[4], p[5]), cc[4 * k + 3], cc[4 * k + 3]), ringVertices)
+            }
             // Cut gizmo arrow, to drag the plane along its normal (the plane itself was drawn depth-tested).
             glBindBuffer(GL_ARRAY_BUFFER, arrowVbo)
             glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)

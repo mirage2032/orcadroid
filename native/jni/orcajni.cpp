@@ -924,44 +924,186 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_addVolume(JNIEnv *env, jclass, 
 // world point c, tilted by rx, ry (radians, Orca's rotation convention) from horizontal. flags: bit 0 keep upper,
 // 1 keep lower, 2 cut to parts, 3 place upper on cut, 4 place lower on cut, 5 flip upper, 6 flip lower.
 // The pieces replace the object at the end of the list; returns how many there are.
+// GLGizmoCut3D's update_object_cut_id (a free function in the gizmo file, copied): the pieces of a full cut stay
+// linked as one cut object, counting dowels as pieces.
+static void update_object_cut_id(CutObjectBase &cut_id, ModelObjectCutAttributes attributes, const int dowels_count)
+{
+    using A = ModelObjectCutAttribute;
+    if (!attributes.has(A::KeepUpper) || !attributes.has(A::KeepLower) || attributes.has(A::InvalidateCutInfo))
+        return;
+    if (cut_id.id().invalid())
+        cut_id.init();
+    int cut_obj_cnt = -1;
+    if (attributes.has(A::KeepUpper)) cut_obj_cnt++;
+    if (attributes.has(A::KeepLower)) cut_obj_cnt++;
+    if (attributes.has(A::CreateDowels)) cut_obj_cnt += dowels_count;
+    if (cut_obj_cnt > 0)
+        cut_id.increase_check_sum(size_t(cut_obj_cnt));
+}
+
+// GLGizmoCut3D::get_connector_mesh: a unit connector of the given kind (Snap uses the gizmo's proportions).
+static indexed_triangle_set connector_mesh(const CutConnectorAttributes &a)
+{
+    const int sectors = a.shape == CutConnectorShape::Triangle ? 3 : a.shape == CutConnectorShape::Square ? 4 :
+                        a.shape == CutConnectorShape::Hexagon  ? 6 : 360;
+    if (a.type == CutConnectorType::Snap)
+        return its_make_snap(1.0, 1.0, 0.3f, 0.15f);
+    if (a.style == CutConnectorStyle::Prism)
+        return its_make_cylinder(1.0, 1.0, 2 * PI / sectors);
+    if (a.type == CutConnectorType::Plug)
+        return its_make_frustum(1.0, 1.0, 2 * PI / sectors);
+    return its_make_frustum_dowel(1.0, 1.0, sectors);
+}
+
+// GLGizmoCut3D::apply_connectors_in_model + apply_cut_connectors: each connector becomes a negative volume that Cut
+// turns into a plug on one half and a hole in the other (or a separate dowel). Returns the dowel count.
+static int apply_connectors(ModelObject &mo, const Vec3d &cut_normal)
+{
+    int dowels = 0;
+    size_t id = mo.cut_id.connectors_cnt();
+    for (CutConnector &c : mo.cut_connectors) {
+        if (c.attribs.type == CutConnectorType::Dowel) {
+            if (c.attribs.style == CutConnectorStyle::Prism)
+                c.height *= 2;
+            ++dowels;
+        } else
+            c.pos += cut_normal * 0.5 * double(c.height); // the plug's centre is half its height above the plane
+        ModelVolume *v = mo.add_volume(TriangleMesh(connector_mesh(c.attribs)), ModelVolumeType::NEGATIVE_VOLUME);
+        v->set_transformation(Geometry::translation_transform(c.pos) * c.rotation_m *
+                              Geometry::rotation_transform(-c.z_angle * Vec3d::UnitZ()) *
+                              Geometry::scale_transform(Vec3d(c.radius, c.radius, c.height)));
+        v->cut_info = {c.attribs.type, c.radius_tolerance, c.height_tolerance};
+        v->name = "Connector-" + std::to_string(++id);
+    }
+    mo.cut_id.increase_connectors_cnt(mo.cut_connectors.size());
+    mo.cut_connectors.clear();
+    return dowels;
+}
+
+/*
+ * Orca's cut (GLGizmoCut3D::perform_cut) by the plane through world point c, tilted rx, ry. flags: CUT_* bits.
+ * connectors: world x, y, z per connector on the plane; conn = size, depth, size tolerance, depth tolerance (mm, as the
+ * gizmo's fields), rotation degrees; kind = type, style, shape (Orca's enums). groove (tongue and groove mode, else
+ * empty) = depth, width, flap angle°, groove angle°, count, gap. Returns the number of resulting objects.
+ */
 JNIEXPORT jint JNICALL Java_app_orcadroid_Native_cutObject(JNIEnv *env, jclass, jint obj, jfloat cx, jfloat cy, jfloat cz,
-                                                           jfloat rx, jfloat ry, jint flags)
+                                                           jfloat rx, jfloat ry, jint flags, jfloatArray jconnectors,
+                                                           jfloatArray jconn, jintArray jkind, jfloatArray jgroove)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (obj < 0 || size_t(obj) >= g_model.objects.size() || g_model.objects[obj]->instances.empty()) {
-        throw_java(env, "Bad object index");
-        return 0;
-    }
-    if ((flags & 3) == 0) {
-        throw_java(env, "Keep the upper part, the lower part or both");
-        return 0;
-    }
+    if (obj < 0 || size_t(obj) >= g_model.objects.size() || g_model.objects[obj]->instances.empty())
+        return throw_java(env, "Bad object index"), 0;
+    std::vector<float> connectors(env->GetArrayLength(jconnectors)), groove(env->GetArrayLength(jgroove));
+    env->GetFloatArrayRegion(jconnectors, 0, jsize(connectors.size()), connectors.data());
+    env->GetFloatArrayRegion(jgroove, 0, jsize(groove.size()), groove.data());
+    float conn[5];
+    jint kind[3];
+    env->GetFloatArrayRegion(jconn, 0, 5, conn);
+    env->GetIntArrayRegion(jkind, 0, 3, kind);
+    const bool with_groove = groove.size() >= 6, has_connectors = !with_groove && connectors.size() >= 3;
+    if (!has_connectors && (flags & 3) == 0)
+        return throw_java(env, "Keep the upper part, the lower part or both"), 0;
     try {
         push_undo();
         ModelObject *mo = g_model.objects[obj];
+        const Vec3d offset = mo->instances.front()->get_offset();
+        const Transform3d rotation = Geometry::rotation_transform(Vec3d(rx, ry, 0.));
+        // Orca's connectors are in instance coordinates without the offset, like the cut matrix.
+        for (size_t i = 0; has_connectors && i + 2 < connectors.size(); i += 3)
+            mo->cut_connectors.emplace_back(Vec3d(connectors[i], connectors[i + 1], connectors[i + 2]) - offset, rotation,
+                                            conn[0] * 0.5f, conn[1], conn[2] * 0.5f, conn[3], float(conn[4] * PI / 180.),
+                                            CutConnectorAttributes(CutConnectorType(kind[0]), CutConnectorStyle(kind[1]),
+                                                                   CutConnectorShape(kind[2])));
+        const int dowels = has_connectors ? apply_connectors(*mo, rotation * Vec3d::UnitZ()) : 0;
         using A = ModelObjectCutAttribute;
-        ModelObjectCutAttributes attributes = only_if(flags & 1, A::KeepUpper) | only_if(flags & 2, A::KeepLower) |
-                                              only_if(flags & 4, A::KeepAsParts) | only_if(flags & 8, A::PlaceOnCutUpper) |
-                                              only_if(flags & 16, A::PlaceOnCutLower) | only_if(flags & 32, A::FlipUpper) |
-                                              only_if(flags & 64, A::FlipLower) |
-                                              only_if(mo->cut_id.id().invalid(), A::InvalidateCutInfo);
-        // update_object_cut_id(): a recut of both halves of an already cut object keeps their link.
-        if (attributes.has(A::KeepUpper) && attributes.has(A::KeepLower) && !attributes.has(A::InvalidateCutInfo))
-            mo->cut_id.increase_check_sum(1);
-        const Transform3d m = Geometry::translation_transform(Vec3d(cx, cy, cz) - mo->instances.front()->get_offset()) *
-                              Geometry::rotation_transform(Vec3d(rx, ry, 0.));
+        // With connectors Orca keeps both halves as objects, whatever the checkboxes say.
+        ModelObjectCutAttributes attributes = only_if(has_connectors || (flags & 1), A::KeepUpper) |
+                                              only_if(has_connectors || (flags & 2), A::KeepLower) |
+                                              only_if(!has_connectors && (flags & 4), A::KeepAsParts) |
+                                              only_if(flags & 8, A::PlaceOnCutUpper) | only_if(flags & 16, A::PlaceOnCutLower) |
+                                              only_if(flags & 32, A::FlipUpper) | only_if(flags & 64, A::FlipLower) |
+                                              only_if(dowels > 0, A::CreateDowels) |
+                                              only_if(!has_connectors && !with_groove && mo->cut_id.id().invalid(), A::InvalidateCutInfo);
+        update_object_cut_id(mo->cut_id, attributes, dowels);
+        const Transform3d m = Geometry::translation_transform(Vec3d(cx, cy, cz) - offset) * rotation;
         Cut cut(mo, 0, m, attributes);
-        const ModelObjectPtrs &pieces = cut.perform_with_plane();
+        const ModelObjectPtrs *pieces;
+        if (with_groove) {
+            Cut::Groove g;
+            g.depth = g.depth_init = groove[0];
+            g.width = g.width_init = groove[1];
+            g.flaps_angle = g.flaps_angle_init = float(groove[2] * PI / 180.);
+            g.angle = g.angle_init = float(groove[3] * PI / 180.);
+            // GLGizmoCut3D::m_radius: the radius of the object's bounding box.
+            pieces = &cut.perform_with_groove(g, rotation, std::max(1, int(groove[4])), groove[5],
+                                              float(mo->instance_bounding_box(0).radius()));
+        } else
+            pieces = &cut.perform_with_plane();
         // shortcut: Orca offers to repair open edges left by the cut (CGAL); not done here.
         // apply_cut_object_to_model(): the pieces replace the object (copies: the Cut owns its results).
-        for (const ModelObject *p : pieces)
+        for (const ModelObject *p : *pieces)
             g_model.add_object(*p)->ensure_on_bed();
         g_model.delete_object(size_t(obj));
-        return jint(pieces.size());
+        return jint(pieces->size());
     } catch (const std::exception &e) {
+        // The connectors were already added to the object: put back the model as it was before the cut.
+        g_model = std::move(g_undo.back());
+        g_undo.pop_back();
         throw_java(env, e.what());
         return 0;
     }
+}
+
+// The world point where the ray meets the cut plane (through c, tilted rx, ry), if it lies inside obj's cross-section
+// there (Orca ignores clicks outside the cut contours); else empty.
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_cutPlanePoint(JNIEnv *env, jclass, jint obj, jfloat cx, jfloat cy,
+                                                                     jfloat cz, jfloat rx, jfloat ry, jfloat ox, jfloat oy,
+                                                                     jfloat oz, jfloat dx, jfloat dy, jfloat dz)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    jfloatArray none = env->NewFloatArray(0);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size() || g_model.objects[obj]->instances.empty())
+        return none;
+    const Transform3d rot = Geometry::rotation_transform(Vec3d(rx, ry, 0.));
+    const Vec3d n = rot * Vec3d::UnitZ(), c(cx, cy, cz), o(ox, oy, oz), d(dx, dy, dz);
+    const double den = n.dot(d);
+    if (std::abs(den) < 1e-9)
+        return none;
+    const Vec3d p = o + (n.dot(c - o) / den) * d;
+    // Inside the section when a ray along the plane from p crosses the object's parts an odd number of times.
+    const Vec3d dir = rot * Vec3d(0.8017, 0.5977, 0.).normalized(); // an odd direction, to miss edges and vertices
+    const ModelObject &mo = *g_model.objects[obj];
+    int crossings = 0;
+    for (const ModelVolume *v : mo.volumes) {
+        if (!v->is_model_part())
+            continue;
+        const Transform3d inv = (mo.instances.front()->get_matrix() * v->get_matrix()).inverse();
+        const Vec3d lo = inv * p, ld = inv.linear() * dir;
+        const indexed_triangle_set &its = v->mesh().its;
+        for (const stl_triangle_vertex_indices &f : its.indices) {
+            const Vec3d a = its.vertices[f[0]].cast<double>(), e1 = its.vertices[f[1]].cast<double>() - a,
+                        e2 = its.vertices[f[2]].cast<double>() - a, q = ld.cross(e2);
+            const double det = e1.dot(q);
+            if (std::abs(det) < 1e-12)
+                continue;
+            const Vec3d s = lo - a;
+            const double u = s.dot(q) / det;
+            if (u < 0. || u > 1.)
+                continue;
+            const Vec3d r = s.cross(e1);
+            const double w = ld.dot(r) / det;
+            if (w < 0. || u + w > 1.)
+                continue;
+            if (e2.dot(r) / det > 0.)
+                ++crossings;
+        }
+    }
+    if (crossings % 2 == 0)
+        return none;
+    const float out[3] = {float(p.x()), float(p.y()), float(p.z())};
+    jfloatArray arr = env->NewFloatArray(3);
+    env->SetFloatArrayRegion(arr, 0, 3, out);
+    return arr;
 }
 
 // Volume vol's position in world coordinates (instance 0), as Orca's part manipulation panel shows it.

@@ -40,6 +40,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         endSimplifyPreview()
         gizmo = g
         renderer.gizmo = g
+        editingConnectors = false
         if (g == GIZMO_CUT) resetCut() else renderer.cutPlane = null
         if (g != GIZMO_TEXT) textTarget = -1
         if (g != GIZMO_SVG) svgTarget = -1
@@ -281,7 +282,45 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     /** Orca starts the plane level through the middle of the object. */
     fun resetCut() = setCut(renderer.gizmoCenter(), 0f, 0f)
 
+    /** Cut connectors (world points on the plane) and their settings, as Orca's connectors editing. */
+    val cutConnectors = androidx.compose.runtime.mutableStateListOf<FloatArray>()
+    var connector by mutableStateOf(ConnectorSpec())
+    var cutError by mutableStateOf<String?>(null)
+    var editingConnectors by mutableStateOf(false)
+
+    private fun showConnectors() {
+        val r = connector.size / 2
+        renderer.cutConnectors = cutConnectors.flatMap { listOf(it[0], it[1], it[2], r) }.toFloatArray()
+        redraw()
+    }
+
+    fun updateConnector(c: ConnectorSpec) { connector = c; showConnectors() }
+
+    /** Orca's default groove depth: half the gizmo's mean size, at least 1 mm. */
+    fun defaultGrooveDepth(): Float {
+        val s = if (selected >= 0) renderer.state(selected) else return 1f
+        // shortcut: Orca sizes it from the on-screen grabber (zoom-dependent); here from the bounding box, its older formula.
+        return maxOf(1f, 0.5f * ((s[19] - s[16]) + (s[20] - s[17]) + (s[21] - s[18])) / 30f)
+    }
+
+    /** Connectors editing: a tap on a connector removes it, a tap on the cut face adds one there. */
+    fun cutTap(px: Float, py: Float) {
+        val c = cutCenter ?: return
+        val reach = maxOf(48f, connector.size * 4f)
+        val near = cutConnectors.indexOfFirst { p -> renderer.project(p).let { kotlin.math.hypot(it[0] - px, it[1] - py) } < reach }
+        if (near >= 0) { cutConnectors.removeAt(near); cutError = null; showConnectors(); return }
+        val (o, d) = renderer.ray(px, py)
+        val p = Native.cutPlanePoint(selected, c[0], c[1], c[2], cutRx, cutRy, o[0], o[1], o[2], d[0], d[1], d[2])
+        if (p.size < 3) { cutError = "Tap the cut face inside the object to add a connector"; return }
+        cutError = null
+        cutConnectors.add(p)
+        showConnectors()
+    }
+
     fun setCut(center: FloatArray?, rx: Float, ry: Float) {
+        // shortcut: Orca keeps the plane fixed while connectors exist; here moving the plane drops them.
+        if (center?.contentEquals(cutCenter) != true || rx != cutRx || ry != cutRy) cutConnectors.clear()
+        showConnectors()
         cutCenter = center
         cutRx = rx
         cutRy = ry
@@ -291,10 +330,15 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     }
 
     /** Performs the cut with Native.CUT_* [flags]; the pieces are selected one by one in the list, the first here. */
-    fun cut(flags: Int) {
+    fun cut(flags: Int, groove: FloatArray = FloatArray(0)) {
         val c = cutCenter ?: return
         if (selected < 0) return
-        val n = Native.cutObject(selected, c[0], c[1], c[2], cutRx, cutRy, flags)
+        val k = connector
+        val n = Native.cutObject(selected, c[0], c[1], c[2], cutRx, cutRy, flags,
+            if (groove.isEmpty()) cutConnectors.flatMap { it.asList() }.toFloatArray() else FloatArray(0),
+            floatArrayOf(k.size, k.depth, k.sizeTolerance, k.depthTolerance, k.angle), intArrayOf(k.type, k.style, k.shape), groove)
+        cutConnectors.clear()
+        showConnectors()
         showGizmo(GIZMO_MOVE)
         reload(select = Native.objectCount() - n)
     }
@@ -424,6 +468,15 @@ const val GIZMO_MOVE = 0
 const val GIZMO_ROTATE = 1
 const val GIZMO_SCALE = 2
 const val GIZMO_CUT = 3
+
+/**
+ * Orca's connector settings (GLGizmoCut3D): type Plug/Dowel/Snap, style Prism/Frustum, shape Triangle/Square/Hexagon/
+ * Circle (CutConnector* enums), size (diameter) and depth in mm, their tolerances, rotation in degrees. Defaults are Orca's.
+ */
+data class ConnectorSpec(
+    val type: Int = 0, val style: Int = 0, val shape: Int = 3, val size: Float = 2.5f, val depth: Float = 3f,
+    val sizeTolerance: Float = 0f, val depthTolerance: Float = 0.1f, val angle: Float = 0f,
+)
 const val GIZMO_MEASURE = 4
 const val GIZMO_SIMPLIFY = 5
 const val GIZMO_BOOLEAN = 6

@@ -164,7 +164,12 @@ object Native {
      * Orca's Cut by plane through world point (cx, cy, cz), tilted rx, ry radians. [flags]: CUT_* bits.
      * The pieces replace the object at the end of the object list; returns their count.
      */
-    @JvmStatic external fun cutObject(obj: Int, cx: Float, cy: Float, cz: Float, rx: Float, ry: Float, flags: Int): Int
+    @JvmStatic external fun cutObject(obj: Int, cx: Float, cy: Float, cz: Float, rx: Float, ry: Float, flags: Int,
+                                      connectors: FloatArray, conn: FloatArray, kind: IntArray, groove: FloatArray): Int
+
+    /** Where the world ray meets the cut plane, if inside [obj]'s cross-section there; empty otherwise. */
+    @JvmStatic external fun cutPlanePoint(obj: Int, cx: Float, cy: Float, cz: Float, rx: Float, ry: Float,
+                                          ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float): FloatArray
 
     const val CUT_KEEP_UPPER = 1
     const val CUT_KEEP_LOWER = 2
