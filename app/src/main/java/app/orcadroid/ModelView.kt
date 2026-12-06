@@ -49,6 +49,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
     private val detector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
             if (renderer.preview) return true // toolpaths are not selectable
+            if (renderer.gizmo == GIZMO_MEASURE && scene.selected >= 0) { scene.measureTap(e.x, e.y); return true }
             if (renderer.axisAt(e.x, e.y) >= 0) return true // a tap on a gizmo arrow keeps the selection
             val hit = renderer.pick(e.x, e.y)
             scene.select(if (hit == scene.selected) -1 else hit)
@@ -94,7 +95,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 mode = when {
                     panButtons != 0 -> Mode.PAN
                     axis >= 0 && renderer.gizmo == GIZMO_CUT -> Mode.DRAG_CUT
-                    renderer.gizmo == GIZMO_CUT -> Mode.ORBIT // the object stays put while cutting
+                    renderer.gizmo == GIZMO_CUT || renderer.gizmo == GIZMO_MEASURE -> Mode.ORBIT // the object stays put
                     axis >= 0 && renderer.gizmo == GIZMO_ROTATE -> Mode.DRAG_ROTATE
                     axis >= 0 && renderer.gizmo == GIZMO_SCALE -> Mode.DRAG_SCALE
                     axis >= 0 -> Mode.DRAG_AXIS

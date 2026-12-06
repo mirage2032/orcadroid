@@ -40,6 +40,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         gizmo = g
         renderer.gizmo = g
         if (g == GIZMO_CUT) resetCut() else renderer.cutPlane = null
+        clearMeasure()
         redraw()
     }
 
@@ -50,6 +51,30 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         private set
     var cutRy by mutableStateOf(0f)
         private set
+
+    /** Measure tool: the selected features (up to two, Native.measureFeature floats) and their measurement. */
+    var measureFeatures by mutableStateOf<List<FloatArray>>(emptyList())
+        private set
+    var measureResult by mutableStateOf<FloatArray?>(null)
+        private set
+
+    /** Orca's measure selection: the first tap picks feature 1, the second feature 2, a third starts over. */
+    fun measureTap(px: Float, py: Float) {
+        val (o, d) = renderer.ray(px, py)
+        val f = Native.measureFeature(o[0], o[1], o[2], d[0], d[1], d[2])
+        if (f.isEmpty()) return
+        measureFeatures = if (measureFeatures.size >= 2) listOf(f) else measureFeatures + listOf(f)
+        measureResult = if (measureFeatures.size == 2) Native.measure(measureFeatures[0], measureFeatures[1]) else null
+        renderer.setMeasure(measureFeatures, measureResult)
+        redraw()
+    }
+
+    fun clearMeasure() {
+        measureFeatures = emptyList()
+        measureResult = null
+        renderer.setMeasure(emptyList(), null)
+        redraw()
+    }
 
     /** Orca starts the plane level through the middle of the object. */
     fun resetCut() = setCut(renderer.gizmoCenter(), 0f, 0f)
@@ -195,3 +220,4 @@ const val GIZMO_MOVE = 0
 const val GIZMO_ROTATE = 1
 const val GIZMO_SCALE = 2
 const val GIZMO_CUT = 3
+const val GIZMO_MEASURE = 4

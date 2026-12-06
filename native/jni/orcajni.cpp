@@ -7,6 +7,7 @@
 #include "libslic3r/GCode/WipeTower.hpp"
 #include "libslic3r/BuildVolume.hpp"
 #include "libslic3r/CutUtils.hpp"
+#include "libslic3r/Measure.hpp"
 #include "libslic3r/Geometry.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/ModelArrange.hpp"
@@ -875,13 +876,12 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_deleteVolume(JNIEnv *env, jclas
         mo.ensure_on_bed();
 }
 
-// Object whose printable parts the world ray o + t*d hits first (Orca picks by mesh, not by bounding box), or -1.
-JNIEXPORT jint JNICALL Java_app_orcadroid_Native_pick(JNIEnv *, jclass, jfloat ox, jfloat oy, jfloat oz, jfloat dx, jfloat dy, jfloat dz)
+// Nearest hit of the world ray o + t*d on the printable parts of the objects (Orca picks by mesh, not by bounding box).
+struct RayHit { int obj = -1, vol = -1; size_t face = 0; double t = std::numeric_limits<double>::max(); };
+
+static RayHit ray_hit(const Vec3d &o, const Vec3d &d)
 {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    const Vec3d o(ox, oy, oz), d(dx, dy, dz);
-    int best = -1;
-    double best_t = std::numeric_limits<double>::max();
+    RayHit best;
     for (size_t oi = 0; oi < g_model.objects.size(); ++oi) {
         const ModelObject &mo = *g_model.objects[oi];
         if (mo.instances.empty())
@@ -895,18 +895,20 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_pick(JNIEnv *, jclass, jfloat o
             double a = (bb.min[k] - o[k]) / d[k], b = (bb.max[k] - o[k]) / d[k];
             if (a > b) std::swap(a, b);
             t0 = std::max(t0, a); t1 = std::min(t1, b);
-            miss = t0 > t1 || t0 > best_t;
+            miss = t0 > t1 || t0 > best.t;
         }
         if (miss)
             continue;
-        for (const ModelVolume *mv : mo.volumes) {
+        for (size_t vi = 0; vi < mo.volumes.size(); ++vi) {
+            const ModelVolume *mv = mo.volumes[vi];
             if (!mv->is_model_part())
                 continue;
             // The ray in the mesh's own coordinates; t stays the same parameter along it.
             const Transform3d inv = (mo.instances.front()->get_matrix() * mv->get_matrix()).inverse();
             const Vec3d lo = inv * o, ld = inv.linear() * d;
             const indexed_triangle_set &its = mv->mesh().its;
-            for (const stl_triangle_vertex_indices &f : its.indices) {
+            for (size_t fi = 0; fi < its.indices.size(); ++fi) {
+                const stl_triangle_vertex_indices &f = its.indices[fi];
                 // Moller-Trumbore, both faces.
                 const Vec3d a = its.vertices[f[0]].cast<double>(), e1 = its.vertices[f[1]].cast<double>() - a,
                             e2 = its.vertices[f[2]].cast<double>() - a;
@@ -923,15 +925,112 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_pick(JNIEnv *, jclass, jfloat o
                 if (v < 0. || u + v > 1.)
                     continue;
                 const double t = e2.dot(q) / det;
-                if (t > 0. && t < best_t) { best_t = t; best = int(oi); }
+                if (t > 0. && t < best.t)
+                    best = {int(oi), int(vi), fi, t};
             }
         }
     }
     return best;
 }
 
-// Instance 0 state, 29 floats: [0..15] model matrix (column-major, for GL), [16..21] world bbox min/max,
-// [22..24] offset, [25..27] rotation (radians, XYZ Euler), [28] uniform scale.
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_pick(JNIEnv *, jclass, jfloat ox, jfloat oy, jfloat oz, jfloat dx, jfloat dy, jfloat dz)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return ray_hit(Vec3d(ox, oy, oz), Vec3d(dx, dy, dz)).obj;
+}
+
+// ---- Measure (Orca's GLGizmoMeasure): Measuring runs on a volume's mesh with the linear part of its world transform
+// applied (register_single_mesh_pick); features come back in world coordinates.
+// shortcut: one cache entry per volume and transform, never trimmed; fine for a session's handful of measured parts.
+static std::map<std::pair<size_t, std::string>, std::unique_ptr<Measure::Measuring>> g_measuring;
+
+// Feature as floats: type, pt1 (3), pt2 (3), value, has pt3, pt3 (3), then for planes the plane's triangles
+// (count of floats, x y z per vertex, world coordinates) for highlighting.
+static std::vector<float> feature_floats(const Measure::SurfaceFeature &f)
+{
+    const Vec3d p1 = f.get_pt1(), p2 = f.get_pt2();
+    const std::optional<Vec3d> &p3 = f.get_pt3();
+    return {float(int(f.get_type())), float(p1.x()), float(p1.y()), float(p1.z()), float(p2.x()), float(p2.y()), float(p2.z()),
+            float(f.get_value()), p3 ? 1.f : 0.f, p3 ? float(p3->x()) : 0.f, p3 ? float(p3->y()) : 0.f, p3 ? float(p3->z()) : 0.f};
+}
+
+static Measure::SurfaceFeature feature_from(JNIEnv *env, jfloatArray a)
+{
+    float f[12];
+    env->GetFloatArrayRegion(a, 0, 12, f);
+    std::optional<Vec3d> p3;
+    if (f[8] != 0.f)
+        p3 = Vec3d(f[9], f[10], f[11]);
+    return Measure::SurfaceFeature(Measure::SurfaceFeatureType(int(f[0])), Vec3d(f[1], f[2], f[3]), Vec3d(f[4], f[5], f[6]), p3, f[7]);
+}
+
+// The feature (point, edge, circle or plane) under the world ray, as Orca's measure tool highlights it; empty if none.
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_measureFeature(JNIEnv *env, jclass, jfloat ox, jfloat oy, jfloat oz, jfloat dx,
+                                                                       jfloat dy, jfloat dz)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<float> out;
+    const Vec3d o(ox, oy, oz), d(dx, dy, dz);
+    const RayHit hit = ray_hit(o, d);
+    if (hit.obj >= 0) {
+        const ModelObject &mo = *g_model.objects[hit.obj];
+        const ModelVolume &mv = *mo.volumes[hit.vol];
+        const Transform3d world = mo.instances.front()->get_matrix() * mv.get_matrix();
+        Transform3d base = Transform3d::Identity();
+        base.linear() = world.linear();
+        std::ostringstream key;
+        key << base.linear();
+        auto &m = g_measuring[{mv.id().id, key.str()}];
+        if (!m) {
+            indexed_triangle_set its = mv.mesh().its;
+            for (Vec3f &v : its.vertices)
+                v = (base * v.cast<double>()).cast<float>();
+            if (base.linear().determinant() < 0.)
+                its_flip_triangles(its);
+            m = std::make_unique<Measure::Measuring>(its);
+        }
+        const Vec3d local_hit = world.inverse() * (o + hit.t * d);
+        if (std::optional<Measure::SurfaceFeature> f = m->get_feature(hit.face, base * local_hit, world * base.inverse(), false)) {
+            out = feature_floats(*f);
+            if (f->get_type() == Measure::SurfaceFeatureType::Plane) {
+                const indexed_triangle_set &its = m->get_its();
+                const Transform3d to_world = world * base.inverse();
+                std::vector<float> tris;
+                for (int t : m->get_plane_triangle_indices(std::get<0>(f->get_plane())))
+                    for (int k = 0; k < 3; ++k) {
+                        const Vec3d v = to_world * its.vertices[its.indices[t][k]].cast<double>();
+                        tris.insert(tris.end(), {float(v.x()), float(v.y()), float(v.z())});
+                    }
+                out.push_back(float(tris.size()));
+                out.insert(out.end(), tris.begin(), tris.end());
+            }
+        }
+    }
+    jfloatArray arr = env->NewFloatArray(jsize(out.size()));
+    env->SetFloatArrayRegion(arr, 0, jsize(out.size()), out.data());
+    return arr;
+}
+
+// Measure::get_measurement(a, b) as Orca's panel shows it: has angle, angle (rad); has distance, distance, from (3), to (3);
+// has xyz, dx, dy, dz. The distance is the strict one, else the infinite one (lines extended).
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_measure(JNIEnv *env, jclass, jfloatArray a, jfloatArray b)
+{
+    const Measure::MeasurementResult r = Measure::get_measurement(feature_from(env, a), feature_from(env, b), true);
+    std::vector<float> out(14, 0.f);
+    if (r.angle) { out[0] = 1.f; out[1] = float(r.angle->angle); }
+    const std::optional<Measure::DistAndPoints> &dist = r.distance_strict ? r.distance_strict : r.distance_infinite;
+    if (dist) {
+        out[2] = 1.f; out[3] = float(dist->dist);
+        for (int k = 0; k < 3; ++k) { out[4 + k] = float(dist->from[k]); out[7 + k] = float(dist->to[k]); }
+    }
+    if (r.distance_xyz) { out[10] = 1.f; for (int k = 0; k < 3; ++k) out[11 + k] = float((*r.distance_xyz)[k]); }
+    jfloatArray arr = env->NewFloatArray(jsize(out.size()));
+    env->SetFloatArrayRegion(arr, 0, jsize(out.size()), out.data());
+    return arr;
+}
+
+// Instance 0 state, 31 floats: [0..15] model matrix (column-major, for GL), [16..21] world bbox min/max,
+// [22..24] offset, [25..27] rotation (radians, XYZ Euler), [28..30] scale along the object's own axes.
 static jfloatArray instance_state(JNIEnv *env, ModelObject &mo)
 {
     const ModelInstance &mi = *mo.instances.front();

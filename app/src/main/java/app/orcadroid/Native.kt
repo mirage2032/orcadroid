@@ -174,6 +174,16 @@ object Native {
     const val CUT_FLIP_UPPER = 32
     const val CUT_FLIP_LOWER = 64
 
+    /**
+     * Orca's measure tool: the point, edge, circle or plane under the world ray, or empty. Floats: type (1 point,
+     * 2 edge, 4 circle, 8 plane), pt1, pt2, value, has pt3, pt3; planes add a float count and their triangles (xyz).
+     * Point: pt1. Edge: pt1-pt2. Circle: centre pt1, normal pt2, radius value. Plane: normal pt1, point pt2.
+     */
+    @JvmStatic external fun measureFeature(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float): FloatArray
+
+    /** Between two features: has angle, angle (rad), has distance, distance, from (3), to (3), has xyz, dx, dy, dz. */
+    @JvmStatic external fun measure(a: FloatArray, b: FloatArray): FloatArray
+
     /** Position of volume [vol] of [obj] in world coordinates (mm). */
     @JvmStatic external fun getVolumePosition(obj: Int, vol: Int): FloatArray
 

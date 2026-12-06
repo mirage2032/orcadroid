@@ -37,6 +37,25 @@ class ModelRenderer : GLSurfaceView.Renderer {
     @Volatile var gizmo = GIZMO_MOVE
     /** Cut gizmo plane: point x, y, z and unit normal; null when the cut gizmo is off. */
     @Volatile var cutPlane: FloatArray? = null
+    // Measure tool: selected features, their measurement, and the plane highlight's buffer (rebuilt on change).
+    private var measureFeatures: List<FloatArray> = emptyList()
+    private var measureResult: FloatArray? = null
+    private var measurePlaneData: List<FloatArray> = emptyList()
+    private var measurePlaneVbos: List<Pair<Int, Int>> = emptyList()
+    private var measureDirty = false
+
+    fun setMeasure(features: List<FloatArray>, result: FloatArray?) = synchronized(lock) {
+        measureFeatures = features
+        measureResult = result
+        // Plane triangles follow the 12 feature floats and a count; x y z per vertex, given a constant normal here.
+        measurePlaneData = features.map { f ->
+            if (f.size <= 12) FloatArray(0) else {
+                val tri = f.copyOfRange(13, 13 + f[12].toInt())
+                FloatArray(tri.size * 2) { i -> if (i % 6 < 3) tri[i / 6 * 3 + i % 6] else if (i % 6 == 5) 1f else 0f }
+            }
+        }
+        measureDirty = true
+    }
 
     // Orbit camera around [target]; mutated on the UI thread under [lock].
     var yaw = -60f
@@ -290,6 +309,11 @@ class ModelRenderer : GLSurfaceView.Renderer {
                 }
             }
             overlays = objs.map { it.overlayVbo to it.overlayCount }
+            if (measureDirty) {
+                measurePlaneVbos.forEach { if (it.first != 0) vbosToDelete += it.first }
+                measurePlaneVbos = measurePlaneData.map { if (it.isEmpty()) 0 to 0 else upload(it) to it.size / 6 }
+                measureDirty = false
+            }
             objs.map { it.vbo to it.vertexCount to it.state.copyOf(16) }
         }
         val vp = viewProj()
@@ -397,6 +421,10 @@ class ModelRenderer : GLSurfaceView.Renderer {
         }
         glClear(GL_DEPTH_BUFFER_BIT)
         fun color(axis: Int) = (if (axis == activeAxis) floatArrayOf(1f, 0.9f, 0.1f) else AXIS_COLORS[axis]).also { glUniform3f(uColor, it[0], it[1], it[2]) }
+        fun attribs() {
+            glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
+            glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
+        }
         fun draw(m: FloatArray, vertices: Int) {
             Matrix.multiplyMM(mvp, 0, vp, 0, m, 0)
             glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
@@ -420,6 +448,42 @@ class ModelRenderer : GLSurfaceView.Renderer {
                 Matrix.scaleM(m, 0, r, r, r)
                 color(axis)
                 draw(m, ringVertices)
+            }
+            return
+        }
+        if (gizmo == GIZMO_MEASURE) {
+            // Measure tool: the two selected features (first orange, second teal), and the measured distance in white.
+            val (features, result, planes) = synchronized(lock) { Triple(measureFeatures, measureResult, measurePlaneVbos) }
+            val s = arrowLength() * 0.04f
+            val colors = listOf(floatArrayOf(0.95f, 0.45f, 0.15f), floatArrayOf(0.1f, 0.7f, 0.7f))
+            fun box(a: FloatArray, b: FloatArray, w: Float) {
+                val d = FloatArray(3) { b[it] - a[it] }
+                val len = kotlin.math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+                if (len < 1e-4f) return
+                draw(frame(FloatArray(3) { (a[it] + b[it]) / 2 }, FloatArray(3) { d[it] / len }, len, w), cubeVertices)
+            }
+            features.forEachIndexed { i, f ->
+                val col = colors[i]
+                glUniform3f(uColor, col[0], col[1], col[2])
+                val p1 = f.copyOfRange(1, 4)
+                val p2 = f.copyOfRange(4, 7)
+                when (f[0].toInt()) {
+                    1 -> { glBindBuffer(GL_ARRAY_BUFFER, cubeVbo); attribs(); draw(frame(p1, floatArrayOf(0f, 0f, 1f), 2 * s, 2 * s), cubeVertices) }
+                    2 -> { glBindBuffer(GL_ARRAY_BUFFER, cubeVbo); attribs(); box(p1, p2, s) }
+                    4 -> { glBindBuffer(GL_ARRAY_BUFFER, ringVbo); attribs(); draw(frame(p1, p2, f[7], f[7]), ringVertices) }
+                    8 -> planes.getOrNull(i)?.takeIf { it.first != 0 }?.let { (vbo, n) ->
+                        glBindBuffer(GL_ARRAY_BUFFER, vbo); attribs()
+                        glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+                        glUniform1f(uAlpha, 0.6f); glUniform1f(uLit, 0f)
+                        draw(FloatArray(16).also { Matrix.setIdentityM(it, 0) }, n)
+                        glUniform1f(uAlpha, 1f); glUniform1f(uLit, 1f); glDisable(GL_BLEND)
+                    }
+                }
+            }
+            result?.takeIf { it[2] != 0f }?.let { r ->
+                glBindBuffer(GL_ARRAY_BUFFER, cubeVbo); attribs()
+                glUniform3f(uColor, 0.1f, 0.1f, 0.1f)
+                box(r.copyOfRange(4, 7), r.copyOfRange(7, 10), s * 0.5f)
             }
             return
         }
