@@ -295,7 +295,11 @@ class ModelRenderer : GLSurfaceView.Renderer {
         glViewport(0, 0, w, h)
     }
 
+    /** Called on the GL thread at each frame, for overlays that follow the camera (labels on the model). */
+    @Volatile var onFrame: (() -> Unit)? = null
+
     override fun onDrawFrame(gl: GL10?) {
+        onFrame?.invoke()
         val toDraw = synchronized(lock) {
             if (bedDirty) {
                 if (bedVbo != 0) vbosToDelete += bedVbo

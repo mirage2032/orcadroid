@@ -122,6 +122,7 @@ class MainActivity : ComponentActivity() {
         val renderer = ModelRenderer().apply { meshSource = { Native.getMesh(it) }; overlaySource = { Native.getVolumeOverlay(it) } }
         scene = Scene(renderer) { if (::view.isInitialized) view.requestRender() }
         view = ModelView(this, scene)
+        renderer.onFrame = { runOnUiThread { scene.frame++ } }
         moonrakerUrl = prefs.getString("moonraker_url", "")!!
         mode = prefs.getInt("mode", 0)
         setContent { OrcaTheme { Surface(Modifier.fillMaxSize()) { AppShell() } } }
@@ -601,6 +602,7 @@ class MainActivity : ComponentActivity() {
                 viewport()
                 if (tab == TAB_PREVIEW) PreviewOverlay(!previewing) { action -> view.queueEvent { action(); view.requestRender() } }
                 if (tab == TAB_PREPARE && (scene.objectCount > 0 || scene.undoSteps.first > 0)) PlateBar()
+                if (tab == TAB_PREPARE && scene.selected >= 0 && scene.gizmo == GIZMO_MEASURE) MeasureLabels(scene)
                 Column(Modifier.align(Alignment.BottomStart).widthIn(max = 560.dp).padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!wide) StatusBubble(Modifier)
                     if (tab == TAB_PREPARE) ToolCard(Modifier.fillMaxWidth())

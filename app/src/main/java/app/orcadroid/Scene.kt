@@ -25,6 +25,8 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     var objectCount by mutableIntStateOf(0)
         private set
     /** Bumped on every change to what would be sliced; G-code from an older revision is stale. */
+    /** Bumped at each drawn frame (camera moves included), so Compose overlays re-project their 3D anchors. */
+    var frame by mutableIntStateOf(0)
     var revision by mutableIntStateOf(0)
         private set
 

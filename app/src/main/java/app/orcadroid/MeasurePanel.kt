@@ -1,44 +1,97 @@
 package app.orcadroid
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.roundToInt
 
 private fun featureName(f: FloatArray?) = when (f?.get(0)?.toInt()) {
     1 -> "Point"; 2 -> "Edge"; 4 -> "Circle"; 8 -> "Plane"; else -> "—"
 }
 
-/** Orca's measure tool panel: the two selected features and what lies between them. */
+/**
+ * Where a feature sits, for its label: a plane's face centroid (Plane floats hold normal and origin, then the face's
+ * triangles after index 12), an edge's middle, a point or circle's centre.
+ */
+private fun featureCenter(f: FloatArray): FloatArray = when (f[0].toInt()) {
+    8 -> if (f.size > 13) FloatArray(3) { k -> (13 + k until f.size step 3).map { f[it] }.average().toFloat() } else f.copyOfRange(4, 7)
+    2 -> FloatArray(3) { (f[1 + it] + f[4 + it]) / 2 }
+    else -> f.copyOfRange(1, 4)
+}
+
+private fun mm(v: Float) = String.format(Locale.US, "%.2f mm", v)
+
+/** Orca's measure tool controls: what to tap and what is picked. The numbers are drawn on the model ([MeasureLabels]). */
 @Composable
 fun MeasurePanel(scene: Scene) {
     val f = scene.measureFeatures
+    Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(when (f.size) {
+            0 -> "Tap a point, edge, circle or plane on the object."
+            1 -> "Now tap a second feature."
+            else -> "Tap again to start a new measurement."
+        }, style = MaterialTheme.typography.bodySmall)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("1: ${featureName(f.getOrNull(0))}   2: ${featureName(f.getOrNull(1))}", Modifier.weight(1f))
+            if (f.isNotEmpty()) TextButton(onClick = { scene.clearMeasure() }) { Text("Restart") }
+        }
+    }
+}
+
+/** Places a child centred on screen point ([x], [y]) inside a full-size box. */
+private fun Modifier.centerAt(x: Float, y: Float) = layout { m, c ->
+    val p = m.measure(c.copy(minWidth = 0, minHeight = 0))
+    layout(c.maxWidth, c.maxHeight) { p.place((x - p.width / 2).roundToInt(), (y - p.height / 2).roundToInt()) }
+}
+
+/**
+ * The measurement drawn on the 3D view, next to what it measures, following the camera: the distance at the middle of
+ * its line (with the XYZ split and angle under it), or a lone circle's diameter at its centre.
+ */
+@Composable
+fun MeasureLabels(scene: Scene) {
+    scene.frame // re-project when the camera moves
+    val f = scene.measureFeatures
     val r = scene.measureResult
-    fun mm(v: Float) = String.format(Locale.US, "%.3f mm", v)
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Measure", style = MaterialTheme.typography.titleSmall)
-            Text("Tap a point, edge, circle or plane on the object, then a second one.", style = MaterialTheme.typography.bodySmall)
-            Text("Feature 1: ${featureName(f.getOrNull(0))}")
-            Text("Feature 2: ${featureName(f.getOrNull(1))}")
-            // A single circle also tells its size, as in Orca.
-            f.singleOrNull()?.takeIf { it[0].toInt() == 4 }?.let { Text("Diameter: ${mm(2 * it[7])}") }
-            if (r != null) {
-                if (r[0] != 0f) Text("Angle: " + String.format(Locale.US, "%.2f°", r[1] * 180 / PI))
-                if (r[2] != 0f) Text("Distance: ${mm(r[3])}")
-                if (r[10] != 0f) Text("Distance XYZ: " + String.format(Locale.US, "%.3f, %.3f, %.3f mm", r[11], r[12], r[13]))
-                if (r[0] == 0f && r[2] == 0f && r[10] == 0f) Text("Nothing to measure between these two.")
+    val lines = mutableListOf<String>()
+    var anchor: FloatArray? = null
+    if (r != null) {
+        if (r[2] != 0f) { lines += mm(r[3]); anchor = FloatArray(3) { (r[4 + it] + r[7 + it]) / 2 } }
+        if (r[10] != 0f) lines += String.format(Locale.US, "X %.2f  Y %.2f  Z %.2f", r[11], r[12], r[13])
+        if (r[0] != 0f) lines += String.format(Locale.US, "%.2f°", r[1] * 180 / PI)
+        // An angle alone (two planes or edges that meet): between the two features.
+        val between = { val a = featureCenter(f[0]); val b = featureCenter(f[1]); FloatArray(3) { (a[it] + b[it]) / 2 } }
+        if (anchor == null && f.size == 2) anchor = between()
+        if (lines.isEmpty() && f.size == 2) { lines += "Nothing to measure"; anchor = between() }
+    } else f.singleOrNull()?.takeIf { it[0].toInt() == 4 }?.let { c ->
+        lines += "⌀ " + mm(2 * c[7]); anchor = c.copyOfRange(1, 4) // a circle also tells its size, as in Orca
+    }
+    val a = anchor ?: return
+    val (x, y) = scene.renderer.project(a).let { it[0] to it[1] }
+    if (!x.isFinite() || !y.isFinite()) return
+    Box(Modifier.fillMaxSize()) {
+        Surface(Modifier.centerAt(x, y), shape = MaterialTheme.shapes.small, color = Color(0xE6202424), contentColor = Color.White,
+            shadowElevation = 3.dp) {
+            Column(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(lines.first(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                lines.drop(1).forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
-            if (f.isNotEmpty()) TextButton(onClick = { scene.clearMeasure() }) { Text("Restart selection") }
         }
     }
 }
