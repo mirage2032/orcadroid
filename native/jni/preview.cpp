@@ -35,6 +35,7 @@ std::shared_ptr<Slic3r::GCodeProcessorResult> g_result;
 std::vector<std::string> g_colors;
 bool g_pending = false;   // g_result not yet loaded into g_viewer
 bool g_loaded = false;    // g_viewer holds data
+int g_pending_move = -1;  // the moves slider's latest value, applied by the next frame (-1: none)
 std::string g_error;      // last init/load failure, for the UI
 // The UI thread's queries never wait for the GL thread (which holds g_preview_mutex while it converts a slice or draws):
 // when it is busy they answer what they answered last time.
@@ -93,6 +94,7 @@ void preview_set_result(std::shared_ptr<Slic3r::GCodeProcessorResult> result, st
     g_result = std::move(result);
     g_colors = std::move(filament_colors);
     g_pending = true;
+    g_pending_move = -1;
 }
 
 // Preview.kt numbers the colour schemes (VIEW_ICONS) and Show options (PREVIEW_OPTIONS) by these enums:
@@ -124,6 +126,13 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewRender(JNIEnv *env, jcla
     std::lock_guard<std::mutex> lock(g_preview_mutex);
     try {
         ensure_loaded();
+        if (g_loaded && g_pending_move >= 0) {
+            // A drag sends more values than frames: rebuild once, for the last (each rebuild walks every move).
+            const auto &enabled = g_viewer->get_view_enabled_range();
+            using V = libvgcode::Interval::value_type;
+            g_viewer->set_view_visible_range(enabled[0], std::clamp(V(g_pending_move), enabled[0], enabled[1]));
+        }
+        g_pending_move = -1;
         if (g_loaded) {
             g_viewer->render(to_mat(env, view), to_mat(env, projection));
             if (g_viewer->has_translucent_toolpaths())
@@ -169,6 +178,7 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewSetLayers(JNIEnv *, jcla
         const auto last = uint32_t(g_viewer->get_layers_count() - 1);
         const auto lo = std::min(uint32_t(std::max(low, 0)), last);
         g_viewer->set_layers_view_range(lo, std::clamp(uint32_t(std::max(high, 0)), lo, last));
+        g_pending_move = -1; // a new layer range shows its top layer's moves in full
     }
 }
 
@@ -177,11 +187,7 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewSetLayers(JNIEnv *, jcla
 JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewSetMove(JNIEnv *, jclass, jint last)
 {
     std::lock_guard<std::mutex> lock(g_preview_mutex);
-    if (g_viewer && g_loaded) {
-        const auto &enabled = g_viewer->get_view_enabled_range();
-        using V = libvgcode::Interval::value_type;
-        g_viewer->set_view_visible_range(enabled[0], std::clamp(V(std::max(last, 0)), enabled[0], enabled[1]));
-    }
+    g_pending_move = std::max(last, 0);
 }
 
 // Colour scheme: libvgcode::EViewType (feature type, height, width, speed, ...).
