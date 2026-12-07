@@ -38,6 +38,9 @@
 #include "libslic3r/Slicing.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Utils.hpp"
+#include "libslic3r/miniz_extension.hpp"
+#include <nlohmann/json.hpp>
+#include <boost/nowide/fstream.hpp>
 
 #include <jni.h>
 
@@ -254,30 +257,151 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_listVendors(JNIEnv *env
     return to_java(env, out);
 }
 
-// Loads one vendor's profiles (with the shared filament library) in place of the previous vendor.
-// Returns its printer names.
-JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_loadVendor(JNIEnv *env, jclass, jstring vendor)
+// ---- Makers of user presets. Orca loads every vendor's profiles; here only the picked one (and the shared filament
+// library) is loaded, to keep start-up and memory small. A user preset (imported from Orca on a PC) based on another
+// maker's system preset would then miss its parent and be skipped, so the makers user presets depend on are loaded too.
+static std::string g_vendor;                 // the maker picked in the printer picker
+static std::set<std::string> g_extra_vendors; // makers loaded only because user presets inherit from them
+
+// System preset name -> its maker, from every maker's index (resources/profiles/<maker>.json), read once.
+static const std::map<std::string, std::string> &preset_vendors()
+{
+    static std::map<std::string, std::string> index;
+    static bool read = false;
+    if (read)
+        return index;
+    read = true;
+    namespace fs = boost::filesystem;
+    for (const fs::directory_entry &e : fs::directory_iterator(fs::path(resources_dir()) / PRESET_PROFILES_DIR)) {
+        if (e.path().extension() != ".json")
+            continue;
+        const std::string vendor = e.path().stem().string();
+        try {
+            boost::nowide::ifstream f(e.path().string());
+            const nlohmann::json j = nlohmann::json::parse(f);
+            for (const char *list : {"machine_list", "process_list", "filament_list"})
+                if (j.contains(list))
+                    for (const auto &item : j[list])
+                        if (item.contains("name") && item["name"].is_string()) {
+                            // A name the always-loaded library has stays the library's.
+                            auto [it, added] = index.emplace(item["name"].get<std::string>(), vendor);
+                            if (!added && vendor == PresetBundle::ORCA_FILAMENT_LIBRARY)
+                                it->second = vendor;
+                        }
+        } catch (const std::exception &ex) {
+            BOOST_LOG_TRIVIAL(warning) << "Vendor index " << vendor << ": " << ex.what();
+        }
+    }
+    return index;
+}
+
+// A preset file's name, the system preset it inherits ("" if none) and its type (0 printer, 1 filament, 2 process, -1).
+struct PresetFileInfo { std::string name, inherits; int type = -1; };
+
+static void read_preset_json(const std::string &text, std::vector<PresetFileInfo> &out)
 {
     try {
-        const boost::filesystem::path dir = boost::filesystem::path(resources_dir()) / PRESET_PROFILES_DIR;
-        auto bundle = std::make_unique<PresetBundle>();
-        std::string errors = bundle->load_vendors({{PresetBundle::ORCA_FILAMENT_LIBRARY, dir}, {to_string(env, vendor), dir}},
-                                                  ForwardCompatibilitySubstitutionRule::EnableSilent, false).second;
-        if (bundle->printers.size() <= bundle->printers.num_default_presets())
-            throw std::runtime_error("No printers loaded: " + errors);
-        // The user's own presets (Orca's folder when not logged in). Ones based on another vendor's profiles fail to
-        // resolve their parent here and are skipped; they appear when that vendor is loaded.
-        try {
-            bundle->load_user_presets(DEFAULT_USER_FOLDER_NAME, ForwardCompatibilitySubstitutionRule::EnableSilent);
-        } catch (const std::exception &e) {
-            BOOST_LOG_TRIVIAL(warning) << "User presets: " << e.what();
+        const nlohmann::json j = nlohmann::json::parse(text);
+        if (!j.is_object() || !j.contains("name") || !j["name"].is_string())
+            return; // bundle_structure.json and other non-presets
+        PresetFileInfo info;
+        info.name = j["name"].get<std::string>();
+        if (j.contains("inherits") && j["inherits"].is_string())
+            info.inherits = j["inherits"].get<std::string>();
+        info.type = j.contains("printer_settings_id") ? 0 : j.contains("filament_settings_id") ? 1 : j.contains("print_settings_id") ? 2 : -1;
+        if (info.type >= 0)
+            out.push_back(std::move(info));
+    } catch (const std::exception &) {} // not JSON: import_presets reports nothing either
+}
+
+// The presets in a .json file, or in the .json entries of a .zip / .orca_printer / .orca_filament / .orca_bundle.
+static void read_preset_file(const std::string &path, std::vector<PresetFileInfo> &out)
+{
+    if (boost::iends_with(path, ".json")) {
+        boost::nowide::ifstream f(path);
+        std::stringstream ss;
+        ss << f.rdbuf();
+        read_preset_json(ss.str(), out);
+        return;
+    }
+    mz_zip_archive zip;
+    mz_zip_zero_struct(&zip);
+    if (!open_zip_reader(&zip, path))
+        return;
+    for (mz_uint i = 0; i < mz_zip_reader_get_num_files(&zip); ++i) {
+        mz_zip_archive_file_stat st;
+        if (!mz_zip_reader_file_stat(&zip, i, &st) || st.m_is_directory || !boost::iends_with(st.m_filename, ".json"))
+            continue;
+        size_t size = 0;
+        if (void *data = mz_zip_reader_extract_to_heap(&zip, i, &size, 0)) {
+            read_preset_json(std::string(static_cast<const char *>(data), size), out);
+            mz_free(data);
         }
+    }
+    close_zip_reader(&zip);
+}
+
+// The makers (other than [vendor] and the library) whose system presets [presets] inherit from.
+static std::set<std::string> parent_vendors(const std::vector<PresetFileInfo> &presets, const std::string &vendor)
+{
+    std::set<std::string> out;
+    const auto &index = preset_vendors();
+    for (const PresetFileInfo &p : presets)
+        if (auto it = index.find(p.inherits); !p.inherits.empty() && it != index.end() &&
+            it->second != vendor && it->second != PresetBundle::ORCA_FILAMENT_LIBRARY)
+            out.insert(it->second);
+    return out;
+}
+
+// The presets saved in Orca's user folder, imported bundles included.
+static std::vector<PresetFileInfo> user_preset_files()
+{
+    namespace fs = boost::filesystem;
+    std::vector<PresetFileInfo> out;
+    const fs::path dir = fs::path(data_dir()) / PRESET_USER_DIR;
+    boost::system::error_code ec;
+    if (fs::exists(dir, ec))
+        for (fs::recursive_directory_iterator it(dir, ec), end; it != end; it.increment(ec))
+            if (!ec && it->path().extension() == ".json")
+                read_preset_file(it->path().string(), out);
+    return out;
+}
+
+// A bundle with [vendor]'s profiles, the library, [extra] makers and the user's presets.
+static std::unique_ptr<PresetBundle> make_bundle(const std::string &vendor, const std::set<std::string> &extra)
+{
+    const boost::filesystem::path dir = boost::filesystem::path(resources_dir()) / PRESET_PROFILES_DIR;
+    std::vector<PresetBundle::VendorSource> sources{{PresetBundle::ORCA_FILAMENT_LIBRARY, dir}, {vendor, dir}};
+    for (const std::string &v : extra)
+        sources.push_back({v, dir});
+    auto bundle = std::make_unique<PresetBundle>();
+    std::string errors = bundle->load_vendors(sources, ForwardCompatibilitySubstitutionRule::EnableSilent, false).second;
+    if (bundle->printers.size() <= bundle->printers.num_default_presets())
+        throw std::runtime_error("No printers loaded: " + errors);
+    try {
+        bundle->load_user_presets(DEFAULT_USER_FOLDER_NAME, ForwardCompatibilitySubstitutionRule::EnableSilent);
+    } catch (const std::exception &e) {
+        BOOST_LOG_TRIVIAL(warning) << "User presets: " << e.what();
+    }
+    return bundle;
+}
+
+// Loads one maker's profiles (with the shared filament library, and the makers the user's presets inherit from) in
+// place of the previous ones. Returns that maker's printer names.
+JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_loadVendor(JNIEnv *env, jclass, jstring jvendor)
+{
+    try {
+        const std::string vendor = to_string(env, jvendor);
+        std::set<std::string> extra = parent_vendors(user_preset_files(), vendor);
+        auto bundle = make_bundle(vendor, extra);
         std::vector<std::string> names;
         for (const Preset &p : bundle->printers)
-            if (p.is_system)
+            if (p.is_system && p.vendor != nullptr && p.vendor->id == vendor)
                 names.push_back(p.name);
         std::lock_guard<std::mutex> lock(g_mutex);
         g_bundle = std::move(bundle);
+        g_vendor = vendor;
+        g_extra_vendors = std::move(extra);
         return to_java(env, names);
     } catch (const std::exception &e) {
         throw_java(env, e.what());
@@ -491,6 +615,9 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_presetRows(JNIEnv *env,
     };
     for (const Preset &p : *c) {
         if (!(p.is_system || p.is_user()) || !p.is_compatible)
+            continue;
+        // Makers loaded only for user presets' parents don't add their printers to the picked maker's list.
+        if (type == 0 && p.is_system && p.vendor != nullptr && !g_vendor.empty() && p.vendor->id != g_vendor)
             continue;
         std::string a, b;
         if (p.is_user()) {
@@ -973,28 +1100,96 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_setInstances(JNIEnv *env, jclas
 // Orca's File > Import > Import Configs (MainFrame::load_config_file): user presets from .json files or Orca's
 // .zip / .orca_printer / .orca_filament / .orca_bundle exports, saved to the user folder. Returns how many imported.
 // shortcut: Orca asks before overwriting a same-named user preset; here an import always overwrites ("Yes to all").
-JNIEXPORT jint JNICALL Java_app_orcadroid_Native_importPresets(JNIEnv *env, jclass, jobjectArray paths)
+// Moves the selection, unsaved edits and filament list of [from] to [to] (a reload with more makers).
+static void carry_state(PresetBundle &from, PresetBundle &to)
+{
+    for (int t : {0, 2, 1}) {
+        PresetCollection &a = t == 0 ? static_cast<PresetCollection &>(from.printers) : t == 1 ? from.filaments : from.prints;
+        PresetCollection &b = t == 0 ? static_cast<PresetCollection &>(to.printers) : t == 1 ? to.filaments : to.prints;
+        const std::string name = a.get_selected_preset_name();
+        if (b.find_preset(name, false) == nullptr)
+            continue;
+        b.select_preset_by_name(name, true);
+        if (a.current_is_dirty())
+            b.get_edited_preset().config = a.get_edited_preset().config;
+    }
+    to.filament_presets = from.filament_presets;
+    to.project_config = from.project_config;
+    to.update_compatible(PresetSelectCompatibleType::Never);
+}
+
+/*
+ * Orca's Import Configs. Makers whose system presets the files inherit from are loaded first, so those presets are
+ * not skipped. Returns one line per preset: "1\tname" imported, or "0\tname\treason" skipped.
+ */
+JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_importPresets(JNIEnv *env, jclass, jobjectArray paths)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_bundle) {
         throw_java(env, "Pick a printer first");
-        return 0;
+        return nullptr;
     }
     std::vector<std::string> files;
+    std::vector<PresetFileInfo> presets;
     for (jsize i = 0; i < env->GetArrayLength(paths); ++i) {
         auto s = static_cast<jstring>(env->GetObjectArrayElement(paths, i));
         files.push_back(to_string(env, s));
         env->DeleteLocalRef(s);
+        read_preset_file(files.back(), presets);
     }
     try {
+        std::set<std::string> extra = g_extra_vendors;
+        for (const std::string &v : parent_vendors(presets, g_vendor))
+            extra.insert(v);
+        if (extra != g_extra_vendors) {
+            auto bundle = make_bundle(g_vendor, extra);
+            carry_state(*g_bundle, *bundle);
+            g_bundle = std::move(bundle);
+            g_extra_vendors = std::move(extra);
+        }
+        auto user_names = [](PresetBundle &b) {
+            std::set<std::string> out;
+            for (PresetCollection *c : {static_cast<PresetCollection *>(&b.printers), static_cast<PresetCollection *>(&b.filaments),
+                                        static_cast<PresetCollection *>(&b.prints)})
+                for (const Preset &p : *c)
+                    if (!p.is_system && !p.is_default) // user presets, imported bundles included
+                        out.insert(p.name);
+            return out;
+        };
+        const std::set<std::string> before = user_names(*g_bundle);
         AppConfig config;
-        g_bundle->import_presets(files, [](const std::string &) { return 3; /* Yes to all */ },
-                                 ForwardCompatibilitySubstitutionRule::Enable, config);
-        g_bundle->update_compatible(PresetSelectCompatibleType::Always);
-        return jint(files.size()); // import_presets keeps only the files it imported
+        PresetsConfigSubstitutions subs = g_bundle->import_presets(files, [](const std::string &) { return 3; /* Yes to all */ },
+                                                                   ForwardCompatibilitySubstitutionRule::Enable, config);
+        g_bundle->update_compatible(PresetSelectCompatibleType::Never);
+        const std::set<std::string> after = user_names(*g_bundle);
+        std::vector<std::string> out;
+        for (const PresetFileInfo &p : presets) {
+            // Present afterwards (new, or overwritten: "Yes to all"); bundled presets get a canonical name containing it.
+            bool ok = after.count(p.name) > 0;
+            if (!ok)
+                for (const std::string &n : after)
+                    if (before.count(n) == 0 && n.find(p.name) != std::string::npos) { ok = true; break; }
+            if (ok) {
+                out.push_back("1\t" + p.name);
+                continue;
+            }
+            std::string why = "could not be read";
+            PresetCollection *c = collection(p.type);
+            if (const Preset *same = c ? c->find_preset(p.name, false) : nullptr; same && (same->is_system || same->is_default))
+                why = "a system preset has the same name";
+            else if (!p.inherits.empty() && (c == nullptr || c->find_preset2(p.inherits, true) == nullptr))
+                why = "its parent \"" + p.inherits + "\" is not in this app's profiles";
+            out.push_back("0\t" + p.name + "\t" + why);
+        }
+        size_t changed = 0;
+        for (const auto &s : subs)
+            changed += s.substitutions.size();
+        if (changed > 0)
+            out.push_back("2\t" + std::to_string(changed));
+        return to_java(env, out);
     } catch (const std::exception &e) {
         throw_java(env, e.what());
-        return 0;
+        return nullptr;
     }
 }
 

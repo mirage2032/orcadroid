@@ -395,8 +395,11 @@ object Native {
     @JvmStatic external fun fillBed(obj: Int, asInstances: Boolean): Int
     /** Orca's Add Primitive (Cube, Cylinder, Sphere, Cone, Disc, Torus) as a new object; returns its index. */
     @JvmStatic external fun addPrimitive(shape: String): Int
-    /** Orca's Import Configs: user presets from .json / .zip / .orca_* files. Returns how many were imported. */
-    @JvmStatic external fun importPresets(paths: Array<String>): Int
+    /**
+     * Orca's Import Configs: user presets from .json / .zip / .orca_* files, loading the makers their parents come from.
+     * One line per preset: "1\tname" imported, "0\tname\treason" skipped; a last "2\tcount" for settings substituted.
+     */
+    @JvmStatic external fun importPresets(paths: Array<String>): Array<String>
     /** Orca's Export Configs: the selected non-system presets as .json files in [dir]; returns their paths. */
     @JvmStatic external fun exportPresets(dir: String): Array<String>
     /** Orca's Printable toggle, for every instance of the object. */

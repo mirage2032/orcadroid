@@ -120,6 +120,7 @@ class MainActivity : ComponentActivity() {
     private var addFile: () -> Unit = {}
     private var saveAllFiles: () -> Unit = {}
     private var importConfigsFile: () -> Unit = {}
+    private var importReport by mutableStateOf<String?>(null)
     private var exportConfigsFile: () -> Unit = {}
     private var saveProjectFile: () -> Unit = {}
     /** Exports every object (-1) or one as STL (or DRC), through the system's save dialog. */
@@ -234,9 +235,28 @@ class MainActivity : ComponentActivity() {
             prefs.edit().apply { for (t in 0..2) Native.restorableName(t).takeIf { it.isNotEmpty() }?.let { putString(presetKeys[t], it) } }.apply()
         dirty = IntArray(3) { Native.dirtyCount(it) }
         filaments = readFilaments()
+        adoptPrinterConnection()
         settingsRevision++
         scene.changed()
         scene.refreshBed()
+    }
+
+    /**
+     * Orca keeps the printer connection in the printer preset (host_type, print_host, printhost_apikey), so a printer
+     * imported from Orca on a PC brings its Klipper address. Taken once per printer change: an address set here by hand
+     * stays until another printer is picked. Moonraker answers Orca's "Octo/Klipper" type.
+     * shortcut: other host types (PrusaLink, Duet, ...) are not supported yet, so their address is not taken.
+     */
+    private fun adoptPrinterConnection() {
+        val printer = presetNames[Native.PRINTER] ?: return
+        if (prefs.getString("connection_from", null) == printer) return
+        val (type, host, key) = Native.optionValues(Native.PRINTER, arrayOf("host_type", "print_host", "printhost_apikey"))
+            .map { it.substringBefore('\u001e') }
+        prefs.edit().putString("connection_from", printer).apply()
+        if (type != "octoprint" || host.isBlank() || host == moonrakerUrl) return
+        prefs.edit().putString("moonraker_url", host).putString("moonraker_key", key).apply()
+        moonrakerUrl = host
+        status = "Printer connection set from the $printer preset: $host"
     }
 
     /** After an edit of the filament list: re-read it; the slice is out of date. */
@@ -395,14 +415,26 @@ class MainActivity : ComponentActivity() {
                     Native.importPresets(files.map { it.path }.toTypedArray()).also { dir.deleteRecursively() }
                 }
             }
-            n.onSuccess { count ->
+            n.onSuccess { lines ->
                 refreshPresets()
-                // Orca's Import result message.
-                status = (if (count == 1) "There is 1 config imported." else "There are $count configs imported.") +
-                    " (Only non-system and compatible configs)" +
-                    if (count == 0) "\nHint: Make sure you have added the corresponding printer before importing the configs." else ""
+                importReport = importReportText(lines.map { it.split('\t') })
             }.onFailure { status = "Import failed: ${it.message}" }
         }
+    }
+
+    /** What Import configs did: each preset imported or skipped (and why), and settings this Orca version changed. */
+    private fun importReportText(rows: List<List<String>>): String {
+        val ok = rows.filter { it[0] == "1" }.map { it[1] }
+        val skipped = rows.filter { it[0] == "0" }
+        val changed = rows.firstOrNull { it[0] == "2" }?.getOrNull(1)
+        return buildString {
+            if (ok.isEmpty() && skipped.isEmpty()) append("No presets found in the selected files.")
+            if (ok.isNotEmpty()) append(if (ok.size == 1) "Imported 1 preset:\n" else "Imported ${ok.size} presets:\n")
+            ok.forEach { append("• ").append(it).append('\n') }
+            if (skipped.isNotEmpty()) append(if (skipped.size == 1) "\nSkipped 1 preset:\n" else "\nSkipped ${skipped.size} presets:\n")
+            skipped.forEach { append("• ").append(it[1]).append(": ").append(it.getOrElse(2) { "" }).append('\n') }
+            if (changed != null) append("\n$changed settings this app's Orca version doesn't know were changed to the nearest it supports or left out.")
+        }.trim()
     }
 
     /** Orca's File > Export > Export Configs, as one .zip of .json presets (Import configs reads it back). */
@@ -1299,7 +1331,12 @@ class MainActivity : ComponentActivity() {
         if (sendDialog) SendDialog(gcodeName, moonrakerUrl, onDismiss = { sendDialog = false },
             onUpload = ::send, onConnection = { connectionDialog = true },
             allPlates = slicedPlates.size.takeIf { it > 1 }, onUploadAll = ::sendAll)
-        if (connectionDialog) ConnectionDialog(moonrakerUrl, prefs.getString("moonraker_key", "")!!, onDismiss = { connectionDialog = false }) { url, key ->
+        importReport?.let { text ->
+            androidx.compose.material3.AlertDialog(onDismissRequest = { importReport = null }, title = { Text("Import configs") },
+                text = { Text(text, Modifier.verticalScroll(rememberScrollState())) },
+                confirmButton = { TextButton(onClick = { importReport = null }) { Text("OK") } })
+        }
+                if (connectionDialog) ConnectionDialog(moonrakerUrl, prefs.getString("moonraker_key", "")!!, onDismiss = { connectionDialog = false }) { url, key ->
             prefs.edit().putString("moonraker_url", url).putString("moonraker_key", key).apply()
             moonrakerUrl = url
             if (canSend) sendDialog = true
