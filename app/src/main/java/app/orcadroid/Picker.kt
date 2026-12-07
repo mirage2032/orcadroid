@@ -35,7 +35,7 @@ import androidx.compose.ui.window.Dialog
  */
 class Picker(val title: String, val rows: List<PickRow>, val onCancel: () -> Unit = {},
              val favourites: () -> List<PickRow> = { emptyList() }, val isFavourite: (String) -> Boolean = { false },
-             val star: ((String) -> Unit)? = null, val onPick: (String) -> Unit)
+             val star: ((String) -> Unit)? = null, val userRows: List<PickRow>? = null, val onPick: (String) -> Unit)
 
 /** One choice: drill-down labels (last one shown at the deepest level) and the value it picks; [locked]: a maker's profile. */
 data class PickRow(val path: List<String>, val value: String, val locked: Boolean = false)
@@ -70,9 +70,10 @@ fun PickerDialog(p: Picker, onClose: () -> Unit) {
     val dismiss = { onClose(); p.onCancel() }
     val depth = p.rows.maxOfOrNull { it.path.size } ?: 1
     // Preset lists, as Orca's combos: the user's presets in a section of their own, then the makers' profiles.
-    val sectioned = p.rows.any { it.locked }
-    val own = if (sectioned) p.rows.filter { !it.locked }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.value }) else emptyList()
-    val browse = if (sectioned) p.rows.filter { it.locked } else p.rows
+    // [userRows]: the maker list, whose own presets are not among its rows (makers).
+    val sectioned = p.userRows != null || p.rows.any { it.locked }
+    val own = p.userRows ?: if (sectioned) p.rows.filter { !it.locked }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.value }) else emptyList()
+    val browse = if (p.userRows == null && sectioned) p.rows.filter { it.locked } else p.rows
     // Follow single-choice levels down so nobody taps through a one-item list.
     var path = chosen
     fun options(prefix: List<String>) = browse.filter { it.path.take(prefix.size) == prefix }
@@ -103,6 +104,7 @@ fun PickerDialog(p: Picker, onClose: () -> Unit) {
                         items(rows) { (label, row) -> Entry(p, label, row, onClose, { stars++ }) { chosen = path + label } }
                         if (!last) item { HorizontalDivider(Modifier.padding(vertical = 8.dp)) }
                     }
+                    // Empty sections are left out.
                     if (favs.isNotEmpty()) section("Favourites", favs)
                     if (top && own.isNotEmpty()) section("User presets", own.map { it.path.last() to it })
                     if (top && sectioned) section("System presets", entries, last = true)

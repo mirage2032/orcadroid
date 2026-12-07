@@ -29,6 +29,8 @@ object Native {
 
     /** Compatible presets of [type] as "name\tgroup\tsubgroup" (printer: model, nozzle; filament: brand, material). */
     @JvmStatic external fun presetRows(type: Int): Array<String>
+    /** The user's own printers of any maker, "name\tmaker", for the maker list. */
+    @JvmStatic external fun userPrinters(): Array<String>
     /** Whether the preset of [type] named [name] is a maker's profile (locked: the first edit makes a user copy). */
     @JvmStatic external fun isSystemPreset(type: Int, name: String): Boolean
 

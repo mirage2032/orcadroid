@@ -369,6 +369,28 @@ static std::vector<PresetFileInfo> user_preset_files()
     return out;
 }
 
+// The user's own printers of any maker, as "name\tmaker" (the maker of the system printer they are based on), so
+// the maker list can offer them before that maker's profiles are loaded. Unknown makers are left out.
+JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_userPrinters(JNIEnv *env, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const std::vector<PresetFileInfo> files = user_preset_files();
+    std::map<std::string, std::string> parent; // user printer -> what it inherits
+    for (const PresetFileInfo &f : files)
+        if (f.type == 0)
+            parent[f.name] = f.inherits;
+    const auto &index = preset_vendors();
+    std::vector<std::string> out;
+    for (const auto &[name, inherits] : parent) {
+        std::string up = inherits;
+        for (int hops = 0; hops < 8 && parent.count(up); ++hops) // a user printer based on another user printer
+            up = parent.at(up);
+        if (auto it = index.find(up); it != index.end())
+            out.push_back(name + "\t" + it->second);
+    }
+    return to_java(env, out);
+}
+
 // A bundle with [vendor]'s profiles, the library, [extra] makers and the user's presets.
 static std::unique_ptr<PresetBundle> make_bundle(const std::string &vendor, const std::set<std::string> &extra)
 {

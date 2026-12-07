@@ -300,7 +300,11 @@ class MainActivity : ComponentActivity() {
 
     private fun deletePreset(type: Int) {
         runCatching {
+            // A deleted preset leaves the favourites too (the maker list would otherwise offer a printer that is gone).
+            val name = presetNames[type].orEmpty()
             val parent = Native.deletePreset(type)
+            val value = if (type == Native.PRINTER) "${prefs.getString("vendor", "")}\t$name" else name
+            if (value in favourites(type)) toggleFavourite(type, value)
             // Back to the preset it was based on, like Orca; printers also re-pick filament and process.
             if (parent.isEmpty() || !Native.selectPreset(type, parent)) Native.selectPreset(type, presetRows(type).first().value)
         }.onFailure { status = it.message ?: "Delete failed" }
@@ -355,6 +359,20 @@ class MainActivity : ComponentActivity() {
         val set = favourites(type).toMutableSet()
         if (!set.remove(value)) set.add(value)
         prefs.edit().putStringSet(favouriteKeys[type], set).apply()
+        favouritesRevision++
+    }
+    private var favouritesRevision by mutableIntStateOf(0)
+
+    /** Star for the selected preset of [type] (settings title, process title bar), as the pickers' stars. */
+    @Composable
+    private fun FavouriteStar(type: Int) {
+        val name = presetNames[type] ?: return
+        val value = if (type == Native.PRINTER) "${prefs.getString("vendor", "")}\t$name" else name
+        @Suppress("UNUSED_EXPRESSION") favouritesRevision // redraw on a toggle
+        val on = value in favourites(type)
+        TextButton(onClick = { toggleFavourite(type, value) }) {
+            Text(if (on) "★" else "☆", style = MaterialTheme.typography.titleLarge)
+        }
     }
 
     /** A filament or process picker with stars; favourites the current printer cannot use are not listed. */
@@ -366,8 +384,12 @@ class MainActivity : ComponentActivity() {
 
     private fun pickPrinterMaker() {
         // Favourite printers first: one tap loads their maker and selects them.
-        val favs = { favourites(Native.PRINTER).sorted().map { PickRow(listOf(it.substringAfter('\t')), "\u0001$it") } }
-        picker = Picker("Printer maker", flatRows(Native.listVendors()), favourites = favs) { v ->
+        // The user's own printers too, of any maker, under User presets (one tap, as favourites).
+        val own = Native.userPrinters().map { it.split('\t') }.sortedBy { it[0].lowercase() }
+            .map { (name, vendor) -> PickRow(listOf(name), "\u0001$vendor\t$name") }
+        val ownValues = own.map { it.value }.toSet()
+        val favs = { favourites(Native.PRINTER).sorted().map { PickRow(listOf(it.substringAfter('\t')), "\u0001$it", locked = "\u0001$it" !in ownValues) } }
+        picker = Picker("Printer maker", flatRows(Native.listVendors()), favourites = favs, userRows = own) { v ->
             if (v.startsWith('\u0001')) v.drop(1).split('\t', limit = 2).let { (vendor, printer) -> loadPrinters(vendor, printer) }
             else loadPrinters(v, null)
         }
@@ -389,7 +411,8 @@ class MainActivity : ComponentActivity() {
                     prefs.edit().putString("vendor", vendor).putString("printer", name).apply()
                     refreshPresets()
                 }
-                if (printer != null && printer in names) return@onSuccess use(printer)
+                // A user printer is not among the maker's printer names, but is loaded with them.
+                if (printer != null && (printer in names || Native.presetExists(Native.PRINTER, printer))) return@onSuccess use(printer)
                 val rows = presetRows(Native.PRINTER)
                 picker = Picker(vendor, rows, onCancel = ::restoreAfterCancel,
                     favourites = { rows.filter { "$vendor\t${it.value}" in favourites(Native.PRINTER) } },
@@ -1526,6 +1549,7 @@ class MainActivity : ComponentActivity() {
                 if (Native.isSystemPreset(Native.PROCESS, name)) LockMark(Modifier.padding(end = 6.dp))
                 Text("$name ▾", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            FavouriteStar(Native.PROCESS)
             ModeMenu(mode) { mode = it; prefs.edit().putInt("mode", it).apply() }
             val ink = MaterialTheme.colorScheme.onSurface
             val save = remember(ink) { SvgIcons.get(this@MainActivity, "menu_save", ink) }
@@ -1550,6 +1574,7 @@ class MainActivity : ComponentActivity() {
                         if (presetNames[type]?.let { Native.isSystemPreset(type, it) } == true) LockMark(Modifier.padding(end = 8.dp).size(18.dp))
                         Text(which + presetNames[type].orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        FavouriteStar(type)
                         if (dirty[type] > 0) TextButton(onClick = {
                             Native.revertOption(type, null); settingsRevision++; settingChanged(type)
                         }) { Text("Revert all") }
