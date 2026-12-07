@@ -28,11 +28,18 @@ import kotlinx.coroutines.withContext
 
 /** Confirms what goes where: starting a print moves a real machine. */
 @Composable
-fun SendDialog(fileName: String, target: String, onDismiss: () -> Unit, onUpload: (print: Boolean) -> Unit, onConnection: () -> Unit) {
+fun SendDialog(fileName: String, target: String, onDismiss: () -> Unit, onUpload: (print: Boolean) -> Unit, onConnection: () -> Unit,
+               allPlates: Int? = null, onUploadAll: () -> Unit = {}) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Send to Klipper") },
-        text = { Text("$fileName → $target") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("$fileName → $target")
+                // Klipper runs one file at a time, so all plates are uploaded for printing one after another.
+                if (allPlates != null) TextButton(onClick = { onDismiss(); onUploadAll() }) { Text("Upload all $allPlates sliced plates") }
+            }
+        },
         confirmButton = { TextButton(onClick = { onDismiss(); onUpload(true) }) { Text("Upload and print") } },
         dismissButton = {
             Row {

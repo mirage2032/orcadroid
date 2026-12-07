@@ -92,6 +92,10 @@ class MainActivity : ComponentActivity() {
     private val gcodeName get() = if (scene.plateCount > 1) "${modelName}_plate_${scene.currentPlate + 1}.gcode" else "$modelName.gcode"
     /** The current plate's G-code: each plate keeps its own slice, as in Orca. */
     private val gcodeFile get() = File(cacheDir, "plate_${scene.currentPlate + 1}.gcode")
+    private fun plateGcodeName(p: Int) = "${modelName}_plate_${p + 1}.gcode"
+    private fun plateGcodeFile(p: Int) = File(cacheDir, "plate_${p + 1}.gcode")
+    /** Plates whose G-code is up to date with the model (Orca's "all sliced plates"). */
+    private val slicedPlates get() = (0 until scene.plateCount).filter { slicedAt[it] == scene.editRevision }
 
     /** Selected printer, filament and process names, by Native.PRINTER/FILAMENT/PROCESS; null before a printer is chosen. */
     private var presetNames by mutableStateOf(arrayOfNulls<String>(3))
@@ -111,6 +115,7 @@ class MainActivity : ComponentActivity() {
     /** Opens the system file picker; set by the composition (it owns the launcher). */
     private var openFile: () -> Unit = {}
     private var addFile: () -> Unit = {}
+    private var saveAllFiles: () -> Unit = {}
     private var importConfigsFile: () -> Unit = {}
     private var exportConfigsFile: () -> Unit = {}
     private var saveProjectFile: () -> Unit = {}
@@ -575,6 +580,8 @@ class MainActivity : ComponentActivity() {
                         Native.deletePlateObjects(); scene.clearMeasure(); scene.reload() })
                     if (scene.plateCount > 1) DropdownMenuItem(text = { Text("Slice all plates") }, enabled = canSlice,
                         onClick = { open = false; slice(all = true) })
+                    if (slicedPlates.size > 1) DropdownMenuItem(text = { Text("Save all sliced plates…") }, enabled = !busy,
+                        onClick = { open = false; saveAllFiles() })
                     DropdownMenuItem(text = { Text("Plate settings…") }, onClick = { open = false; plateSettingsOpen = true })
                     if (scene.plateCount > 1) DropdownMenuItem(text = { Text("Remove the selected plate") },
                         onClick = { open = false; scene.deletePlate(scene.currentPlate) })
@@ -915,6 +922,42 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Upload every sliced plate (upload only: Klipper prints one file at a time). */
+    private fun sendAll() {
+        busy = true
+        val plates = slicedPlates
+        lifecycleScope.launch {
+            status = withContext(Dispatchers.IO) {
+                val host = Moonraker(moonrakerUrl, prefs.getString("moonraker_key", "")!!)
+                var done = 0
+                val error = plates.firstNotNullOfOrNull { p ->
+                    runCatching { host.upload(plateGcodeFile(p), plateGcodeName(p), false); done++ }.exceptionOrNull()
+                }
+                if (error == null) "Uploaded $done plates" else "Upload failed after $done of ${plates.size} plates: ${error.message}"
+            }
+            busy = false
+        }
+    }
+
+    /** Orca's "Export all sliced files": each sliced plate's G-code into the chosen folder. */
+    private fun exportAllGcode(tree: Uri) {
+        val plates = slicedPlates
+        lifecycleScope.launch {
+            status = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,
+                        android.provider.DocumentsContract.getTreeDocumentId(tree))
+                    for (p in plates) {
+                        val doc = android.provider.DocumentsContract.createDocument(contentResolver, dir, "text/x.gcode", plateGcodeName(p))
+                            ?: error("could not create ${plateGcodeName(p)}")
+                        contentResolver.openOutputStream(doc)!!.use { out -> plateGcodeFile(p).inputStream().use { it.copyTo(out) } }
+                    }
+                    "Saved ${plates.size} plates"
+                }.getOrElse { "Save failed: ${it.message}" }
+            }
+        }
+    }
+
     private fun send(print: Boolean) {
         busy = true
         status = "Uploading…"
@@ -1038,6 +1081,10 @@ class MainActivity : ComponentActivity() {
             if (uri != null) exportGcode(uri)
         }
         openFile = { openDocument.launch(arrayOf("*/*")) }
+        val saveAllTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri != null) exportAllGcode(uri)
+        }
+        saveAllFiles = { saveAllTree.launch(null) }
         val addDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) addModel(uri)
         }
@@ -1227,7 +1274,8 @@ class MainActivity : ComponentActivity() {
             )
         }
         if (sendDialog) SendDialog(gcodeName, moonrakerUrl, onDismiss = { sendDialog = false },
-            onUpload = ::send, onConnection = { connectionDialog = true })
+            onUpload = ::send, onConnection = { connectionDialog = true },
+            allPlates = slicedPlates.size.takeIf { it > 1 }, onUploadAll = ::sendAll)
         if (connectionDialog) ConnectionDialog(moonrakerUrl, prefs.getString("moonraker_key", "")!!, onDismiss = { connectionDialog = false }) { url, key ->
             prefs.edit().putString("moonraker_url", url).putString("moonraker_key", key).apply()
             moonrakerUrl = url
