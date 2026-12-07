@@ -1,0 +1,116 @@
+# Builds the APK on every push to master (merges included) and on demand. Fails first, before any build, when
+# the version was not bumped (tools/check_version.sh). A successful build is tagged v<versionName> and published as a
+# GitHub release with the APK.
+name: APK
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: apk
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  NDK_VERSION: 27.2.12479018
+  CMAKE_VERSION: 4.5.1
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the version check reads earlier tags
+
+      - name: Version bumped?
+        id: version
+        run: tools/check_version.sh
+
+      - name: Free disk space (the native deps take ~12 GB to build)
+        uses: jlumbroso/free-disk-space@main
+        with:
+          android: false
+          tool-cache: false
+
+      - name: OrcaSlicer submodule
+        run: git submodule update --init --depth 1 native/OrcaSlicer
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Android SDK, NDK and CMake
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.1" "ndk;$NDK_VERSION" >/dev/null
+          pip install --user "cmake==$CMAKE_VERSION" ninja
+          sudo apt-get install -y ccache
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+
+      - name: Deps key
+        id: deps
+        run: echo "key=deps-$(git rev-parse HEAD:native/OrcaSlicer)-${{ hashFiles('native/build-deps.sh', 'native/patches/**', 'native/android-arm64.toolchain.cmake') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Native deps cache
+        id: deps-cache
+        uses: actions/cache@v4
+        with:
+          path: native/OrcaSlicer/deps/build-android/OrcaSlicer_dep/usr/local
+          key: ${{ steps.deps.outputs.key }}
+
+      - name: Build native deps (first run or after a deps change: hours)
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        run: |
+          native/build-deps.sh
+          # Keep only the installed prefix: the build trees fill the disk.
+          find native/OrcaSlicer/deps/build-android -mindepth 1 -maxdepth 1 ! -name OrcaSlicer_dep -exec rm -rf {} +
+
+      - name: Apply Orca patches
+        run: |
+          for p in native/patches/*.patch; do
+            git -C native/OrcaSlicer apply -R --check "../patches/$(basename "$p")" 2>/dev/null || git -C native/OrcaSlicer apply "../patches/$(basename "$p")"
+          done
+
+      - name: Compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ github.sha }}
+          restore-keys: ccache-
+
+      - name: Signing key
+        env:
+          DEBUG_KEYSTORE: ${{ secrets.DEBUG_KEYSTORE }}
+        run: |
+          # The same debug key on every build, so a new APK installs over the last one. Without the secret, the
+          # runner makes a throwaway key and the APK will not update an existing install.
+          if [ -n "$DEBUG_KEYSTORE" ]; then mkdir -p ~/.android && echo "$DEBUG_KEYSTORE" | base64 -d > ~/.android/debug.keystore
+          else echo "::warning::No DEBUG_KEYSTORE secret: this APK is signed with a throwaway key."; fi
+
+      - name: Build APK
+        env:
+          CCACHE: ccache
+          CCACHE_DIR: ~/.cache/ccache
+          CCACHE_MAXSIZE: 3G
+          CCACHE_BASEDIR: ${{ github.workspace }}
+        run: |
+          export CCACHE_DIR="$HOME/.cache/ccache"
+          make debug
+          ccache -s | tail -5
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OrcaDroid-${{ steps.version.outputs.name }}
+          path: dist/*.apk
+
+      - name: Tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v${{ steps.version.outputs.name }}" dist/*.apk --target "$GITHUB_SHA" --title "OrcaDroid ${{ steps.version.outputs.name }}" --generate-notes

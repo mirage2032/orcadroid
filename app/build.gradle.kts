@@ -67,6 +67,8 @@ android {
             cmake {
                 // Slicing at -O0 is unusably slow: build the native core optimized in every variant.
                 arguments += listOf("-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release")
+                // CI: compiler cache, so a push does not rebuild all of libslic3r.
+                System.getenv("CCACHE")?.let { arguments += listOf("-DCMAKE_C_COMPILER_LAUNCHER=$it", "-DCMAKE_CXX_COMPILER_LAUNCHER=$it") }
                 targets += "orcadroid"
             }
         }
