@@ -139,7 +139,9 @@ class MainActivity : ComponentActivity() {
     /** Prepare, Preview or Device (Orca's top tabs). */
     private var tab by mutableIntStateOf(TAB_PREPARE)
     // Orca's Collapse sidebar (Shift+Tab, or the button at the sidebar's edge): the 3D view takes the whole width.
+    // Kept across runs, as Orca's app config keeps the collapsed sidebar.
     private var sidebarOpen by mutableStateOf(true)
+    private fun toggleSidebar() { sidebarOpen = !sidebarOpen; prefs.edit().putBoolean("sidebar_open", sidebarOpen).apply() }
     /** Orca's Simple/Advanced/Expert mode (index into MODES). */
     private var mode by mutableIntStateOf(0)
     /** Bumped when presets are switched, so settings panels reload their values. */
@@ -174,6 +176,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge() // status bar icons follow the light theme instead of white on white
         super.onCreate(savedInstanceState)
+        sidebarOpen = prefs.getBoolean("sidebar_open", true)
         Native.init(filesDir.absolutePath, cacheDir.absolutePath, File(filesDir, "resources").absolutePath)
         val renderer = ModelRenderer().apply { meshSource = { Native.getMesh(it) }; overlaySource = { Native.getVolumeOverlay(it) } }
         scene = Scene(renderer) { if (::view.isInitialized) view.requestRender() }
@@ -1179,7 +1182,7 @@ class MainActivity : ComponentActivity() {
                 KeyEvent.KEYCODE_V -> { if (copied in 0 until scene.objectCount) scene.reload(select = Native.duplicateObject(copied)); true }
                 else -> false
             }
-            keyCode == KeyEvent.KEYCODE_TAB && event.isShiftPressed -> { sidebarOpen = !sidebarOpen; true }
+            keyCode == KeyEvent.KEYCODE_TAB && event.isShiftPressed -> { toggleSidebar(); true }
             keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL -> { if (scene.group.isNotEmpty()) scene.deleteGroup() else scene.deleteSelected(); true }
             keyCode == KeyEvent.KEYCODE_A && event.isShiftPressed && scene.group.isNotEmpty() -> { status = scene.arrangeGroup(); true } // Arrange selection
             keyCode == KeyEvent.KEYCODE_A && !event.isShiftPressed -> { arrange(); true }
@@ -1348,7 +1351,7 @@ class MainActivity : ComponentActivity() {
                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 // Tabs take the leftover width on phones; File keeps its one line.
                 if (wide && tab != TAB_DEVICE) LineIconButton(if (sidebarOpen) LineIcons.ChevronLeft else LineIcons.ChevronRight,
-                    if (sidebarOpen) "Collapse sidebar" else "Expand sidebar") { sidebarOpen = !sidebarOpen }
+                    if (sidebarOpen) "Collapse sidebar" else "Expand sidebar") { toggleSidebar() }
                 PillTabs(listOf("Prepare", "Preview", "Device"), tab, if (wide) Modifier else Modifier.weight(1f), fill = !wide) { tab = it }
                 if (wide) Spacer(Modifier.weight(1f))
                 FileMenu()
