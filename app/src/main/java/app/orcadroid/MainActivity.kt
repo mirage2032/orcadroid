@@ -99,6 +99,9 @@ class MainActivity : ComponentActivity() {
 
     /** Selected printer, filament and process names, by Native.PRINTER/FILAMENT/PROCESS; null before a printer is chosen. */
     private var presetNames by mutableStateOf(arrayOfNulls<String>(3))
+    /** Orca's filament list (filament 1 = presetNames[FILAMENT]). */
+    private var filaments by mutableStateOf(listOf<Filament>())
+    private var colourFor by mutableStateOf(-1)
     private var picker by mutableStateOf<Picker?>(null)
     private var status by mutableStateOf("")
     private var busy by mutableStateOf(false)
@@ -230,9 +233,16 @@ class MainActivity : ComponentActivity() {
         if (vendor != null)
             prefs.edit().apply { for (t in 0..2) Native.restorableName(t).takeIf { it.isNotEmpty() }?.let { putString(presetKeys[t], it) } }.apply()
         dirty = IntArray(3) { Native.dirtyCount(it) }
+        filaments = readFilaments()
         settingsRevision++
         scene.changed()
         scene.refreshBed()
+    }
+
+    /** After an edit of the filament list: re-read it; the slice is out of date. */
+    private fun filamentsChanged() {
+        filaments = readFilaments()
+        scene.changed()
     }
 
     /** Orca's suggestion for a copy: user presets keep their name, system ones lose the "@Vendor" tail. */
@@ -1118,6 +1128,12 @@ class MainActivity : ComponentActivity() {
         val previewing = tab == TAB_PREVIEW && plateSliced
         // A plate sliced earlier shows its own result again (the preview holds one at a time).
         androidx.compose.runtime.LaunchedEffect(scene.currentPlate, plateSliced) { if (plateSliced) Native.showPlateResult(scene.currentPlate) }
+        // Objects in their filament's colour (shortcut: a part on another filament is drawn in its object's colour).
+        androidx.compose.runtime.LaunchedEffect(scene.revision, filaments) {
+            val cols = filaments.map { hexColour(it.colour).let { c -> floatArrayOf(c.red, c.green, c.blue) } }
+            scene.renderer.objectColors = runCatching { readObjectList() }.getOrDefault(emptyList()).map { cols.getOrNull(it.extruder - 1) ?: floatArrayOf(0.95f, 0.55f, 0.15f) }
+            view.requestRender()
+        }
         androidx.compose.runtime.SideEffect {
             if (scene.renderer.preview != previewing) {
                 scene.renderer.preview = previewing
@@ -1344,7 +1360,36 @@ class MainActivity : ComponentActivity() {
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp)) {
                 PresetRow("Printer", presetNames[Native.PRINTER] ?: "Choose…", Native.PRINTER, !busy, ::pickPrinter)
-                presetNames[Native.FILAMENT]?.let { PresetRow("Filament", it, Native.FILAMENT, !busy) { pickPreset(Native.FILAMENT, "Filament") } }
+                if (presetNames[Native.FILAMENT] != null) FilamentList()
+            }
+        }
+        if (colourFor >= 0) ColourDialog(filaments.getOrNull(colourFor)?.colour.orEmpty(), onDismiss = { colourFor = -1 }) { hex ->
+            Native.setFilamentColour(colourFor, hex); filamentsChanged()
+        }
+    }
+
+    /**
+     * Orca's sidebar Filament section: one row per filament (colour, preset), "+" adds one and "✕" removes it.
+     * shortcut: only filament 1's settings are editable (Edit); the others use their presets as saved.
+     */
+    @Composable
+    private fun FilamentList() {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Filament", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+            TextButton(enabled = !busy, onClick = { Native.addFilament(); filamentsChanged() }) { Text("+ Add") }
+        }
+        filaments.forEachIndexed { i, f ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilamentSwatch(i, f.colour) { if (!busy) colourFor = i }
+                val name = if (i == 0) presetNames[Native.FILAMENT].orEmpty() else f.preset
+                Text(if (i == 0 && dirty[Native.FILAMENT] > 0) "$name (modified)" else name,
+                    Modifier.weight(1f).clickable(enabled = !busy) {
+                        if (i == 0) pickPreset(Native.FILAMENT, "Filament 1")
+                        else picker = Picker("Filament ${i + 1}", presetRows(Native.FILAMENT)) { n -> Native.setFilament(i, n); filamentsChanged() }
+                    }.padding(vertical = 8.dp),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.primary)
+                if (i == 0) TextButton(enabled = !busy, onClick = { settingsDialog = Native.FILAMENT }) { Text("Edit") }
+                if (filaments.size > 1) TextButton(enabled = !busy, onClick = { Native.deleteFilament(i); filamentsChanged() }) { Text("✕") }
             }
         }
     }

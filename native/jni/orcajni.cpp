@@ -6,6 +6,7 @@
 #include "libslic3r/Format/STL.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/GCode/WipeTower.hpp"
+#include "libslic3r/GCode/WipeTowerEstimate.hpp"
 #include "libslic3r/BuildVolume.hpp"
 #include "libslic3r/CutUtils.hpp"
 #include "libslic3r/Measure.hpp"
@@ -311,6 +312,15 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_canTransfer(JNIEnv *env, jc
     return to != nullptr && can_transfer(type, c, to);
 }
 
+// Filament 1's preset (Orca's first filament combo is the filament collection's selection); the list keeps the others.
+static void set_first_filament(const std::string &name)
+{
+    if (g_bundle->filament_presets.empty())
+        g_bundle->filament_presets.push_back(name);
+    else
+        g_bundle->filament_presets.front() = name;
+}
+
 /*
  * Selects a preset. Unsaved edits of the current one are dropped, or with [transfer] carried over to the new one as
  * Orca's UnsavedChangesDialog "Transfer" does (Tab::transfer_options), where can_transfer allows it.
@@ -332,8 +342,8 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_selectPreset(JNIEnv *env, j
     c->select_preset_by_name(n, true);
     if (!moved.empty())
         c->get_edited_preset().config.apply_only(edits, moved);
-    if (type == 1)
-        g_bundle->filament_presets = {n};
+    if (type == 1) // the collection's selection is filament 1 (Orca's first combo); the others keep theirs
+        set_first_filament(n);
     g_bundle->update_compatible(PresetSelectCompatibleType::Always);
     if (type == 0) {
         // Like Orca's setup wizard: a new printer gets the process and filament its profile recommends.
@@ -354,9 +364,90 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_selectPreset(JNIEnv *env, j
         pick(g_bundle->filaments, fil != nullptr && !fil->values.empty() ? fil->values.front() : std::string());
         g_bundle->update_compatible(PresetSelectCompatibleType::Always); // filaments can depend on the process
     }
-    if (type != 1)
-        g_bundle->filament_presets = {g_bundle->filaments.get_selected_preset_name()};
+    if (type != 1) {
+        set_first_filament(g_bundle->filaments.get_selected_preset_name());
+        // Filaments the new printer or process cannot use take the first one's preset, as Orca's update_compatible.
+        for (std::string &f : g_bundle->filament_presets) {
+            const Preset *p = g_bundle->filaments.find_preset(f, false);
+            if (p == nullptr || !p->is_compatible)
+                f = g_bundle->filament_presets.front();
+        }
+    }
     return JNI_TRUE;
+}
+
+// Orca's sidebar filament list: each filament as "preset\t#colour".
+JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_filaments(JNIEnv *env, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<std::string> out;
+    const auto *colors = g_bundle->project_config.option<ConfigOptionStrings>("filament_colour");
+    for (size_t i = 0; i < g_bundle->filament_presets.size(); ++i)
+        out.push_back(g_bundle->filament_presets[i] + "\t" + (colors != nullptr && i < colors->values.size() ? colors->values[i] : ""));
+    return to_java(env, out);
+}
+
+// Sidebar::add_filament: one more filament with the last one's preset and the next colour of Orca's palette.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_addFilament(JNIEnv *, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    static const char *palette[] = {"#00C1AE", "#F4E2C1", "#ED1C24", "#00FF7F", "#F26722", "#FFEB31", "#7841CE", "#115877",
+                                    "#ED1E79", "#2EBDEF", "#345B2F", "#800080", "#FA8173", "#800000", "#F7B763", "#A4C41E"};
+    static int next = 0;
+    const size_t n = g_bundle->filament_presets.size();
+    if (n >= MAXIMUM_EXTRUDER_NUMBER)
+        return;
+    g_bundle->set_num_filaments(unsigned(n + 1), palette[next++ % 16]);
+}
+
+// Sidebar::delete_filament: objects and parts on it go to filament 1, those after it move down one.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_deleteFilament(JNIEnv *, jclass, jint idx)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_bundle->filament_presets.size() <= 1 || idx < 0 || size_t(idx) >= g_bundle->filament_presets.size())
+        return;
+    push_undo();
+    g_bundle->update_num_filaments(unsigned(idx));
+    auto remap = [idx](ModelConfigObject &config) {
+        if (const ConfigOption *opt = config.option("extruder")) {
+            const int e = opt->getInt(); // 1-based, 0 = inherit
+            if (e == idx + 1)
+                config.set_key_value("extruder", new ConfigOptionInt(1));
+            else if (e > idx + 1)
+                config.set_key_value("extruder", new ConfigOptionInt(e - 1));
+        }
+    };
+    for (ModelObject *mo : g_model.objects) {
+        remap(mo->config);
+        for (ModelVolume *mv : mo->volumes)
+            remap(mv->config);
+    }
+}
+
+// Sets filament idx's preset, with that preset's colour as Orca's combo does (default_filament_colour).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_setFilament(JNIEnv *env, jclass, jint idx, jstring jname)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const std::string name = to_string(env, jname);
+    const Preset *p = g_bundle->filaments.find_preset(name, false);
+    if (p == nullptr || idx < 0 || size_t(idx) >= g_bundle->filament_presets.size())
+        return;
+    g_bundle->set_filament_preset(size_t(idx), name);
+    const std::string col = p->config.opt_string("default_filament_colour", 0u);
+    auto *colors = g_bundle->project_config.option<ConfigOptionStrings>("filament_colour");
+    if (!col.empty() && colors != nullptr && size_t(idx) < colors->values.size())
+        colors->values[idx] = col;
+}
+
+// A filament's colour, "#RRGGBB" (Orca's colour picker next to the combo).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_setFilamentColour(JNIEnv *env, jclass, jint idx, jstring col)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    auto *colors = g_bundle->project_config.option<ConfigOptionStrings>("filament_colour");
+    if (colors != nullptr && idx >= 0 && size_t(idx) < colors->values.size())
+        colors->values[idx] = to_string(env, col);
+    if (auto *multi = g_bundle->project_config.option<ConfigOptionStrings>("filament_multi_colour"); multi != nullptr && size_t(idx) < multi->values.size())
+        multi->values[idx] = to_string(env, col);
 }
 
 // System presets of a type compatible with the selected printer (and process, for filaments); selected one first.
@@ -975,6 +1066,38 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_saveProject(JNIEnv *env, jclass
 // Each plate's last slice, for its preview when the plate is shown again (Orca keeps a result per PartPlate).
 static std::map<int, std::pair<std::shared_ptr<GCodeProcessorResult>, std::vector<std::string>>> g_plate_results;
 
+// PartPlateList::set_default_wipe_tower_pos_for_plate (GUI code there): the prime tower at Orca's default corner (back
+// right; back left for i3 printers), pulled inside the bed by the estimated tower and its brim plus 15 mm.
+// shortcut: recomputed for the plate on each slice, as the tower cannot be dragged here yet.
+static void default_wipe_tower_pos(DynamicPrintConfig &config)
+{
+    const auto *structure = config.option<ConfigOptionEnum<PrinterStructure>>("printer_structure");
+    double x = structure != nullptr && structure->value == PrinterStructure::psI3 ? 0. : 165.;
+    double y = 250.;
+    const BoundingBoxf bed = bed_box();
+    double max_height = 0., layer_height = config.opt_float("layer_height");
+    for (size_t o = 0; o < g_model.objects.size(); ++o) {
+        const ModelObject &mo = *g_model.objects[o];
+        for (size_t i = 0; i < mo.instances.size(); ++i)
+            if (plate_of(bed, mo, i) == g_current_plate) {
+                max_height = std::max(max_height, mo.instance_convex_hull_bounding_box(i, true).size().z());
+                if (const ConfigOption *lh = mo.config.option("layer_height"))
+                    layer_height = std::min(layer_height, lh->getFloat());
+            }
+    }
+    // As Orca's init_pos: sized for two filaments.
+    const WipeTowerFootprint fp = estimate_wipe_tower_footprint(config, resolve_wipe_tower_type(config), {0u, 1u}, layer_height, max_height);
+    const double w = fp.width > 0. ? fp.width : config.opt_float("prime_tower_width"), d = fp.depth > 0. ? fp.depth : w;
+    const double margin = WIPE_TOWER_AUTO_MARGIN + fp.brim_width;
+    const double max_x = bed.size().x(), max_y = bed.size().y();
+    if (x + margin + w > max_x) x = max_x - w - margin; else if (x < margin) x = margin;
+    if (y + margin + d > max_y) y = max_y - d - margin; else if (y < margin) y = margin;
+    Polygons shape{Polygon::new_scale(config.option<ConfigOptionPoints>("printable_area")->values)};
+    const Vec2f move = WipeTower::move_box_inside_polygon(BoundingBox(Point::new_scale(x, y), Point::new_scale(x + w, y + d)), shape, scaled<coord_t>(margin));
+    config.set_key_value("wipe_tower_x", new ConfigOptionFloats{x + move.x()});
+    config.set_key_value("wipe_tower_y", new ConfigOptionFloats{y + move.y()});
+}
+
 // Slices the loaded model with the selected presets and writes G-code to outPath.
 // Returns "layers=<n> seconds=<estimated print time>".
 JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, jstring outPath)
@@ -992,6 +1115,8 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
             sync_plate_settings();
             plate = g_current_plate;
             config.apply(g_plate_configs[g_current_plate]); // BackgroundSlicingProcess::apply: the plate's settings win
+            if (g_bundle->filament_presets.size() > 1)
+                default_wipe_tower_pos(config);
             // Orca slices the current plate: instances outside its area are left out, G-code is relative to it.
             const Vec2d o = plate_origin(bed_box(), g_current_plate);
             Pointfs shape = config.option<ConfigOptionPoints>("printable_area")->values;
@@ -2954,6 +3079,7 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_setInstanceMatrix(JNIEnv
 
 // Orca's object list: per object "object\t<name>\t<instances>\t<setting overrides>", followed by one
 // "volume\t<ModelVolumeType>\t<name>\t<setting overrides>\t<1 if text / SVG>" per part, modifier or negative volume.
+// Each row ends with its filament ("extruder", 1-based; a volume's 0 follows the object, an object's 0 is filament 1).
 // Setting overrides Orca lists under an object or volume; the filament ("extruder") shows in its own column there.
 static size_t overrides(const ModelConfig &config) { return config.size() - (config.has("extruder") ? 1 : 0); }
 
@@ -2964,12 +3090,25 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_objectList(JNIEnv *env,
     for (const ModelObject *mo : g_model.objects) {
         const bool printable = mo->printable && std::any_of(mo->instances.begin(), mo->instances.end(), [](const ModelInstance *i) { return i->printable; });
         rows.push_back("object\t" + one_line(mo->name) + '\t' + std::to_string(mo->instances.size()) + '\t' + std::to_string(overrides(mo->config)) +
-                       '\t' + (printable ? "1" : "0"));
+                       '\t' + (printable ? "1" : "0") + '\t' + std::to_string(std::max(1, mo->config.has("extruder") ? mo->config.extruder() : 1)));
         for (const ModelVolume *mv : mo->volumes)
             rows.push_back("volume\t" + std::to_string(int(mv->type())) + '\t' + one_line(mv->name) + '\t' + std::to_string(overrides(mv->config)) +
-                           (mv->is_text() || mv->is_svg() ? "\t1" : "\t0"));
+                           (mv->is_text() || mv->is_svg() ? "\t1" : "\t0") + '\t' + std::to_string(mv->config.has("extruder") ? mv->config.extruder() : 0));
     }
     return to_java(env, rows);
+}
+
+// Orca's object list filament column: the object's (vol -1) or a part's filament, 1-based (0: a part follows the object).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_setExtruder(JNIEnv *env, jclass, jint obj, jint vol, jint extruder)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size())
+        return throw_java(env, "Bad object index");
+    ModelObject &mo = *g_model.objects[obj];
+    if (vol >= int(mo.volumes.size()))
+        return throw_java(env, "Bad part index");
+    push_undo();
+    (vol < 0 ? mo.config : mo.volumes[vol]->config).set_key_value("extruder", new ConfigOptionInt(vol < 0 ? std::max(1, int(extruder)) : int(extruder)));
 }
 
 // Orca's object menu Printable (ObjectList::toggle_printable_state): every instance of the object. Slicing leaves

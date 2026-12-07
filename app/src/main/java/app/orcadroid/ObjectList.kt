@@ -26,8 +26,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /** One row of Orca's object list. */
-data class ListedObject(val name: String, val instances: Int, val overrides: Int, val volumes: List<ListedVolume>, val printable: Boolean = true)
-data class ListedVolume(val type: Int, val name: String, val overrides: Int, val emboss: Boolean = false)
+data class ListedObject(val name: String, val instances: Int, val overrides: Int, val volumes: List<ListedVolume>, val printable: Boolean = true,
+                        val extruder: Int = 1)
+data class ListedVolume(val type: Int, val name: String, val overrides: Int, val emboss: Boolean = false, val extruder: Int = 0)
 
 /** Orca's ModelVolumeType names, as its object list shows them. */
 private fun volumeKind(type: Int) = when (type) {
@@ -46,8 +47,8 @@ fun readObjectList(): List<ListedObject> {
         val f = row.split('\t')
         if (f[0] == "object") {
             volumes = mutableListOf()
-            out += ListedObject(f[1], f[2].toInt(), f[3].toInt(), volumes, f.getOrNull(4) != "0")
-        } else volumes += ListedVolume(f[1].toInt(), f[2], f[3].toInt(), f.getOrNull(4) == "1")
+            out += ListedObject(f[1], f[2].toInt(), f[3].toInt(), volumes, f.getOrNull(4) != "0", f.getOrNull(5)?.toIntOrNull() ?: 1)
+        } else volumes += ListedVolume(f[1].toInt(), f[2], f[3].toInt(), f.getOrNull(4) == "1", f.getOrNull(5)?.toIntOrNull() ?: 0)
     }
     return out
 }
@@ -61,6 +62,7 @@ fun ObjectList(scene: Scene, enabled: Boolean) {
     val context = androidx.compose.ui.platform.LocalContext.current
     // Re-read on every model change.
     val objects = remember(scene.revision, scene.objectCount) { readObjectList() }
+    val filaments = remember(scene.revision) { readFilaments() }
     var renaming by remember { mutableIntStateOf(-1) }
     // Selected part/modifier of the selected object (Orca selects volumes in its list), -1 for the object itself.
     var volume by remember(scene.selected) { mutableIntStateOf(-1) }
@@ -100,6 +102,9 @@ fun ObjectList(scene: Scene, enabled: Boolean) {
                     if (o.instances > 1) Text("×${o.instances}", style = MaterialTheme.typography.labelMedium)
                     if (o.overrides > 0) Text("  ${o.overrides} setting(s)", style = MaterialTheme.typography.labelMedium)
                     if (!o.printable) Text("  not printable", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
+                    if (filaments.size > 1) FilamentChoice(filaments, o.extruder, false, enabled) {
+                        error = runCatching { Native.setExtruder(i, -1, it); scene.changed() }.exceptionOrNull()?.message
+                    }
                     if (selected) {
                         TextButton(enabled = enabled, onClick = { renaming = i }) { Text("Rename") }
                         AddVolumeMenu(enabled, onRanges = {
@@ -122,6 +127,10 @@ fun ObjectList(scene: Scene, enabled: Boolean) {
                         Text("${volumeKind(v.type)}: ${v.name}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (v.overrides > 0) Text("${v.overrides} setting(s)", style = MaterialTheme.typography.labelSmall)
+                        // Parts and modifiers print with a filament; negative and support volumes have none (Orca).
+                        if (filaments.size > 1 && (v.type == 0 || v.type == 2)) FilamentChoice(filaments, v.extruder, true, enabled) {
+                            error = runCatching { Native.setExtruder(i, vi, it); scene.changed() }.exceptionOrNull()?.message
+                        }
                         // Orca's "Change type": Part, Negative Part, Modifier, and the support volumes except for text / SVG.
                         if (on) Box {
                             var open by remember { mutableStateOf(false) }
@@ -175,6 +184,23 @@ fun ObjectList(scene: Scene, enabled: Boolean) {
 }
 
 /** Orca's object menu entries that add volumes: type (ModelVolumeType), then the shape. */
+/** Orca's object list filament column: the swatch, tapped for the list of filaments ("Default" follows the object). */
+@Composable
+private fun FilamentChoice(filaments: List<Filament>, extruder: Int, part: Boolean, enabled: Boolean, onPick: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box(Modifier.padding(horizontal = 4.dp)) {
+        if (extruder == 0) TextButton(enabled = enabled, onClick = { open = true }) { Text("Default", style = MaterialTheme.typography.labelSmall) }
+        else FilamentSwatch(extruder - 1, filaments.getOrNull(extruder - 1)?.colour.orEmpty(), 24) { if (enabled) open = true }
+        DropdownMenu(open, onDismissRequest = { open = false }) {
+            if (part) DropdownMenuItem(text = { Text("Default (the object's)") }, onClick = { open = false; onPick(0) })
+            filaments.forEachIndexed { k, f ->
+                DropdownMenuItem(leadingIcon = { FilamentSwatch(k, f.colour, 24) }, text = { Text(f.preset, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    onClick = { open = false; onPick(k + 1) })
+            }
+        }
+    }
+}
+
 @Composable
 private fun AddVolumeMenu(enabled: Boolean, onRanges: () -> Unit, onAdd: (type: Int, shape: String) -> Unit) {
     var open by remember { mutableStateOf(false) }

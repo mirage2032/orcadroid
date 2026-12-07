@@ -155,6 +155,17 @@ object Native {
     @JvmStatic external fun snapshot()
     /** The G-code thumbnail sizes the printer asks for, as width, height pairs. */
     @JvmStatic external fun thumbnailSizes(): IntArray
+    /** Orca's filament list: each filament as "preset\t#RRGGBB" (filament 1 is the selected filament preset). */
+    @JvmStatic external fun filaments(): Array<String>
+    /** One more filament (the last one's preset, the next colour of Orca's palette). */
+    @JvmStatic external fun addFilament()
+    /** Removes filament [idx] (0-based); objects on it go to filament 1, later ones move down. */
+    @JvmStatic external fun deleteFilament(idx: Int)
+    /** Filament [idx]'s preset (idx > 0; filament 1 is selectPreset(FILAMENT)), taking the preset's colour. */
+    @JvmStatic external fun setFilament(idx: Int, name: String)
+    @JvmStatic external fun setFilamentColour(idx: Int, colour: String)
+    /** The object's (vol -1) or a part's filament, 1-based; 0 lets a part follow its object. */
+    @JvmStatic external fun setExtruder(obj: Int, vol: Int, extruder: Int)
     /** The first filament's colour, "#RRGGBB" (or ""). */
     @JvmStatic external fun filamentColour(): String
     /** RGBA renders (rows bottom first) for those sizes, used by the next slice. */

@@ -32,6 +32,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
     private val objs = ArrayList<Obj>()
     private val vbosToDelete = ArrayList<Int>()
     @Volatile var selected = -1
+    /** Each object's filament colour (RGB), as Orca draws objects; Orca's orange where unknown. */
+    @Volatile var objectColors: List<FloatArray> = emptyList()
     /** Orca's multi-selection: all selected objects when more than one, else empty. */
     @Volatile var group: Set<Int> = emptySet()
     private var copiesToDraw = emptyList<Triple<Int, Int, FloatArray>>()
@@ -512,7 +514,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
             when {
                 i in unprintable -> if (i == selected || i in group) glUniform3f(uColor, 0.8f, 0.8f, 0.8f) else glUniform3f(uColor, 0.6f, 0.6f, 0.6f)
                 i == selected || i in group -> glUniform3f(uColor, 1.0f, 0.78f, 0.45f)
-                else -> glUniform3f(uColor, 0.95f, 0.55f, 0.15f)
+                else -> objectColors.getOrNull(i)?.let { glUniform3f(uColor, it[0], it[1], it[2]) } ?: glUniform3f(uColor, 0.95f, 0.55f, 0.15f)
             }
             // As Orca's gouraud shader: what lies outside the object's plate volume is drawn a third darker.
             val vol = volumes.getOrNull(i)
