@@ -119,8 +119,8 @@ class MainActivity : ComponentActivity() {
     private var importConfigsFile: () -> Unit = {}
     private var exportConfigsFile: () -> Unit = {}
     private var saveProjectFile: () -> Unit = {}
-    /** Exports every object (-1) or one as STL, through the system's save dialog. */
-    private var exportStlFile: (Int) -> Unit = {}
+    /** Exports every object (-1) or one as STL (or DRC), through the system's save dialog. */
+    private var exportStlFile: (Int, Boolean) -> Unit = { _, _ -> }
     private var stlObject = -1
     private var copied = -1 // object index remembered by Ctrl+C
     /** Prepare, Preview or Device (Orca's top tabs). */
@@ -762,7 +762,7 @@ class MainActivity : ComponentActivity() {
                     .verticalScroll(rememberScrollState()).padding(start = 8.dp, end = 8.dp, bottom = 8.dp)) {
                     if (scene.group.isNotEmpty()) {
                         if (toolTab) GroupTransformPanel(scene, scene.gizmo) else GroupActions(scene, !busy) { status = it }
-                    } else if (toolTab) ToolPanel(pose) else ObjectActions(scene, !busy, onArrange = ::arrange, onFillBed = ::fillBed) { exportStlFile(scene.selected) }
+                    } else if (toolTab) ToolPanel(pose) else ObjectActions(scene, !busy, onArrange = ::arrange, onFillBed = ::fillBed) { exportStlFile(scene.selected, it) }
                 }
             }
         }
@@ -988,15 +988,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun exportStl(uri: Uri, obj: Int) {
+    private fun exportStl(uri: Uri, obj: Int, drc: Boolean) {
+        val ext = if (drc) "drc" else "stl"
         lifecycleScope.launch {
             status = withContext(Dispatchers.IO) {
                 runCatching {
-                    val tmp = File(cacheDir, "export.stl")
-                    Native.exportStl(tmp.path, obj)
+                    val tmp = File(cacheDir, "export.$ext")
+                    Native.exportStl(tmp.path, obj, drc)
                     contentResolver.openOutputStream(uri)!!.use { out -> tmp.inputStream().use { it.copyTo(out) } }
                     tmp.delete()
-                    "Exported $modelName.stl"
+                    "Exported $modelName.$ext"
                 }.getOrElse { "Export failed: ${it.message}" }
             }
         }
@@ -1102,12 +1103,15 @@ class MainActivity : ComponentActivity() {
         }
         saveProjectFile = { if (!busy && scene.objectCount > 0) saveProjectDocument.launch("$modelName.3mf") }
         val stlDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("model/stl")) { uri ->
-            if (uri != null) exportStl(uri, stlObject)
+            if (uri != null) exportStl(uri, stlObject, false)
         }
-        exportStlFile = { obj ->
+        val drcDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+            if (uri != null) exportStl(uri, stlObject, true)
+        }
+        exportStlFile = { obj, drc ->
             stlObject = obj
             val name = if (obj >= 0) readObjectList().getOrNull(obj)?.name?.substringBeforeLast('.') ?: modelName else modelName
-            if (!busy && scene.objectCount > 0) stlDocument.launch("$name.stl")
+            if (!busy && scene.objectCount > 0) if (drc) drcDocument.launch("$name.drc") else stlDocument.launch("$name.stl")
         }
         val save = { saveDocument.launch(gcodeName) }
         val wide = LocalConfiguration.current.screenWidthDp >= 600
@@ -1299,7 +1303,8 @@ class MainActivity : ComponentActivity() {
                 })
                 DropdownMenuItem(text = { Text("Open…") }, onClick = { open = false; openFile() })
                 DropdownMenuItem(text = { Text("Save project…") }, enabled = scene.objectCount > 0, onClick = { open = false; saveProjectFile() })
-                DropdownMenuItem(text = { Text("Export all objects as STL…") }, enabled = scene.objectCount > 0, onClick = { open = false; exportStlFile(-1) })
+                DropdownMenuItem(text = { Text("Export all objects as STL…") }, enabled = scene.objectCount > 0, onClick = { open = false; exportStlFile(-1, false) })
+                DropdownMenuItem(text = { Text("Export all objects as one DRC…") }, enabled = scene.objectCount > 0, onClick = { open = false; exportStlFile(-1, true) })
                 DropdownMenuItem(text = { Text("Import configs…") }, enabled = presetNames[Native.PRINTER] != null,
                     onClick = { open = false; importConfigsFile() })
                 DropdownMenuItem(text = { Text("Export configs…") }, enabled = presetNames[Native.PRINTER] != null,

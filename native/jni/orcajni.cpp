@@ -25,6 +25,7 @@
 #include "libslic3r/Geometry.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/TriangleSelector.hpp"
+#include "libslic3r/Format/DRC.hpp"
 #include <queue>
 #include <set>
 #include "libslic3r/ModelArrange.hpp"
@@ -3254,7 +3255,8 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_newProject(JNIEnv *, jclass)
 // Orca's File > Export > Export all objects as STL: every instance of every object, merged, as a binary STL.
 // shortcut: Orca subtracts negative parts first (CSG); here only the positive parts are written.
 // With obj >= 0, that object only (its object menu's Export as one STL).
-JNIEXPORT void JNICALL Java_app_orcadroid_Native_exportStl(JNIEnv *env, jclass, jstring path, jint obj)
+// drc: Orca's "Export as DRC" (Draco, DRC_BITS_DEFAULT quantization as Orca's default drc_bits preference).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_exportStl(JNIEnv *env, jclass, jstring path, jint obj, jboolean drc)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     TriangleMesh all;
@@ -3275,7 +3277,8 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_exportStl(JNIEnv *env, jclass, 
             all.merge(m);
         }
     }
-    if (all.empty() || !store_stl(to_string(env, path).c_str(), &all, true))
+    const std::string file = to_string(env, path);
+    if (all.empty() || !(drc ? store_drc(file.c_str(), &all, DRC_BITS_DEFAULT) : store_stl(file.c_str(), &all, true)))
         throw_java(env, "Nothing to export or the file could not be written");
 }
 

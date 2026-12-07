@@ -2,6 +2,9 @@ package app.orcadroid
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -73,14 +76,22 @@ fun TransformPanel(scene: Scene, pose: Pose, gizmo: Int, modifier: Modifier = Mo
  * instances, drop to bed (shown sunk only, as Orca), export as STL.
  */
 @Composable
-fun ObjectActions(scene: Scene, enabled: Boolean, onArrange: () -> Unit, onFillBed: (asInstances: Boolean) -> Unit, onExportStl: () -> Unit) {
+fun ObjectActions(scene: Scene, enabled: Boolean, onArrange: () -> Unit, onFillBed: (asInstances: Boolean) -> Unit, onExport: (drc: Boolean) -> Unit) {
     var dialog by remember { mutableStateOf("") }
     val pose = scene.pose
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             SmallButton("Clone…", Modifier.weight(1f), enabled) { dialog = "clone" }
             SmallButton("Instances…", Modifier.weight(1f), enabled) { dialog = "instances" }
-            SmallButton("Export STL", Modifier.weight(1f), enabled) { onExportStl() }
+            // Orca's object menu: Export as one STL / Export as one DRC.
+            Box(Modifier.weight(1f)) {
+                var menu by remember { mutableStateOf(false) }
+                SmallButton("Export…", Modifier.fillMaxWidth(), enabled) { menu = true }
+                DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem(text = { Text("Export as STL…") }, onClick = { menu = false; onExport(false) })
+                    DropdownMenuItem(text = { Text("Export as DRC…") }, onClick = { menu = false; onExport(true) })
+                }
+            }
         }
         // Orca's "Fill bed with copies" (new objects) and "Fill bed with instances".
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
