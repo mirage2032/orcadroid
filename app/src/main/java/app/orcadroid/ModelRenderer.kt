@@ -41,6 +41,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
     @Volatile var cutKeep = true to true
     /** Measure tool: corners of the face touched last (x y z each), ringed so a finger can aim at them. */
     @Volatile var measureCorners = FloatArray(0)
+    /** Measure tool: the feature a long-press would pick, drawn in yellow while aiming. */
+    @Volatile var measureHover: FloatArray? = null
     /** On-screen radius of those rings, in pixels. */
     @Volatile var markerPx = 30f
     /** Printable height (printable_height): with the plate areas, the box outside of which objects are drawn darker. */
@@ -674,8 +676,9 @@ class ModelRenderer : GLSurfaceView.Renderer {
                 if (len < 1e-4f) return
                 draw(frame(FloatArray(3) { (a[it] + b[it]) / 2 }, FloatArray(3) { d[it] / len }, len, w), cubeVertices)
             }
-            features.forEachIndexed { i, f ->
-                val col = colors[i]
+            val hover = measureHover
+            (features + listOfNotNull(hover)).forEachIndexed { i, f ->
+                val col = if (f === hover) floatArrayOf(1f, 0.85f, 0.1f) else colors[i]
                 glUniform3f(uColor, col[0], col[1], col[2])
                 val p1 = f.copyOfRange(1, 4)
                 val p2 = f.copyOfRange(4, 7)

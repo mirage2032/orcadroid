@@ -27,7 +27,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
     private val renderer = scene.renderer
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
 
-    private enum class Mode { NONE, ORBIT, PAN, DRAG_OBJECT, DRAG_AXIS, DRAG_ROTATE, DRAG_SCALE, DRAG_CUT, TWO_FINGER }
+    private enum class Mode { NONE, ORBIT, PAN, DRAG_OBJECT, DRAG_AXIS, DRAG_ROTATE, DRAG_SCALE, DRAG_CUT, TWO_FINGER, AIM }
 
     private var mode = Mode.NONE
     private var lastX = 0f
@@ -68,6 +68,13 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
 
         override fun onLongPress(e: MotionEvent) {
             if (moved || renderer.preview) return
+            // Measure: hold, slide onto a corner or edge (highlighted as it would be picked), lift to pick it.
+            if (renderer.gizmo == GIZMO_MEASURE && scene.selected >= 0) {
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                mode = Mode.AIM
+                scene.measureAim(e.x, e.y)
+                return
+            }
             val hit = renderer.pick(e.x, e.y)
             if (hit >= 0) {
                 performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -120,12 +127,16 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 lastCy = (e.getY(0) + e.getY(1)) / 2
             }
             MotionEvent.ACTION_MOVE -> {
+                if (mode == Mode.AIM) { scene.measureAim(e.x, e.y); return true }
                 if (!moved && hypot(e.x - downX, e.y - downY) > slop) moved = true
                 if (moved) onMove(e)
                 lastX = e.x; lastY = e.y
             }
             MotionEvent.ACTION_POINTER_UP -> endGesture() // lifting one of two fingers ends the gesture
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> endGesture()
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (mode == Mode.AIM) scene.measureAimEnd(commit = e.actionMasked == MotionEvent.ACTION_UP)
+                endGesture()
+            }
         }
         return true
     }
@@ -237,7 +248,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 pan(cx - lastCx, cy - lastCy)
                 lastCx = cx; lastCy = cy
             }
-            Mode.NONE -> {}
+            Mode.NONE, Mode.AIM -> {} // aiming is handled in onTouchEvent
         }
         requestRender()
     }

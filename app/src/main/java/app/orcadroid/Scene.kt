@@ -123,8 +123,29 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         return null
     }
 
+    /** Long-press aiming: what a lift here would pick, highlighted; null hides it. */
+    private var aimed: FloatArray? = null
+    fun measureAim(px: Float, py: Float) {
+        aimed = measurePick(px, py).takeIf { it.isNotEmpty() }
+        renderer.measureHover = aimed
+        redraw()
+    }
+    fun measureAimEnd(commit: Boolean) {
+        val f = aimed
+        aimed = null
+        renderer.measureHover = null
+        if (commit && f != null) addMeasureFeature(f) else redraw()
+    }
+
     /** Orca's measure selection: the first tap picks feature 1, the second feature 2, a third starts over. */
     fun measureTap(px: Float, py: Float) {
+        val f = measurePick(px, py)
+        if (f.isEmpty()) { redraw(); return }
+        addMeasureFeature(f)
+    }
+
+    /** The feature a tap at px, py picks (with touch snapping); empty for none. Updates the corner rings. */
+    private fun measurePick(px: Float, py: Float): FloatArray {
         val (o, d) = renderer.ray(px, py)
         val fresh = Native.measureCandidates(o[0], o[1], o[2], d[0], d[1], d[2])
         // The last face's targets also catch a tap just off the object, at a corner on its outline.
@@ -133,7 +154,10 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
             measureSnap = fresh
             renderer.measureCorners = (0 until fresh.size / 12).filter { fresh[12 * it] == 1f }.flatMap { fresh.copyOfRange(12 * it + 1, 12 * it + 4).toList() }.toFloatArray()
         }
-        if (f.isEmpty()) { redraw(); return }
+        return f
+    }
+
+    private fun addMeasureFeature(f: FloatArray) {
         measureFeatures = if (measureFeatures.size >= 2) listOf(f) else measureFeatures + listOf(f)
         measureResult = if (measureFeatures.size == 2) Native.measure(measureFeatures[0], measureFeatures[1]) else null
         renderer.setMeasure(measureFeatures, measureResult)
