@@ -77,10 +77,15 @@ private fun MenuIcon(name: String?) {
     androidx.compose.material3.Icon(vector, null, Modifier.size(22.dp), tint = Color.Unspecified)
 }
 
-/** Orca's colour schemes (libvgcode::EViewType ordinals), in GCodeViewer::update_by_mode's order and with its names. */
-private val VIEW_TYPES = listOf(1 to "Line Type", 2 to "Filament", 3 to "Speed", 4 to "Actual Speed", 14 to "Acceleration",
-    15 to "Jerk", 5 to "Layer Height", 6 to "Line Width", 7 to "Flow", 8 to "Actual Flow", 9 to "Layer Time", 10 to "Layer Time (log)",
-    11 to "Fan Speed", 12 to "Temperature", 13 to "Pressure Advance")
+/**
+ * Orca's colour schemes (libvgcode::EViewType ordinal, name), in its menu order: tabs.json's "view_types", which the build
+ * reads from GCodeViewer.cpp. Summary (0) is Orca's statistics panel, not a colouring.
+ */
+private var viewTypes: List<Pair<Int, String>>? = null
+private fun viewTypes(context: android.content.Context) = viewTypes ?: run {
+    val a = org.json.JSONObject(context.assets.open("tabs.json").bufferedReader().use { it.readText() }).getJSONArray("view_types")
+    (0 until a.length()).map { a.getJSONArray(it).let { t -> t.getInt(0) to t.getString(1) } }.filter { it.first != 0 }
+}.also { viewTypes = it }
 
 /** Rotates a horizontal control to vertical (swaps the layout axes), for Orca's vertical layer slider. */
 private fun Modifier.vertical() = layout { measurable, constraints ->
@@ -102,6 +107,7 @@ fun formatTime(seconds: Float): String {
 @Composable
 fun PreviewOverlay(stale: Boolean, onGl: (() -> Unit) -> Unit) {
     var state by remember { mutableStateOf(PreviewState.read()) }
+    val viewTypes = viewTypes(androidx.compose.ui.platform.LocalContext.current)
     var legend by remember { mutableStateOf(emptyList<List<String>>()) }
     var menu by remember { mutableStateOf(false) }
     var optionsMenu by remember { mutableStateOf(false) }
@@ -142,10 +148,10 @@ fun PreviewOverlay(stale: Boolean, onGl: (() -> Unit) -> Unit) {
             Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                 Box {
                     TextButton(onClick = { menu = true }, contentPadding = PaddingValues(horizontal = 4.dp)) {
-                        Text((VIEW_TYPES.firstOrNull { it.first == state.viewType }?.second ?: "Colours") + " ▾", softWrap = false)
+                        Text((viewTypes.firstOrNull { it.first == state.viewType }?.second ?: "Colours") + " ▾", softWrap = false)
                     }
                     DropdownMenu(menu, onDismissRequest = { menu = false }) {
-                        VIEW_TYPES.forEach { (t, name) ->
+                        viewTypes.forEach { (t, name) ->
                             DropdownMenuItem(text = { Text(name) }, leadingIcon = { MenuIcon(VIEW_ICONS[t]) },
                                 onClick = { menu = false; onGl { Native.previewSetViewType(t) } })
                         }

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Extracts Orca's settings layout (pages > groups > lines of option keys) from Tab.cpp into JSON.
 
-Usage: extract_tabs.py <Tab.cpp> <PublishSettings.cpp> <GUI_Factories.cpp> <out.json>
+Usage: extract_tabs.py <OrcaSlicer dir> <out.json>   (the app build runs it; see app/build.gradle.kts)
 The app shows exactly these pages, groups and lines, so the editor follows upstream when Orca is upgraded.
 Also takes the settings an object or part may override (Orca's "Add settings" menu, GUI_Factories.cpp) as
-"object_settings": {"object"|"part": {category: [[key, label], ...]}}.
+"object_settings": {"object"|"part": {category: [[key, label], ...]}}, and the Preview's colour schemes in Orca's
+order with its names (GCodeViewer.cpp) as "view_types": [[libvgcode::EViewType ordinal, name], ...].
 Self-check: run with --test.
 """
 import json, re, sys
@@ -148,6 +149,15 @@ def object_settings(src):
         merged.setdefault(c, []).extend(v)
     return {"object": by_priority(merged), "part": by_priority(part)}
 
+def view_types(viewer, types_hpp):
+    """GCodeViewer::update_by_mode's view_type_items (before the loop naming them), named by get_view_type_string."""
+    enum = braced(types_hpp, re.search(r'enum class EViewType\b', types_hpp).end())
+    ordinal = {n: i for i, n in enumerate(re.findall(r'^\s*(\w+)\s*,', strip_comments(enum), re.M))}
+    names = dict(re.findall(r'EViewType::(\w+)\)\s*return _u8L\("([^"]+)"\)', viewer))
+    items = strip_comments(viewer[viewer.index('view_type_items.clear()'):])
+    items = items[:items.index('for (')]
+    return [[ordinal[t], names[t]] for t in re.findall(r'view_type_items\.push_back\(libvgcode::EViewType::(\w+)\)', items)]
+
 def test():
     code = '''
         auto page = add_options_page(L("Quality"), "x");
@@ -179,14 +189,29 @@ def test():
     t = by_priority(t)
     assert t == {"Quality": [["bridge_density", ""], ["ironing_type", ""]],
                  "Strength": [["wall_loops", ""], ["top_shell_layers", "Top solid layers"]]}, t
+    v = view_types('''
+        if (view_type == libvgcode::EViewType::Summary) return _u8L("Summary");
+        else if (view_type == libvgcode::EViewType::Jerk)
+            return _u8L("Jerk");
+        view_type_items.clear();
+        view_type_items.push_back(libvgcode::EViewType::Jerk);
+        // view_type_items.push_back(libvgcode::EViewType::Gone);
+        view_type_items.push_back(libvgcode::EViewType::Summary);
+        for (int i = 0; i < 2; i++) {}
+        view_type_items.push_back(libvgcode::EViewType::Tool);''',
+        "enum class EViewType : uint8_t { Summary, // ORCA\n Jerk,\n Tool,\n COUNT };")
+    assert v == [[1, "Jerk"], [0, "Summary"]], v
     print("ok")
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--test"]:
         test(); sys.exit()
-    src = open(sys.argv[1], encoding="utf-8").read()
-    read_external_lists(open(sys.argv[2], encoding="utf-8").read())
+    root, out = sys.argv[1:3]
+    read = lambda path: open(f"{root}/{path}", encoding="utf-8").read()
+    src = read("src/slic3r/GUI/Tab.cpp")
+    read_external_lists(read("src/libslic3r/PublishSettings.cpp"))
     tabs = {tab: [p for f in funcs for p in parse(body(src, f))] for tab, funcs in FUNCS.items()}
-    tabs["object_settings"] = object_settings(open(sys.argv[3], encoding="utf-8").read())
-    with open(sys.argv[4], "w", encoding="utf-8") as f:
+    tabs["object_settings"] = object_settings(read("src/slic3r/GUI/GUI_Factories.cpp"))
+    tabs["view_types"] = view_types(read("src/slic3r/GUI/GCodeViewer.cpp"), read("src/libvgcode/include/Types.hpp"))
+    with open(out, "w", encoding="utf-8") as f:
         json.dump(tabs, f, indent=1)

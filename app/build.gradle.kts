@@ -6,6 +6,24 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+/**
+ * Orca's settings layout and Preview menus, read from its sources by tools/extract_tabs.py into assets/tabs.json on every
+ * build: an Orca upgrade brings its new settings, groups, icons and colour schemes without editing the app.
+ */
+abstract class OrcaLayout : DefaultTask() {
+    @get:InputFile @get:PathSensitive(PathSensitivity.RELATIVE) abstract val script: RegularFileProperty
+    /** The Orca files the script reads (for up-to-date checks); it is given their checkout root. */
+    @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE) abstract val sources: ConfigurableFileCollection
+    @get:Internal abstract val orca: DirectoryProperty
+    @get:OutputDirectory abstract val output: DirectoryProperty
+    @get:javax.inject.Inject abstract val exec: org.gradle.process.ExecOperations
+
+    @TaskAction fun extract() {
+        val out = output.get().asFile.also { it.deleteRecursively(); it.mkdirs() }
+        exec.exec { commandLine("python3", script.get().asFile.path, orca.get().asFile.path, out.resolve("tabs.json").path) }
+    }
+}
+
 /** Packs Orca's printer/filament/process profiles (JSON only, no images) and its calibration models into assets/profiles.zip. */
 abstract class ProfilesZip : DefaultTask() {
     @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val profiles: DirectoryProperty
@@ -13,6 +31,8 @@ abstract class ProfilesZip : DefaultTask() {
     @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val images: DirectoryProperty
     /** tools/extract_tabs.py's output: the settings page and group icons it names are bundled too. */
     @get:InputFile @get:PathSensitive(PathSensitivity.RELATIVE) abstract val tabs: RegularFileProperty
+    /** The app's Kotlin sources: every quoted name there that is an Orca icon gets bundled (no list to keep up). */
+    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val code: DirectoryProperty
     @get:OutputDirectory abstract val output: DirectoryProperty
 
     @TaskAction fun pack() {
@@ -32,13 +52,15 @@ abstract class ProfilesZip : DefaultTask() {
                 zip.closeEntry()
             }
         }
-        // Orca's toolbar icons, as plain assets (drawn by SvgIcons).
-        val icons = listOf("toolbar_move", "toolbar_rotate", "toolbar_scale", "toolbar_flatten", "toolbar_cut", "toolbar_measure",
-            "reduce_triangles", "toolbar_meshboolean", "toolbar_text", "svg_part", "toolbar_brimears", "toolbar_arrange",
-            "toolbar_orient", "topbar_undo", "topbar_redo", "cog", "toolbar_open", "split_objects", "split_parts", "instance_add",
-            "instance_remove", "menu_mirror_x", "menu_mirror_y", "menu_mirror_z", "custom-gcode_quality", "custom-gcode_time",
-            "menu_filament", "custom-gcode_motion", "retraction", "custom-gcode_filament", "im_gcode_pause", "im_gcode_custom",
-            "toolbar_add_plate", "align_x_center", "add_copies")
+        // Orca's icons, as plain assets (drawn by SvgIcons): those the app's code names, as "toolbar_move" or "cog".
+        val img = images.get().asFile
+        // A template like "menu_mirror_${axis}" takes every icon starting with its fixed part.
+        val quoted = Regex("\"([A-Za-z0-9_-]+)(\"|\\$\\{)")
+        val svgs = img.list()!!.filter { it.endsWith(".svg") }.map { it.removeSuffix(".svg") }
+        val icons = code.get().asFile.walkTopDown().filter { it.extension == "kt" }
+            .flatMap { f -> quoted.findAll(f.readText()) }
+            .flatMap { m -> if (m.groupValues[2] == "\"") listOf(m.groupValues[1]) else svgs.filter { it.startsWith(m.groupValues[1]) && !it.endsWith("_dark") } }
+            .toList()
         out.resolve("icons").mkdirs()
         val tabIcons = Regex("\"icon\": \"([^\"]+)\"").findAll(tabs.get().asFile.readText()).map { it.groupValues[1] }
         (icons + tabIcons).distinct().map { images.get().asFile.resolve("$it.svg") }.filter { it.exists() }
@@ -49,11 +71,21 @@ abstract class ProfilesZip : DefaultTask() {
     }
 }
 
+val orcaLayout = tasks.register<OrcaLayout>("orcaLayout") {
+    val orcaDir = rootProject.layout.projectDirectory.dir("native/OrcaSlicer")
+    script.set(rootProject.layout.projectDirectory.file("tools/extract_tabs.py"))
+    orca.set(orcaDir)
+    sources.from(listOf("src/slic3r/GUI/Tab.cpp", "src/libslic3r/PublishSettings.cpp", "src/slic3r/GUI/GUI_Factories.cpp",
+        "src/slic3r/GUI/GCodeViewer.cpp", "src/libvgcode/include/Types.hpp").map { orcaDir.file(it) })
+    output.set(layout.buildDirectory.dir("generated/orcaLayout"))
+}
+
 val profilesZip = tasks.register<ProfilesZip>("profilesZip") {
     profiles.set(rootProject.layout.projectDirectory.dir("native/OrcaSlicer/resources/profiles"))
     calib.set(rootProject.layout.projectDirectory.dir("native/OrcaSlicer/resources/calib"))
     images.set(rootProject.layout.projectDirectory.dir("native/OrcaSlicer/resources/images"))
-    tabs.set(layout.projectDirectory.file("src/main/assets/tabs.json"))
+    tabs.set(orcaLayout.flatMap { it.output.file("tabs.json") })
+    code.set(layout.projectDirectory.dir("src/main/java"))
 }
 
 android {
@@ -100,7 +132,10 @@ android {
 }
 
 androidComponents {
-    onVariants { variant -> variant.sources.assets?.addGeneratedSourceDirectory(profilesZip, ProfilesZip::output) }
+    onVariants { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(profilesZip, ProfilesZip::output)
+        variant.sources.assets?.addGeneratedSourceDirectory(orcaLayout, OrcaLayout::output)
+    }
 }
 
 dependencies {
