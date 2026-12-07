@@ -38,6 +38,10 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     var frame by mutableIntStateOf(0)
     var revision by mutableIntStateOf(0)
         private set
+    /** Plate switches bump [revision] (the view changes) but leave every plate's slice valid. */
+    private var plateSwitches = 0
+    /** Changes that make slices stale: [revision] without plate switches. */
+    val editRevision get() = revision - plateSwitches
 
     /** Steps available on the undo and redo stacks. */
     var undoSteps by mutableStateOf(0 to 0)
@@ -513,6 +517,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         Native.selectPlate(plate)
         refreshBed()
         if (frame) frameCurrentPlate()
+        plateSwitches++
         revision++
     }
 

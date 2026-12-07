@@ -88,7 +88,10 @@ class MainActivity : ComponentActivity() {
     private lateinit var startup: Job
     private val prefs by lazy { getSharedPreferences("presets", MODE_PRIVATE) }
     private val presetKeys = listOf("printer", "filament", "process")
-    private val gcodeFile get() = File(cacheDir, "plate.gcode")
+    /** Saved / uploaded G-code name: with the plate number when there are several, as Orca's "_plate_2". */
+    private val gcodeName get() = if (scene.plateCount > 1) "${modelName}_plate_${scene.currentPlate + 1}.gcode" else "$modelName.gcode"
+    /** The current plate's G-code: each plate keeps its own slice, as in Orca. */
+    private val gcodeFile get() = File(cacheDir, "plate_${scene.currentPlate + 1}.gcode")
 
     /** Selected printer, filament and process names, by Native.PRINTER/FILAMENT/PROCESS; null before a printer is chosen. */
     private var presetNames by mutableStateOf(arrayOfNulls<String>(3))
@@ -98,7 +101,9 @@ class MainActivity : ComponentActivity() {
     /** Running slice: percent and Orca's step text; null when not slicing. */
     private var progress by mutableStateOf<Pair<Int, String>?>(null)
     /** Scene revision the G-code in cache/plate.gcode was sliced from; -1 for none. */
-    private var slicedRevision by mutableStateOf(-1)
+    /** Per plate, the [Scene.editRevision] its G-code was sliced at; stale once the model changes. */
+    private val slicedAt = androidx.compose.runtime.mutableStateMapOf<Int, Int>()
+    private val plateSliced get() = slicedAt[scene.currentPlate] == scene.editRevision
     private var modelName = "plate"
     private var sendDialog by mutableStateOf(false)
     private var connectionDialog by mutableStateOf(false)
@@ -179,7 +184,7 @@ class MainActivity : ComponentActivity() {
         // without the picker or taps, for adb testing on devices nobody may tap remotely.
         val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         intent.getStringExtra("model")?.takeIf { debuggable }?.let { path ->
-            load(then = if (intent.getBooleanExtra("slice", false)) ::slice else null) { File(path) }
+            load(then = if (intent.getBooleanExtra("slice", false)) ({ slice() }) else null) { File(path) }
         }
     }
 
@@ -568,6 +573,8 @@ class MainActivity : ComponentActivity() {
                         modelJob("Orienting…") { Native.orient(-2); "Oriented" } })
                     DropdownMenuItem(text = { Text("Delete all objects on the current plate") }, onClick = { open = false
                         Native.deletePlateObjects(); scene.clearMeasure(); scene.reload() })
+                    if (scene.plateCount > 1) DropdownMenuItem(text = { Text("Slice all plates") }, enabled = canSlice,
+                        onClick = { open = false; slice(all = true) })
                     DropdownMenuItem(text = { Text("Plate settings…") }, onClick = { open = false; plateSettingsOpen = true })
                     if (scene.plateCount > 1) DropdownMenuItem(text = { Text("Remove the selected plate") },
                         onClick = { open = false; scene.deletePlate(scene.currentPlate) })
@@ -717,7 +724,7 @@ class MainActivity : ComponentActivity() {
             FilledTonalButton(enabled = canSend, onClick = { if (moonrakerUrl.isBlank()) connectionDialog = true else sendDialog = true },
                 modifier = Modifier.height(48.dp), contentPadding = pad) { Text("Send") }
         }
-        Button(enabled = canSlice, onClick = ::slice, modifier = Modifier.height(48.dp), contentPadding = PaddingValues(horizontal = if (tab == TAB_PREVIEW && !wide) 20.dp else 28.dp)) {
+        Button(enabled = canSlice, onClick = { slice() }, modifier = Modifier.height(48.dp), contentPadding = PaddingValues(horizontal = if (tab == TAB_PREVIEW && !wide) 20.dp else 28.dp)) {
             Text("Slice", style = MaterialTheme.typography.titleMedium)
         }
     }
@@ -817,7 +824,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private val canSlice get() = !busy && presetNames[Native.PRINTER] != null && scene.objectCount > 0
-    private val canSend get() = !busy && slicedRevision == scene.revision
+    private val canSend get() = !busy && plateSliced
 
     /**
      * The printer's G-code thumbnails, rendered on the GL thread before slicing (Orca renders them when the export asks).
@@ -837,13 +844,16 @@ class MainActivity : ComponentActivity() {
         Native.setThumbnails(sizes, images.toTypedArray())
     }
 
-    private fun slice() {
+    /** Orca's Slice plate, or Slice all ([all]): every plate in turn, the current one last so the preview shows it. */
+    private fun slice(all: Boolean = false) {
         if (!canSlice) return
         busy = true
         status = ""
         sliceWarnings = emptyList()
         progress = 0 to "Starting"
-        val revision = scene.revision
+        val revision = scene.editRevision
+        val current = scene.currentPlate
+        val plates = if (all) (0 until scene.plateCount).filter { it != current } + current else listOf(current)
         // The slice notification needs this on Android 13+; asked once, slicing works either way.
         if (android.os.Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("asked_notifications", false)) {
             prefs.edit().putBoolean("asked_notifications", true).apply()
@@ -851,33 +861,53 @@ class MainActivity : ComponentActivity() {
         }
         SliceService.start(this)
         lifecycleScope.launch {
-            renderThumbnails()
+            var label = ""
             val poll = launch {
                 var shown = -1
                 while (isActive) {
                     val (pct, text) = Native.sliceProgress().split('\t', limit = 2)
-                    progress = (pct.toIntOrNull() ?: 0) to text
-                    if (progress!!.first != shown) { shown = progress!!.first; SliceService.update(this@MainActivity, shown, text) }
+                    progress = (pct.toIntOrNull() ?: 0) to label + text
+                    if (progress!!.first != shown) { shown = progress!!.first; SliceService.update(this@MainActivity, shown, label + text) }
                     delay(200)
                 }
             }
-            val result = try {
-                withContext(Dispatchers.Default) {
-                    // First line: the summary; then one line per warning (Orca's slicing notifications).
-                    runCatching {
-                        val lines = Native.slice(gcodeFile.path).split('\n')
-                        sliceWarnings = lines.drop(1).distinct() // Orca shows a repeated message once
-                        "Sliced: ${lines[0]}, ${gcodeFile.length() / 1024} KB"
+            var result: Result<String> = Result.success("")
+            val failed = mutableListOf<String>()
+            var empty = 0
+            try {
+                for ((k, p) in plates.withIndex()) {
+                    if (plates.size > 1) {
+                        label = "Plate ${p + 1} (${k + 1}/${plates.size}): "
+                        scene.selectPlate(p, frame = false)
                     }
+                    renderThumbnails()
+                    val file = gcodeFile
+                    result = withContext(Dispatchers.Default) {
+                        // First line: the summary; then one line per warning (Orca's slicing notifications).
+                        runCatching {
+                            val lines = Native.slice(file.path).split('\n')
+                            val tag = if (plates.size > 1) "Plate ${p + 1}: " else ""
+                            sliceWarnings = (sliceWarnings + lines.drop(1).map { tag + it }).distinct() // Orca shows a repeated message once
+                            "Sliced: ${lines[0]}, ${file.length() / 1024} KB"
+                        }
+                    }
+                    if (result.isSuccess) slicedAt[p] = revision
+                    else if (result.exceptionOrNull()?.message == "Canceled") break
+                    else if (plates.size > 1 && result.exceptionOrNull()?.message == "Nothing to slice on this plate") empty++ // Orca skips empty plates
+                    else failed += "plate ${p + 1}: ${result.exceptionOrNull()?.message}"
                 }
             } finally {
                 SliceService.stop(this@MainActivity) // also when the activity goes away mid-slice
             }
             poll.cancel()
             progress = null
-            status = result.getOrElse { if (it.message == "Canceled") "Slicing canceled" else "Failed: ${it.message}" }
-            slicedRevision = if (result.isSuccess) revision else -1
-            if (result.isSuccess) tab = TAB_PREVIEW // Orca shows the result right after slicing
+            status = when {
+                result.exceptionOrNull()?.message == "Canceled" -> "Slicing canceled"
+                plates.size == 1 -> result.getOrElse { "Failed: ${it.message}" }
+                failed.isEmpty() -> "Sliced ${plates.size - empty} plate(s)" + if (empty > 0) ", $empty empty" else ""
+                else -> "Sliced ${plates.size - failed.size - empty} of ${plates.size} plates. Failed: " + failed.joinToString("; ")
+            }
+            if (slicedAt[scene.currentPlate] == scene.editRevision) tab = TAB_PREVIEW // Orca shows the result right after slicing
             busy = false
         }
     }
@@ -885,7 +915,7 @@ class MainActivity : ComponentActivity() {
     private fun send(print: Boolean) {
         busy = true
         status = "Uploading…"
-        val name = "$modelName.gcode"
+        val name = gcodeName
         lifecycleScope.launch {
             status = withContext(Dispatchers.IO) {
                 runCatching { Moonraker(moonrakerUrl, prefs.getString("moonraker_key", "")!!).upload(gcodeFile, name, print) }
@@ -931,7 +961,7 @@ class MainActivity : ComponentActivity() {
             status = withContext(Dispatchers.IO) {
                 runCatching {
                     contentResolver.openOutputStream(uri)!!.use { out -> gcodeFile.inputStream().use { it.copyTo(out) } }
-                    "Saved $modelName.gcode"
+                    "Saved $gcodeName"
                 }.getOrElse { "Save failed: ${it.message}" }
             }
         }
@@ -1029,9 +1059,11 @@ class MainActivity : ComponentActivity() {
             val name = if (obj >= 0) readObjectList().getOrNull(obj)?.name?.substringBeforeLast('.') ?: modelName else modelName
             if (!busy && scene.objectCount > 0) stlDocument.launch("$name.stl")
         }
-        val save = { saveDocument.launch("$modelName.gcode") }
+        val save = { saveDocument.launch(gcodeName) }
         val wide = LocalConfiguration.current.screenWidthDp >= 600
-        val previewing = tab == TAB_PREVIEW && slicedRevision == scene.revision
+        val previewing = tab == TAB_PREVIEW && plateSliced
+        // A plate sliced earlier shows its own result again (the preview holds one at a time).
+        androidx.compose.runtime.LaunchedEffect(scene.currentPlate, plateSliced) { if (plateSliced) Native.showPlateResult(scene.currentPlate) }
         androidx.compose.runtime.SideEffect {
             if (scene.renderer.preview != previewing) {
                 scene.renderer.preview = previewing
@@ -1191,7 +1223,7 @@ class MainActivity : ComponentActivity() {
                 },
             )
         }
-        if (sendDialog) SendDialog("$modelName.gcode", moonrakerUrl, onDismiss = { sendDialog = false },
+        if (sendDialog) SendDialog(gcodeName, moonrakerUrl, onDismiss = { sendDialog = false },
             onUpload = ::send, onConnection = { connectionDialog = true })
         if (connectionDialog) ConnectionDialog(moonrakerUrl, prefs.getString("moonraker_key", "")!!, onDismiss = { connectionDialog = false }) { url, key ->
             prefs.edit().putString("moonraker_url", url).putString("moonraker_key", key).apply()

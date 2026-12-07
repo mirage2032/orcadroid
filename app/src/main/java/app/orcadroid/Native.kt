@@ -109,6 +109,8 @@ object Native {
 
     /** Progress of a running slice() as "percent\tstep text"; safe to poll from any thread. */
     @JvmStatic external fun sliceProgress(): String
+    /** Shows [plate]'s last slice in the preview; false if it was never sliced. */
+    @JvmStatic external fun showPlateResult(plate: Int): Boolean
 
     /** Stops a running slice(), which then throws RuntimeException("Canceled"). */
     @JvmStatic external fun cancelSlice()

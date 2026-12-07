@@ -968,11 +968,15 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_saveProject(JNIEnv *env, jclass
     }
 }
 
+// Each plate's last slice, for its preview when the plate is shown again (Orca keeps a result per PartPlate).
+static std::map<int, std::pair<std::shared_ptr<GCodeProcessorResult>, std::vector<std::string>>> g_plate_results;
+
 // Slices the loaded model with the selected presets and writes G-code to outPath.
 // Returns "layers=<n> seconds=<estimated print time>".
 JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, jstring outPath)
 {
     Print print; // outside the try: its objects name the parts in SlicingErrors
+    int plate = 0;
     try {
         DynamicPrintConfig config;
         {
@@ -982,6 +986,7 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
             if (g_model.objects.empty())
                 throw std::runtime_error("No model loaded");
             sync_plate_settings();
+            plate = g_current_plate;
             config.apply(g_plate_configs[g_current_plate]); // BackgroundSlicingProcess::apply: the plate's settings win
             // Orca slices the current plate: instances outside its area are left out, G-code is relative to it.
             const Vec2d o = plate_origin(bed_box(), g_current_plate);
@@ -1057,7 +1062,12 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
                 summary += "\n" + w;
         }
         const auto *colors = config.option<ConfigOptionStrings>("filament_colour");
-        preview_set_result(result, colors != nullptr ? colors->values : std::vector<std::string>{});
+        std::vector<std::string> cols = colors != nullptr ? colors->values : std::vector<std::string>{};
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            g_plate_results[plate] = {result, cols};
+        }
+        preview_set_result(result, std::move(cols));
         return env->NewStringUTF(summary.c_str());
     } catch (const CanceledException &) {
         throw_java(env, "Canceled");
@@ -1069,6 +1079,17 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
         throw_java(env, e.what());
         return nullptr;
     }
+}
+
+// Shows plate's last slice in the preview; false when it has none. The app decides whether it is still current.
+JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_showPlateResult(JNIEnv *, jclass, jint plate)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    auto it = g_plate_results.find(plate);
+    if (it == g_plate_results.end())
+        return JNI_FALSE;
+    preview_set_result(it->second.first, it->second.second);
+    return JNI_TRUE;
 }
 
 // The thumbnail sizes the printer asks for (its "thumbnails" setting), as width, height pairs.
