@@ -11,6 +11,8 @@ abstract class ProfilesZip : DefaultTask() {
     @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val profiles: DirectoryProperty
     @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val calib: DirectoryProperty
     @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val images: DirectoryProperty
+    /** tools/extract_tabs.py's output: the settings page and group icons it names are bundled too. */
+    @get:InputFile @get:PathSensitive(PathSensitivity.RELATIVE) abstract val tabs: RegularFileProperty
     @get:OutputDirectory abstract val output: DirectoryProperty
 
     @TaskAction fun pack() {
@@ -38,10 +40,12 @@ abstract class ProfilesZip : DefaultTask() {
             "menu_filament", "custom-gcode_motion", "retraction", "custom-gcode_filament", "im_gcode_pause", "im_gcode_custom",
             "toolbar_add_plate", "align_x_center", "add_copies")
         out.resolve("icons").mkdirs()
-        icons.forEach { images.get().asFile.resolve("$it.svg").copyTo(out.resolve("icons/$it.svg")) }
+        val tabIcons = Regex("\"icon\": \"([^\"]+)\"").findAll(tabs.get().asFile.readText()).map { it.groupValues[1] }
+        (icons + tabIcons).distinct().map { images.get().asFile.resolve("$it.svg") }.filter { it.exists() }
+            .forEach { it.copyTo(out.resolve("icons/${it.name}"), overwrite = true) }
         // Orca's choice icons: a setting's option "v" shows param_v.svg when it exists (Field.cpp).
         images.get().asFile.listFiles { f -> f.name.startsWith("param_") && f.name.endsWith(".svg") }!!
-            .forEach { it.copyTo(out.resolve("icons/${it.name}")) }
+            .forEach { it.copyTo(out.resolve("icons/${it.name}"), overwrite = true) }
     }
 }
 
@@ -49,6 +53,7 @@ val profilesZip = tasks.register<ProfilesZip>("profilesZip") {
     profiles.set(rootProject.layout.projectDirectory.dir("native/OrcaSlicer/resources/profiles"))
     calib.set(rootProject.layout.projectDirectory.dir("native/OrcaSlicer/resources/calib"))
     images.set(rootProject.layout.projectDirectory.dir("native/OrcaSlicer/resources/images"))
+    tabs.set(layout.projectDirectory.file("src/main/assets/tabs.json"))
 }
 
 android {

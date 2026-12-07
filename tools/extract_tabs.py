@@ -66,8 +66,8 @@ def expand_loops(code):
     return re.sub(r'"([^"]*)"\s*\+\s*"([^"]*)"', r'"\1\2"', code)
 
 TOKEN = re.compile(r'''
-    add_options_page\(\s*L\("(?P<page>[^"]+)"
-  | new_optgroup\(\s*L\("(?P<group>[^"]+)"
+    add_options_page\(\s*L\("(?P<page>[^"]+)"\)\s*(?:,\s*"(?P<pageicon>[^"]*)")?
+  | new_optgroup\(\s*L\("(?P<group>[^"]+)"\)\s*(?:,\s*L?"(?P<groupicon>[^"]*)")?
   | append_single_option_line\(\s*"(?P<single>[^"]+)"
   | append_option_line\(\s*\w+\s*,\s*"(?P<aol>[^"]+)"
   | create_line_with_widget\(\s*[\w.()]+\s*,\s*"(?P<widget>[^"]+)"
@@ -85,9 +85,10 @@ def parse(code):
     for m in TOKEN.finditer(expand_loops(strip_comments(code))):
         g = m.groupdict()
         if g["page"]:
-            page = {"title": g["page"], "groups": []}; pages.append(page); group = None
+            page = {"title": g["page"], "icon": g["pageicon"] or "", "groups": []}; pages.append(page); group = None
         elif g["group"] and page is not None:
-            group = {"title": g["group"], "lines": []}; page["groups"].append(group)
+            # Orca's icon before the group title (Tab.cpp new_optgroup's second argument).
+            group = {"title": g["group"], "icon": g["groupicon"] or "", "lines": []}; page["groups"].append(group)
         elif g["single"]: add([g["single"]])
         elif g["aol"]: add([g["aol"]])
         elif g["widget"]: add([g["widget"]])  # Orca's custom widget (e.g. bed shape dialog); the app edits the value

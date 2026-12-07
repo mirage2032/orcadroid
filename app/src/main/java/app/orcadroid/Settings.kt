@@ -47,8 +47,8 @@ import org.json.JSONObject
 
 /** Orca's settings layout (tools/extract_tabs.py output): tab -> pages -> groups -> lines of option keys. */
 data class SettingsLine(val label: String, val keys: List<String>)
-data class SettingsGroup(val title: String, val lines: List<SettingsLine>)
-data class SettingsPage(val title: String, val groups: List<SettingsGroup>)
+data class SettingsGroup(val title: String, val lines: List<SettingsLine>, val icon: String = "")
+data class SettingsPage(val title: String, val groups: List<SettingsGroup>, val icon: String = "")
 
 /** Definition of one setting, from libslic3r's print_config_def. */
 class OptionDef(f: List<String>) {
@@ -108,8 +108,8 @@ object SettingsLayout {
                         val l = lines.getJSONObject(li)
                         val keys = l.getJSONArray("keys")
                         SettingsLine(l.getString("label"), List(keys.length()) { keys.getString(it) })
-                    })
-                })
+                    }, g.optString("icon"))
+                }, p.optString("icon"))
             }
         }.entries.associate { (name, pages) -> byName.getValue(name) to pages }
         val os = json.getJSONObject("object_settings")
@@ -176,7 +176,15 @@ fun SettingsPanel(context: Context, type: Int, mode: Int, revision: Int, onChang
             if (lines.isEmpty()) continue
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(group.title, style = MaterialTheme.typography.titleSmall)
+                    // Orca's group header: its icon, then the title.
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val context = androidx.compose.ui.platform.LocalContext.current
+                        val ink = MaterialTheme.colorScheme.onSurface
+                        remember(group.icon, ink) { if (group.icon.isEmpty()) null else SvgIcons.find(context, group.icon, ink) }?.let {
+                            androidx.compose.material3.Icon(it, null, Modifier.size(20.dp), tint = androidx.compose.ui.graphics.Color.Unspecified)
+                        }
+                        Text(group.title, style = MaterialTheme.typography.titleSmall)
+                    }
                     for (line in lines) {
                         if (line.keys.size > 1 && line.label.isNotEmpty()) Text(line.label, style = MaterialTheme.typography.labelLarge)
                         for (key in line.keys) {

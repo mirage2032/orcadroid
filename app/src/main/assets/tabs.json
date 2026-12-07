@@ -2,9 +2,11 @@
  "print": [
   {
    "title": "Quality",
+   "icon": "custom-gcode_quality",
    "groups": [
     {
      "title": "Layer height",
+     "icon": "param_layer_height",
      "lines": [
       {
        "label": "",
@@ -28,6 +30,7 @@
     },
     {
      "title": "Line width",
+     "icon": "param_line_width",
      "lines": [
       {
        "label": "",
@@ -87,6 +90,7 @@
     },
     {
      "title": "Seam",
+     "icon": "param_seam",
      "lines": [
       {
        "label": "",
@@ -212,6 +216,7 @@
     },
     {
      "title": "Precision",
+     "icon": "param_precision",
      "lines": [
       {
        "label": "",
@@ -301,6 +306,7 @@
     },
     {
      "title": "Ironing",
+     "icon": "param_ironing",
      "lines": [
       {
        "label": "",
@@ -348,6 +354,7 @@
     },
     {
      "title": "Z contouring",
+     "icon": "param_z_contouring",
      "lines": [
       {
        "label": "",
@@ -377,6 +384,7 @@
     },
     {
      "title": "Wall generator",
+     "icon": "param_wall_generator",
      "lines": [
       {
        "label": "",
@@ -448,6 +456,7 @@
     },
     {
      "title": "Walls and surfaces",
+     "icon": "param_wall_surface",
      "lines": [
       {
        "label": "",
@@ -591,6 +600,7 @@
     },
     {
      "title": "Bridging",
+     "icon": "param_bridge",
      "lines": [
       {
        "label": "",
@@ -650,6 +660,7 @@
     },
     {
      "title": "Overhangs",
+     "icon": "param_overhang",
      "lines": [
       {
        "label": "",
@@ -711,9 +722,11 @@
   },
   {
    "title": "Strength",
+   "icon": "custom-gcode_strength",
    "groups": [
     {
      "title": "Walls",
+     "icon": "param_wall",
      "lines": [
       {
        "label": "",
@@ -737,6 +750,7 @@
     },
     {
      "title": "Top/bottom shells",
+     "icon": "param_shell",
      "lines": [
       {
        "label": "",
@@ -856,6 +870,7 @@
     },
     {
      "title": "Infill",
+     "icon": "param_infill",
      "lines": [
       {
        "label": "",
@@ -1065,6 +1080,7 @@
     },
     {
      "title": "Advanced",
+     "icon": "param_advanced",
      "lines": [
       {
        "label": "",
@@ -1132,9 +1148,11 @@
   },
   {
    "title": "Speed",
+   "icon": "custom-gcode_speed",
    "groups": [
     {
      "title": "First layer speed",
+     "icon": "param_speed_first",
      "lines": [
       {
        "label": "",
@@ -1164,6 +1182,7 @@
     },
     {
      "title": "Other layers speed",
+     "icon": "param_speed",
      "lines": [
       {
        "label": "",
@@ -1247,6 +1266,7 @@
     },
     {
      "title": "Overhang speed",
+     "icon": "param_overhang_speed",
      "lines": [
       {
        "label": "",
@@ -1280,6 +1300,7 @@
     },
     {
      "title": "Travel speed",
+     "icon": "param_travel_speed",
      "lines": [
       {
        "label": "",
@@ -1291,6 +1312,7 @@
     },
     {
      "title": "Acceleration",
+     "icon": "param_acceleration",
      "lines": [
       {
        "label": "",
@@ -1368,6 +1390,7 @@
     },
     {
      "title": "Junction Deviation",
+     "icon": "param_junction_deviation",
      "lines": [
       {
        "label": "",
@@ -1379,6 +1402,7 @@
     },
     {
      "title": "Jerk(XY)",
+     "icon": "param_jerk",
      "lines": [
       {
        "label": "",
@@ -1432,6 +1456,7 @@
     },
     {
      "title": "Advanced",
+     "icon": "param_advanced",
      "lines": [
       {
        "label": "",
@@ -1457,9 +1482,11 @@
   },
   {
    "title": "Support",
+   "icon": "custom-gcode_support",
    "groups": [
     {
      "title": "Support",
+     "icon": "param_support",
      "lines": [
       {
        "label": "",
@@ -1525,6 +1552,7 @@
     },
     {
      "title": "Raft",
+     "icon": "param_raft",
      "lines": [
       {
        "label": "",
@@ -1548,6 +1576,7 @@
     },
     {
      "title": "Filament for Supports",
+     "icon": "param_support_filament",
      "lines": [
       {
        "label": "",
@@ -1571,6 +1600,7 @@
     },
     {
      "title": "Support ironing",
+     "icon": "param_ironing",
      "lines": [
       {
        "label": "",
@@ -1600,6 +1630,7 @@
     },
     {
      "title": "Advanced",
+     "icon": "param_advanced",
      "lines": [
       {
        "label": "",
@@ -1707,6 +1738,7 @@
     },
     {
      "title": "Tree supports",
+     "icon": "param_support_tree",
      "lines": [
       {
        "label": "",
@@ -1786,9 +1818,11 @@
   },
   {
    "title": "Multimaterial",
+   "icon": "custom-gcode_multi_material",
    "groups": [
     {
      "title": "Prime tower",
+     "icon": "param_tower",
      "lines": [
       {
        "label": "",
@@ -1932,6 +1966,7 @@
     },
     {
      "title": "Filament for Features",
+     "icon": "param_filament_for_features",
      "lines": [
       {
        "label": "",
@@ -1979,6 +2014,7 @@
     },
     {
      "title": "Ooze prevention",
+     "icon": "param_ooze_prevention",
      "lines": [
       {
        "label": "",
@@ -2008,6 +2044,7 @@
     },
     {
      "title": "Flush options",
+     "icon": "param_flush",
      "lines": [
       {
        "label": "",
@@ -2031,6 +2068,7 @@
     },
     {
      "title": "Advanced",
+     "icon": "advanced",
      "lines": [
       {
        "label": "",
@@ -2110,9 +2148,11 @@
   },
   {
    "title": "Others",
+   "icon": "custom-gcode_other",
    "groups": [
     {
      "title": "Skirt",
+     "icon": "param_skirt",
      "lines": [
       {
        "label": "",
@@ -2172,6 +2212,7 @@
     },
     {
      "title": "Brim",
+     "icon": "param_adhension",
      "lines": [
       {
        "label": "",
@@ -2243,6 +2284,7 @@
     },
     {
      "title": "Special mode",
+     "icon": "param_special",
      "lines": [
       {
        "label": "",
@@ -2308,6 +2350,7 @@
     },
     {
      "title": "Fuzzy skin",
+     "icon": "fuzzy_skin",
      "lines": [
       {
        "label": "",
@@ -2385,6 +2428,7 @@
     },
     {
      "title": "G-code output",
+     "icon": "param_gcode",
      "lines": [
       {
        "label": "",
@@ -2438,6 +2482,7 @@
     },
     {
      "title": "Change extrusion role G-code",
+     "icon": "param_gcode",
      "lines": [
       {
        "label": "",
@@ -2449,6 +2494,7 @@
     },
     {
      "title": "Post-processing Scripts",
+     "icon": "param_gcode",
      "lines": [
       {
        "label": "",
@@ -2460,6 +2506,7 @@
     },
     {
      "title": "Slicing Pipeline Plugin",
+     "icon": "param_gcode",
      "lines": [
       {
        "label": "",
@@ -2471,6 +2518,7 @@
     },
     {
      "title": "Plugin Configuration",
+     "icon": "param_gcode",
      "lines": [
       {
        "label": "",
@@ -2482,6 +2530,7 @@
     },
     {
      "title": "Notes",
+     "icon": "note",
      "lines": [
       {
        "label": "",
@@ -2497,9 +2546,11 @@
  "filament": [
   {
    "title": "Filament",
+   "icon": "custom-gcode_filament",
    "groups": [
     {
      "title": "Basic information",
+     "icon": "param_information",
      "lines": [
       {
        "label": "",
@@ -2602,6 +2653,7 @@
     },
     {
      "title": "Flow ratio and Pressure Advance",
+     "icon": "param_flow_ratio_and_pressure_advance",
      "lines": [
       {
        "label": "",
@@ -2655,6 +2707,7 @@
     },
     {
      "title": "Print chamber temperature",
+     "icon": "param_chamber_temp",
      "lines": [
       {
        "label": "",
@@ -2666,6 +2719,7 @@
     },
     {
      "title": "Print temperature",
+     "icon": "param_extruder_temp",
      "lines": [
       {
        "label": "Nozzle",
@@ -2678,6 +2732,7 @@
     },
     {
      "title": "Bed temperature",
+     "icon": "param_bed_temp",
      "lines": [
       {
        "label": "Cool Plate (SuperTack)",
@@ -2725,6 +2780,7 @@
     },
     {
      "title": "Volumetric speed limitation",
+     "icon": "param_volumetric_speed",
      "lines": [
       {
        "label": "",
@@ -2744,9 +2800,11 @@
   },
   {
    "title": "Cooling",
+   "icon": "custom-gcode_cooling_fan",
    "groups": [
     {
      "title": "Cooling for specific layer",
+     "icon": "param_cooling_specific_layer",
      "lines": [
       {
        "label": "",
@@ -2770,6 +2828,7 @@
     },
     {
      "title": "Part cooling fan",
+     "icon": "param_cooling_part_fan",
      "lines": [
       {
        "label": "Min fan speed threshold",
@@ -2849,6 +2908,7 @@
     },
     {
      "title": "Auxiliary part cooling fan",
+     "icon": "param_cooling_aux_fan",
      "lines": [
       {
        "label": "",
@@ -2860,6 +2920,7 @@
     },
     {
      "title": "Exhaust fan",
+     "icon": "param_cooling_exhaust",
      "lines": [
       {
        "label": "",
@@ -2887,9 +2948,11 @@
   },
   {
    "title": "Advanced",
+   "icon": "custom-gcode_advanced",
    "groups": [
     {
      "title": "Filament start G-code",
+     "icon": "param_gcode",
      "lines": [
       {
        "label": "",
@@ -2901,6 +2964,7 @@
     },
     {
      "title": "Change extrusion role G-code",
+     "icon": "param_gcode",
      "lines": [
       {
        "label": "",
@@ -2912,6 +2976,7 @@
     },
     {
      "title": "Filament end G-code",
+     "icon": "param_gcode",
      "lines": [
       {
        "label": "",
@@ -2923,6 +2988,7 @@
     },
     {
      "title": "Plugin Configuration",
+     "icon": "param_gcode",
      "lines": [
       {
        "label": "",
@@ -2936,9 +3002,11 @@
   },
   {
    "title": "Multimaterial",
+   "icon": "custom-gcode_multi_material",
    "groups": [
     {
      "title": "Wipe tower parameters",
+     "icon": "param_tower",
      "lines": [
       {
        "label": "",
@@ -2980,6 +3048,7 @@
     },
     {
      "title": "Prime volume",
+     "icon": "param_tower",
      "lines": [
       {
        "label": "",
@@ -2997,6 +3066,7 @@
     },
     {
      "title": "Multi Filament",
+     "icon": "",
      "lines": [
       {
        "label": "",
@@ -3014,6 +3084,7 @@
     },
     {
      "title": "Tool change parameters with single extruder MM printers",
+     "icon": "param_toolchange",
      "lines": [
       {
        "label": "",
@@ -3085,6 +3156,7 @@
     },
     {
      "title": "Tool change parameters with multi extruder MM printers",
+     "icon": "param_toolchange_multi_extruder",
      "lines": [
       {
        "label": "",
@@ -3110,9 +3182,11 @@
   },
   {
    "title": "Dependencies",
+   "icon": "advanced",
    "groups": [
     {
      "title": "Compatible printers",
+     "icon": "param_dependencies_printers",
      "lines": [
       {
        "label": "",
@@ -3130,6 +3204,7 @@
     },
     {
      "title": "Compatible process profiles",
+     "icon": "param_dependencies_presets",
      "lines": [
       {
        "label": "",
@@ -3149,9 +3224,11 @@
   },
   {
    "title": "Notes",
+   "icon": "custom-gcode_note",
    "groups": [
     {
      "title": "Notes",
+     "icon": "note",
      "lines": [
       {
        "label": "",
@@ -3167,9 +3244,11 @@
  "printer": [
   {
    "title": "Basic information",
+   "icon": "custom-gcode_object-info",
    "groups": [
     {
      "title": "Printable space",
+     "icon": "param_printable_space",
      "lines": [
       {
        "label": "",
@@ -3235,6 +3314,7 @@
     },
     {
      "title": "Advanced",
+     "icon": "param_advanced",
      "lines": [
       {
        "label": "",
@@ -3300,6 +3380,7 @@
     },
     {
      "title": "Belt printer",
+     "icon": "param_advanced",
      "lines": [
       {
        "label": "",
@@ -3335,6 +3416,7 @@
     },
     {
      "title": "Machine frame transforms",
+     "icon": "param_advanced",
      "lines": [
       {
        "label": "",
@@ -3406,6 +3488,7 @@
     },
     {
      "title": "Plugin Configuration",
+     "icon": "param_gcode",
      "lines": [
       {
        "label": "",
@@ -3417,6 +3500,7 @@
     },
     {
      "title": "Cooling Fan",
+     "icon": "param_cooling_fan",
      "lines": [
       {
        "label": "Fan speed-up time",
@@ -3441,6 +3525,7 @@
     },
     {
      "title": "Extruder Clearance",
+     "icon": "param_extruder_clearance",
      "lines": [
       {
        "label": "",
@@ -3470,6 +3555,7 @@
     },
     {
      "title": "Adaptive bed mesh",
+     "icon": "param_adaptive_mesh",
      "lines": [
       {
        "label": "",
@@ -3499,6 +3585,7 @@
     },
     {
      "title": "Accessory",
+     "icon": "param_accessory",
      "lines": [
       {
        "label": "",
@@ -3542,9 +3629,11 @@
   },
   {
    "title": "Machine G-code",
+   "icon": "custom-gcode_gcode",
    "groups": [
     {
      "title": "File header G-code",
+     "icon": "param_gcode",
      "lines": [
       {
        "label": "",
@@ -3556,6 +3645,7 @@
     },
     {
      "title": "Machine start G-code",
+     "icon": "param_gcode",
      "lines": [
       {
        "label": "",
@@ -3567,6 +3657,7 @@
     },
     {
      "title": "Machine end G-code",
+     "icon": "param_gcode",
      "lines": [
       {
        "label": "",
@@ -3578,6 +3669,7 @@
     },
     {
      "title": "Printing by object G-code",
+     "icon": "param_gcode",
      "lines": [
       {
        "label": "",
@@ -3589,6 +3681,7 @@
     },
     {
      "title": "Before layer change G-code",
+     "icon": "param_gcode",
      "lines": [
       {
        "label": "",
@@ -3600,6 +3693,7 @@
     },
     {
      "title": "Layer change G-code",
+     "icon": "param_gcode",
      "lines": [
       {
        "label": "",
@@ -3611,6 +3705,7 @@
     },
     {
      "title": "Timelapse G-code",
+     "icon": "param_gcode",
      "lines": [
       {
        "label": "",
@@ -3622,6 +3717,7 @@
     },
     {
      "title": "Clumping Detection G-code",
+     "icon": "param_gcode",
      "lines": [
       {
        "label": "",
@@ -3633,6 +3729,7 @@
     },
     {
      "title": "Change filament G-code",
+     "icon": "param_gcode",
      "lines": [
       {
        "label": "",
@@ -3644,6 +3741,7 @@
     },
     {
      "title": "Change extrusion role G-code",
+     "icon": "param_gcode",
      "lines": [
       {
        "label": "",
@@ -3655,6 +3753,7 @@
     },
     {
      "title": "Pause G-code",
+     "icon": "param_gcode",
      "lines": [
       {
        "label": "",
@@ -3666,6 +3765,7 @@
     },
     {
      "title": "Template Custom G-code",
+     "icon": "param_gcode",
      "lines": [
       {
        "label": "",
@@ -3679,9 +3779,11 @@
   },
   {
    "title": "Notes",
+   "icon": "custom-gcode_note",
    "groups": [
     {
      "title": "Notes",
+     "icon": "note",
      "lines": [
       {
        "label": "",
@@ -3695,9 +3797,11 @@
   },
   {
    "title": "Motion ability",
+   "icon": "custom-gcode_motion",
    "groups": [
     {
      "title": "Advanced",
+     "icon": "param_advanced",
      "lines": [
       {
        "label": "",
@@ -3709,6 +3813,7 @@
     },
     {
      "title": "Resonance Compensation",
+     "icon": "param_resonance_avoidance",
      "lines": [
       {
        "label": "",
@@ -3753,6 +3858,7 @@
     },
     {
      "title": "Speed limitation",
+     "icon": "param_speed",
      "lines": [
       {
        "label": "",
@@ -3782,6 +3888,7 @@
     },
     {
      "title": "Acceleration limitation",
+     "icon": "param_acceleration",
      "lines": [
       {
        "label": "",
@@ -3829,6 +3936,7 @@
     },
     {
      "title": "Jerk limitation",
+     "icon": "param_jerk",
      "lines": [
       {
        "label": "",
@@ -3866,9 +3974,11 @@
   },
   {
    "title": "Multimaterial",
+   "icon": "custom-gcode_multi_material",
    "groups": [
     {
      "title": "Single extruder multi-material setup",
+     "icon": "param_multi_material",
      "lines": [
       {
        "label": "",
@@ -3892,6 +4002,7 @@
     },
     {
      "title": "Wipe tower",
+     "icon": "param_tower",
      "lines": [
       {
        "label": "",
@@ -3927,6 +4038,7 @@
     },
     {
      "title": "Belt purge tower",
+     "icon": "param_tower",
      "lines": [
       {
        "label": "",
@@ -3938,6 +4050,7 @@
     },
     {
      "title": "Single extruder multi-material parameters",
+     "icon": "param_settings",
      "lines": [
       {
        "label": "",
@@ -3973,6 +4086,7 @@
     },
     {
      "title": "Advanced",
+     "icon": "param_advanced",
      "lines": [
       {
        "label": "",
@@ -3996,6 +4110,7 @@
     },
     {
      "title": "IDEX/IQEX Configuration",
+     "icon": "param_advanced",
      "lines": [
       {
        "label": "",
@@ -4057,9 +4172,11 @@
   },
   {
    "title": "Extruder",
+   "icon": "custom-gcode_extruder",
    "groups": [
     {
      "title": "Basic information",
+     "icon": "param_information",
      "lines": [
       {
        "label": "",
@@ -4101,6 +4218,7 @@
     },
     {
      "title": "Layer height limits",
+     "icon": "param_layer_height",
      "lines": [
       {
        "label": "",
@@ -4118,6 +4236,7 @@
     },
     {
      "title": "Position",
+     "icon": "param_position",
      "lines": [
       {
        "label": "",
@@ -4129,6 +4248,7 @@
     },
     {
      "title": "Retraction",
+     "icon": "param_retraction",
      "lines": [
       {
        "label": "",
@@ -4194,6 +4314,7 @@
     },
     {
      "title": "Z-Hop",
+     "icon": "param_extruder_lift_enforcement",
      "lines": [
       {
        "label": "",
@@ -4235,6 +4356,7 @@
     },
     {
      "title": "Retraction when switching material",
+     "icon": "param_retraction_material_change",
      "lines": [
       {
        "label": "",
