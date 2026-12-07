@@ -348,23 +348,53 @@ class MainActivity : ComponentActivity() {
         else unsaved = PendingSwitch(Native.PRINTER, "another printer", dirty.sum(), false) { pickPrinterMaker() }
     }
 
+    // ---- favourites: starred presets, listed first in their picker ("maker\tprinter" for printers, any maker) ----
+    private val favouriteKeys = listOf("fav_printers", "fav_filaments", "fav_processes")
+    private fun favourites(type: Int): Set<String> = prefs.getStringSet(favouriteKeys[type], null) ?: emptySet()
+    private fun toggleFavourite(type: Int, value: String) {
+        val set = favourites(type).toMutableSet()
+        if (!set.remove(value)) set.add(value)
+        prefs.edit().putStringSet(favouriteKeys[type], set).apply()
+    }
+
+    /** A filament or process picker with stars; favourites the current printer cannot use are not listed. */
+    private fun presetPicker(type: Int, title: String, onPick: (String) -> Unit): Picker {
+        val rows = presetRows(type)
+        return Picker(title, rows, favourites = { rows.filter { it.value in favourites(type) } },
+            isFavourite = { it in favourites(type) }, star = { toggleFavourite(type, it) }, onPick = onPick)
+    }
+
     private fun pickPrinterMaker() {
-        picker = Picker("Printer maker", flatRows(Native.listVendors())) { vendor ->
-            busy = true
-            status = "Loading $vendor profiles…"
-            lifecycleScope.launch {
-                val printers = withContext(Dispatchers.Default) { runCatching { Native.loadVendor(vendor) } }
-                busy = false
-                printers.onFailure { status = "Failed: ${it.message}"; restoreAfterCancel() }
-                printers.onSuccess {
-                    status = ""
-                    picker = Picker(vendor, presetRows(Native.PRINTER), onCancel = ::restoreAfterCancel) { printer ->
-                        Native.selectPreset(Native.PRINTER, printer)
-                        restoreFilamentList() // that printer's filaments, as Orca's update_selections
-                        prefs.edit().putString("vendor", vendor).putString("printer", printer).apply()
-                        refreshPresets()
-                    }
+        // Favourite printers first: one tap loads their maker and selects them.
+        val favs = { favourites(Native.PRINTER).sorted().map { PickRow(listOf(it.substringAfter('\t')), "\u0001$it") } }
+        picker = Picker("Printer maker", flatRows(Native.listVendors()), favourites = favs) { v ->
+            if (v.startsWith('\u0001')) v.drop(1).split('\t', limit = 2).let { (vendor, printer) -> loadPrinters(vendor, printer) }
+            else loadPrinters(v, null)
+        }
+    }
+
+    /** Loads a maker's profiles, then selects [printer] or, when null or gone, lets the user pick one. */
+    private fun loadPrinters(vendor: String, printer: String?) {
+        busy = true
+        status = "Loading $vendor profiles…"
+        lifecycleScope.launch {
+            val printers = withContext(Dispatchers.Default) { runCatching { Native.loadVendor(vendor) } }
+            busy = false
+            printers.onFailure { status = "Failed: ${it.message}"; restoreAfterCancel() }
+            printers.onSuccess { names ->
+                status = ""
+                fun use(name: String) {
+                    Native.selectPreset(Native.PRINTER, name)
+                    restoreFilamentList() // that printer's filaments, as Orca's update_selections
+                    prefs.edit().putString("vendor", vendor).putString("printer", name).apply()
+                    refreshPresets()
                 }
+                if (printer != null && printer in names) return@onSuccess use(printer)
+                val rows = presetRows(Native.PRINTER)
+                picker = Picker(vendor, rows, onCancel = ::restoreAfterCancel,
+                    favourites = { rows.filter { "$vendor\t${it.value}" in favourites(Native.PRINTER) } },
+                    isFavourite = { "$vendor\t$it" in favourites(Native.PRINTER) },
+                    star = { toggleFavourite(Native.PRINTER, "$vendor\t$it") }, onPick = ::use)
             }
         }
     }
@@ -380,7 +410,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun pickPreset(type: Int, title: String) {
-        picker = Picker(title, presetRows(type)) { name -> switchPreset(type, name) { Native.selectPreset(type, name, it) } }
+        picker = presetPicker(type, title) { name -> switchPreset(type, name) { Native.selectPreset(type, name, it) } }
     }
 
     /**
@@ -1471,7 +1501,7 @@ class MainActivity : ComponentActivity() {
                 // The mark is its own text so a long preset name cannot ellipsize it away.
                 Row(Modifier.weight(1f).clickable(enabled = !busy) {
                     if (i == editing) pickPreset(Native.FILAMENT, "Filament ${i + 1}")
-                    else picker = Picker("Filament ${i + 1}", presetRows(Native.FILAMENT)) { n -> Native.setFilament(i, n); filamentsChanged() }
+                    else picker = presetPicker(Native.FILAMENT, "Filament ${i + 1}") { n -> Native.setFilament(i, n); filamentsChanged() }
                 }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(name, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.primary)
                     if (edited && dirty[Native.FILAMENT] > 0) Text(" (modified)", style = MaterialTheme.typography.labelSmall, maxLines = 1)
