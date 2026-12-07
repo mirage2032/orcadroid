@@ -335,6 +335,8 @@ object Native {
     @JvmStatic external fun setInstances(obj: Int, count: Int): Int
     /** Orca's Edit > Delete all: the objects go, plates and settings stay. */
     @JvmStatic external fun deleteAll()
+    /** Orca's Import Configs: user presets from .json / .zip / .orca_* files. Returns how many were imported. */
+    @JvmStatic external fun importPresets(paths: Array<String>): Int
     /** Orca's Printable toggle, for every instance of the object. */
     @JvmStatic external fun setPrintable(obj: Int, printable: Boolean)
 

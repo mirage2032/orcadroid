@@ -29,6 +29,7 @@
 #include "libslic3r/Print.hpp"
 #include "libslic3r/GCode/Thumbnails.hpp"
 #include "libslic3r/PresetBundle.hpp"
+#include "libslic3r/AppConfig.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Utils.hpp"
 
@@ -786,6 +787,34 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_setInstances(JNIEnv *env, jclas
         mo.delete_last_instance();
     mo.invalidate_bounding_box();
     return jint(mo.instances.size());
+}
+
+// Orca's File > Import > Import Configs (MainFrame::load_config_file): user presets from .json files or Orca's
+// .zip / .orca_printer / .orca_filament / .orca_bundle exports, saved to the user folder. Returns how many imported.
+// shortcut: Orca asks before overwriting a same-named user preset; here an import always overwrites ("Yes to all").
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_importPresets(JNIEnv *env, jclass, jobjectArray paths)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_bundle) {
+        throw_java(env, "Pick a printer first");
+        return 0;
+    }
+    std::vector<std::string> files;
+    for (jsize i = 0; i < env->GetArrayLength(paths); ++i) {
+        auto s = static_cast<jstring>(env->GetObjectArrayElement(paths, i));
+        files.push_back(to_string(env, s));
+        env->DeleteLocalRef(s);
+    }
+    try {
+        AppConfig config;
+        g_bundle->import_presets(files, [](const std::string &) { return 3; /* Yes to all */ },
+                                 ForwardCompatibilitySubstitutionRule::Enable, config);
+        g_bundle->update_compatible(PresetSelectCompatibleType::Always);
+        return jint(files.size()); // import_presets keeps only the files it imported
+    } catch (const std::exception &e) {
+        throw_java(env, e.what());
+        return 0;
+    }
 }
 
 // Orca's Edit > Delete all: every object goes; plates and settings stay.

@@ -105,6 +105,7 @@ class MainActivity : ComponentActivity() {
     /** Opens the system file picker; set by the composition (it owns the launcher). */
     private var openFile: () -> Unit = {}
     private var addFile: () -> Unit = {}
+    private var importConfigsFile: () -> Unit = {}
     private var saveProjectFile: () -> Unit = {}
     /** Exports every object (-1) or one as STL, through the system's save dialog. */
     private var exportStlFile: (Int) -> Unit = {}
@@ -351,6 +352,33 @@ class MainActivity : ComponentActivity() {
             scene.reload()
             busy = false
             then?.invoke()
+        }
+    }
+
+    /** Orca's File > Import > Import Configs: user presets from .json or Orca's exported bundles. */
+    private fun importConfigs(uris: List<Uri>) {
+        lifecycleScope.launch {
+            val n = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = File(cacheDir, "configs").apply { deleteRecursively(); mkdirs() }
+                    val files = uris.map { uri ->
+                        val display = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                            if (it.moveToFirst()) it.getString(0) else null
+                        }
+                        var name = File(display ?: "config").name
+                        if ('.' !in name) name += if ("json" in contentResolver.getType(uri).orEmpty()) ".json" else ".zip"
+                        File(dir, name).also { f -> contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { i.copyTo(it) } } }
+                    }
+                    Native.importPresets(files.map { it.path }.toTypedArray()).also { dir.deleteRecursively() }
+                }
+            }
+            n.onSuccess { count ->
+                refreshPresets()
+                // Orca's Import result message.
+                status = (if (count == 1) "There is 1 config imported." else "There are $count configs imported.") +
+                    " (Only non-system and compatible configs)" +
+                    if (count == 0) "\nHint: Make sure you have added the corresponding printer before importing the configs." else ""
+            }.onFailure { status = "Import failed: ${it.message}" }
         }
     }
 
@@ -810,6 +838,10 @@ class MainActivity : ComponentActivity() {
             if (uri != null) addModel(uri)
         }
         addFile = { addDocument.launch(arrayOf("*/*")) }
+        val configDocuments = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            if (uris.isNotEmpty()) importConfigs(uris)
+        }
+        importConfigsFile = { configDocuments.launch(arrayOf("*/*")) }
         val saveProjectDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("model/3mf")) { uri ->
             if (uri != null) exportProject(uri)
         }
@@ -1011,6 +1043,8 @@ class MainActivity : ComponentActivity() {
                 DropdownMenuItem(text = { Text("Open…") }, onClick = { open = false; openFile() })
                 DropdownMenuItem(text = { Text("Save project…") }, enabled = scene.objectCount > 0, onClick = { open = false; saveProjectFile() })
                 DropdownMenuItem(text = { Text("Export all objects as STL…") }, enabled = scene.objectCount > 0, onClick = { open = false; exportStlFile(-1) })
+                DropdownMenuItem(text = { Text("Import configs…") }, enabled = presetNames[Native.PRINTER] != null,
+                    onClick = { open = false; importConfigsFile() })
                 DropdownMenuItem(text = { Text("Calibration…") }, onClick = { open = false; calibrationDialog = true })
             }
         }
