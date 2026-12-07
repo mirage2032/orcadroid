@@ -223,8 +223,7 @@ class MainActivity : ComponentActivity() {
     private fun handleViewIntent(intent: Intent?) {
         val uri = intent?.data?.takeIf { intent.action == Intent.ACTION_VIEW } ?: return
         // Into Recent projects when the sending app lets the permission last (most file managers do not: then skipped).
-        rememberRecent(uri)
-        load { copyToCache(uri) }
+        confirmClose { rememberRecent(uri); load { copyToCache(uri) } }
     }
 
     override fun onResume() { super.onResume(); view.onResume() }
@@ -262,8 +261,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** A project just opened or saved has nothing to restore. */
-    private fun projectOpened() { backupFile.delete(); backedUp = backupState() }
+    /** A project just opened or saved has nothing to restore, and no unsaved changes. */
+    private fun projectOpened() { backupFile.delete(); backedUp = backupState(); savedState = backedUp }
+
+    // ---- Orca's close_with_confirm: unsaved changes are offered for saving before the project is replaced ----
+
+    private var savedState = "" // the change state last opened or saved
+    private var closeQuestion by mutableStateOf<(() -> Unit)?>(null)
+    private var afterProjectSave: (() -> Unit)? = null // what a Yes waits for: runs once the project is saved
+
+    private fun confirmClose(then: () -> Unit) {
+        if (scene.objectCount > 0 && backupState() != savedState) closeQuestion = then else then()
+    }
 
     // ---- presets ----
 
@@ -1264,7 +1273,10 @@ class MainActivity : ComponentActivity() {
                     Native.saveProject(tmp.path, thumbnails)
                     contentResolver.openOutputStream(uri)!!.use { out -> tmp.inputStream().use { it.copyTo(out) } }
                     tmp.delete()
-                    withContext(Dispatchers.Main) { rememberRecent(uri, write = true); projectOpened() }
+                    withContext(Dispatchers.Main) {
+                        rememberRecent(uri, write = true); projectOpened()
+                        afterProjectSave?.let { afterProjectSave = null; it() }
+                    }
                     "Saved project $modelName.3mf"
                 }.getOrElse { "Save failed: ${it.message}" }
             }
@@ -1309,7 +1321,7 @@ class MainActivity : ComponentActivity() {
         val step = if (event.isShiftPressed) 10f else 1f
         val handled = when {
             event.isCtrlPressed -> when (keyCode) {
-                KeyEvent.KEYCODE_O -> { openFile(); true }
+                KeyEvent.KEYCODE_O -> { confirmClose { openFile() }; true }
                 KeyEvent.KEYCODE_S -> { saveProjectFile(); true }
                 KeyEvent.KEYCODE_Z -> { if (!busy) scene.undo(redo = event.isShiftPressed); true }
                 KeyEvent.KEYCODE_Y -> { if (!busy) scene.undo(redo = true); true }
@@ -1388,7 +1400,7 @@ class MainActivity : ComponentActivity() {
         }
         exportConfigsFile = { exportConfigsDocument.launch("OrcaDroid configs.zip") }
         val saveProjectDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("model/3mf")) { uri ->
-            if (uri != null) exportProject(uri)
+            if (uri != null) exportProject(uri) else afterProjectSave = null // not saved: Orca's Cancel
         }
         // The plate pictures are rendered before the picker opens: behind it the GL context may be lost (the emulator's is).
         saveProjectFile = { if (!busy && scene.objectCount > 0) lifecycleScope.launch { projectThumbnails = plateThumbnails(); saveProjectDocument.launch("$modelName.3mf") } }
@@ -1405,13 +1417,23 @@ class MainActivity : ComponentActivity() {
         }
         val save = { saveDocument.launch(gcodeName) }
         androidx.compose.runtime.LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(10_000); backup() } }
+        closeQuestion?.let { then ->
+            androidx.compose.material3.AlertDialog(onDismissRequest = { closeQuestion = null }, title = { Text("Save") },
+                text = { Text("The current project has unsaved changes. Would you like to save before continuing?") },
+                confirmButton = { Row {
+                    TextButton(onClick = { closeQuestion = null }) { Text("Cancel") }
+                    TextButton(onClick = { closeQuestion = null; then() }) { Text("No") }
+                    TextButton(onClick = { closeQuestion = null; afterProjectSave = then; saveProjectFile() }) { Text("Yes") }
+                } })
+        }
         if (restoreQuestion) androidx.compose.material3.AlertDialog(onDismissRequest = {}, title = { Text("Restore") },
             text = { Text("Previously unsaved items have been detected. Do you want to restore them?") },
             confirmButton = { TextButton(onClick = {
                 restoreQuestion = false
                 val name = runCatching { File(backupFile.parentFile, "name").readText() }.getOrNull()?.ifBlank { null } ?: "plate"
                 // Under its own name, so the plate keeps it; the backup stays until the project is saved.
-                load(asProject = true, then = { backedUp = "" /* backed up again at the next tick */ }) {
+                // Backed up again at the next tick; unsaved until saved.
+                load(asProject = true, then = { backedUp = ""; savedState = "" }) {
                     File(cacheDir, "$name.3mf").also { backupFile.copyTo(it, overwrite = true) }
                 }
             }) { Text("Yes") } },
@@ -1615,11 +1637,11 @@ class MainActivity : ComponentActivity() {
         Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.widthIn(max = 640.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(enabled = !busy, onClick = {
+                Button(enabled = !busy, onClick = { confirmClose {
                     if (scene.objectCount > 0) { Native.newProject(); modelName = "plate"; scene.clearMeasure(); scene.reload(); projectOpened() }
                     tab = TAB_PREPARE
-                }, modifier = Modifier.weight(1f).height(56.dp)) { Text("New project") }
-                androidx.compose.material3.FilledTonalButton(enabled = !busy, onClick = { openProject() },
+                } }, modifier = Modifier.weight(1f).height(56.dp)) { Text("New project") }
+                androidx.compose.material3.FilledTonalButton(enabled = !busy, onClick = { confirmClose { openProject() } },
                     modifier = Modifier.weight(1f).height(56.dp)) { Text("Open project") }
             }
             if (scene.objectCount > 0) TextButton(onClick = { tab = TAB_PREPARE }) { Text("Back to $modelName") }
@@ -1639,7 +1661,7 @@ class MainActivity : ComponentActivity() {
                     val thumb by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, uri) {
                         value = withContext(Dispatchers.IO) { projectThumbnail(uri)?.asImageBitmap() }
                     }
-                    Card(onClick = { if (!busy) openRecent(uri, name) }) {
+                    Card(onClick = { if (!busy) confirmClose { openRecent(uri, name) } }) {
                         Box(Modifier.fillMaxWidth().height(150.dp).background(MaterialTheme.colorScheme.surfaceContainerHighest),
                             contentAlignment = Alignment.Center) {
                             thumb?.let { androidx.compose.foundation.Image(it, null, Modifier.fillMaxSize()) }
@@ -1661,13 +1683,13 @@ class MainActivity : ComponentActivity() {
             RoundIconButton("menu_open", "File", enabled = !busy) { open = true }
             DropdownMenu(open, onDismissRequest = { open = false }) {
                 DropdownMenuItem(text = { Text("New project") }, enabled = scene.objectCount > 0, onClick = {
-                    open = false; Native.newProject(); modelName = "plate"; scene.clearMeasure(); scene.reload(); projectOpened()
+                    open = false; confirmClose { Native.newProject(); modelName = "plate"; scene.clearMeasure(); scene.reload(); projectOpened() }
                 })
                 // Orca's Edit > Delete all: the objects go, plates and settings stay (undo brings them back).
                 DropdownMenuItem(text = { Text("Delete all") }, enabled = scene.objectCount > 0, onClick = {
                     open = false; Native.deleteAll(); scene.clearMeasure(); scene.reload()
                 })
-                DropdownMenuItem(text = { Text("Open…") }, onClick = { open = false; openFile() })
+                DropdownMenuItem(text = { Text("Open…") }, onClick = { open = false; confirmClose { openFile() } })
                 DropdownMenuItem(text = { Text("Recent projects…") }, enabled = recentProjects().isNotEmpty(),
                     onClick = { open = false; recentDialog = true })
                 DropdownMenuItem(text = { Text("Save project…") }, enabled = scene.objectCount > 0, onClick = { open = false; saveProjectFile() })
@@ -1697,7 +1719,7 @@ class MainActivity : ComponentActivity() {
                 text = {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
                         list.forEach { (uri, name) ->
-                            TextButton(onClick = { recentDialog = false; openRecent(uri, name) }, modifier = Modifier.fillMaxWidth()) { Text(name, Modifier.fillMaxWidth(), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            TextButton(onClick = { recentDialog = false; confirmClose { openRecent(uri, name) } }, modifier = Modifier.fillMaxWidth()) { Text(name, Modifier.fillMaxWidth(), maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         }
                     }
                 },
