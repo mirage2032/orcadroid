@@ -80,10 +80,12 @@ object Native {
     @JvmStatic external fun previewState(): String
     /** Every layer's height (mm) in the preview, bottom first. */
     @JvmStatic external fun previewLayerZs(): FloatArray
-    /** The current plate's layer G-codes (Orca's slider ticks): "type\tprint_z", type 0 colour change, 1 pause, 2 tool change, 3 template, 4 custom. */
+    /** The current plate's layer G-codes (Orca's slider ticks): "type\tprint_z\tfilament (1-based)", type 0 colour change, 1 pause, 2 tool change, 3 template, 4 custom. */
     @JvmStatic external fun layerGcodes(): Array<String>
-    /** Adds a pause at the layer printed at [z] ([on]) or deletes the layer G-code there; false when nothing changed. */
-    @JvmStatic external fun setLayerPause(z: Float, on: Boolean): Boolean
+    /** "filaments\tcan change filament (0/1)\tobject by object (0/1)": what may be added at a layer of the current plate. */
+    @JvmStatic external fun layerGcodeState(): String
+    /** At the layer printed at [z]: [type] 1 adds a pause, 2 a change to filament [extruder] (1-based), -1 deletes; false when nothing changed. */
+    @JvmStatic external fun setLayerGcode(z: Float, type: Int, extruder: Int): Boolean
     /** The printer's pause G-code; empty means a pause does not stop the printer. */
     @JvmStatic external fun pauseGcode(): String
 

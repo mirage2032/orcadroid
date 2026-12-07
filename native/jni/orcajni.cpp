@@ -418,7 +418,7 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_bed(JNIEnv *env, jclass)
     return arr;
 }
 
-// Orca's layer slider ticks on the current plate (Model::plates_custom_gcodes): one "type\tprint_z" per item, type
+// Orca's layer slider ticks on the current plate (Model::plates_custom_gcodes): one "type\tprint_z\textruder" per item, type
 // a CustomGCode::Type (0 colour change, 1 pause, 2 tool change, 3 template, 4 custom), by height.
 JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_layerGcodes(JNIEnv *env, jclass)
 {
@@ -426,26 +426,92 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_layerGcodes(JNIEnv *env
     std::vector<std::string> out;
     if (auto it = g_model.plates_custom_gcodes.find(g_current_plate); it != g_model.plates_custom_gcodes.end())
         for (const CustomGCode::Item &item : it->second.gcodes)
-            out.push_back(std::to_string(int(item.type)) + '\t' + float_to_string_decimal_point(item.print_z, 3));
+            out.push_back(std::to_string(int(item.type)) + '\t' + float_to_string_decimal_point(item.print_z, 3) + '\t' +
+                          std::to_string(item.extruder));
     return to_java(env, out);
 }
 
-// IMSlider's "Add Pause" (on) at the layer printed at print_z, or deleting the tick there (off, any type), on the
-// current plate. One undo step. False when nothing changed: adding where a tick already is, as Orca.
-JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_setLayerPause(JNIEnv *, jclass, jfloat z, jboolean on)
+// Orca's layer slider mode on the current plate (Preview::update_layers_slider_mode, IMSlider::SetModeAndOnlyExtruder):
+// with several filaments, the plate's objects all on one filament make it MultiAsSingle and allow Change Filament;
+// spiral vase stops that, and printing object by object stops adding anything (dmSequentialFffPrint).
+struct TickMode { CustomGCode::Mode mode; int filaments; bool can_change_filament; bool sequential; };
+static TickMode tick_mode()
+{
+    DynamicPrintConfig config = current_config();
+    sync_plate_settings();
+    config.apply(g_plate_configs[g_current_plate]);
+    const auto *colours = config.option<ConfigOptionStrings>("filament_colour");
+    TickMode m{CustomGCode::SingleExtruder, colours ? int(colours->values.size()) : 1, true,
+               config.has("print_sequence") && config.opt_enum<PrintSequence>("print_sequence") == PrintSequence::ByObject};
+    if (m.filaments > 1) {
+        // PartPlate::get_extruders_without_support: the filaments of the parts on this plate.
+        std::set<int> used;
+        const BoundingBoxf bed = bed_box();
+        for (const ModelObject *mo : g_model.objects)
+            for (size_t i = 0; i < mo->instances.size(); ++i)
+                if (plate_of(bed, *mo, i) == g_current_plate) {
+                    for (const ModelVolume *mv : mo->volumes)
+                        for (int e : mv->get_extruders())
+                            used.insert(e);
+                    break;
+                }
+        m.can_change_filament = used.size() <= 1;
+        if (!used.empty())
+            m.mode = CustomGCode::MultiAsSingle; // an only extruder
+    }
+    m.can_change_filament = m.can_change_filament && m.filaments > 1 && !config.opt_bool("spiral_mode");
+    return m;
+}
+
+// "filaments\tcan change filament (0/1)\tsequential (0/1)": what the layer slider's menu may add on this plate.
+JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_layerGcodeState(JNIEnv *env, jclass)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
-    std::vector<CustomGCode::Item> &items = g_model.plates_custom_gcodes[g_current_plate].gcodes;
-    auto at = std::find_if(items.begin(), items.end(), [z](const CustomGCode::Item &i) { return std::abs(i.print_z - z) < 1e-4; });
-    if (on == (at != items.end()))
+    if (!g_bundle)
+        return env->NewStringUTF("1\t0\t0");
+    const TickMode m = tick_mode();
+    return env->NewStringUTF((std::to_string(m.filaments) + '\t' + (m.can_change_filament ? '1' : '0') + '\t' +
+                              (m.sequential ? '1' : '0')).c_str());
+}
+
+// The layer slider's menu at the layer printed at print_z, on the current plate (IMSlider::add_code_as_tick and
+// delete_tick): type 1 adds a pause, 2 changes to filament [extruder] (1-based; on a filament change already there it
+// switches the filament), -1 deletes what is there. The plate's mode is stamped as GetTicksValues does. One undo step;
+// false when nothing changed (adding where another kind of G-code is, as Orca).
+JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_setLayerGcode(JNIEnv *, jclass, jfloat z, jint type, jint extruder)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_bundle)
         return JNI_FALSE;
-    push_undo(); // copies the model: items stays g_model's
-    if (on) {
-        // TickCodeInfo::add_tick: no message (BBS), the first extruder (add_code_as_tick on one extruder).
-        items.push_back(CustomGCode::Item{double(z), CustomGCode::PausePrint, 1, "", ""});
-        std::sort(items.begin(), items.end());
-    } else
+    const TickMode m = tick_mode();
+    CustomGCode::Info &info = g_model.plates_custom_gcodes[g_current_plate];
+    std::vector<CustomGCode::Item> &items = info.gcodes;
+    auto at = std::find_if(items.begin(), items.end(), [z](const CustomGCode::Item &i) { return std::abs(i.print_z - z) < 1e-4; });
+    const auto *colours = current_config().option<ConfigOptionStrings>("filament_colour");
+    // TickCodeInfo::get_color_for_tick for a tool change: the filament's colour.
+    const std::string colour = colours && extruder >= 1 && size_t(extruder) <= colours->values.size() ? colours->values[extruder - 1] : "";
+    if (type < 0) {
+        if (at == items.end())
+            return JNI_FALSE;
+        push_undo(); // copies the model: items stays g_model's
         items.erase(at);
+    } else if (at == items.end()) {
+        if (m.sequential || (type == CustomGCode::ToolChange && !m.can_change_filament))
+            return JNI_FALSE;
+        push_undo();
+        // TickCodeInfo::add_tick: a pause has no message (BBS) and the first extruder.
+        items.push_back(type == CustomGCode::ToolChange ? CustomGCode::Item{double(z), CustomGCode::ToolChange, extruder, colour, ""}
+                                                         : CustomGCode::Item{double(z), CustomGCode::PausePrint, 1, "", ""});
+        std::sort(items.begin(), items.end());
+    } else if (type == CustomGCode::ToolChange && (at->type == CustomGCode::ToolChange || at->type == CustomGCode::ColorChange) &&
+               at->extruder != extruder) {
+        push_undo(); // switch_code_for_tick
+        at->type = CustomGCode::ToolChange;
+        at->extruder = extruder;
+        at->color = colour;
+    } else
+        return JNI_FALSE;
+    info.mode = m.mode;
     return JNI_TRUE;
 }
 
