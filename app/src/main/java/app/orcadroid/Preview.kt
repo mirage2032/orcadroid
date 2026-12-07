@@ -1,5 +1,9 @@
 package app.orcadroid
 
+import androidx.compose.foundation.layout.widthIn
+
+import androidx.compose.foundation.layout.PaddingValues
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -94,19 +98,25 @@ fun PreviewOverlay(stale: Boolean, onGl: (() -> Unit) -> Unit) {
             }
             return@Box
         }
-        // Colour scheme and legend (top left).
-        Column(Modifier.align(Alignment.TopStart).padding(8.dp).width(220.dp)
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), RoundedCornerShape(8.dp)).padding(8.dp)) {
-            Box {
-                TextButton(onClick = { menu = true }) { Text((VIEW_TYPES.firstOrNull { it.first == state.viewType }?.second ?: "Colours") + " ▾") }
-                DropdownMenu(menu, onDismissRequest = { menu = false }) {
-                    VIEW_TYPES.forEach { (t, name) ->
-                        DropdownMenuItem(text = { Text(name) }, onClick = { menu = false; onGl { Native.previewSetViewType(t) } })
+        // Colour scheme, total time and legend (top left): one compact row; the legend opens under it.
+        Column(Modifier.align(Alignment.TopStart).padding(8.dp).widthIn(max = 280.dp)
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box {
+                    TextButton(onClick = { menu = true }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                        Text((VIEW_TYPES.firstOrNull { it.first == state.viewType }?.second ?: "Colours") + " ▾")
+                    }
+                    DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                        VIEW_TYPES.forEach { (t, name) ->
+                            DropdownMenuItem(text = { Text(name) }, onClick = { menu = false; onGl { Native.previewSetViewType(t) } })
+                        }
                     }
                 }
+                Text(formatTime(state.seconds), Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.labelMedium)
+                TextButton(onClick = { showLegend = !showLegend }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                    Text(if (showLegend) "Legend ▴" else "Legend ▾")
+                }
             }
-            Text("Total ${formatTime(state.seconds)}", style = MaterialTheme.typography.labelMedium)
-            TextButton(onClick = { showLegend = !showLegend }) { Text(if (showLegend) "Hide legend" else "Legend") }
             if (showLegend) for (row in legend) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Box(Modifier.size(12.dp).background(Color(android.graphics.Color.parseColor(row[1]))))

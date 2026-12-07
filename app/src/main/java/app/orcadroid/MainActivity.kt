@@ -645,8 +645,12 @@ class MainActivity : ComponentActivity() {
             val pad = with(density) { 8.dp.toPx() }
             val prepare = tab == TAB_PREPARE
             // Animated, so the model glides when the card opens or closes instead of jumping.
-            val right by androidx.compose.animation.core.animateFloatAsState(if (prepare) railW + pad else 0f, label = "insetRight")
-            val bottom by androidx.compose.animation.core.animateFloatAsState(if (prepare && scene.pose != null) cardH + pad else 0f, label = "insetBottom")
+            // Preview: its layer slider on the right and the moves slider at the bottom.
+            val sliders = with(density) { 64.dp.toPx() }
+            val right by androidx.compose.animation.core.animateFloatAsState(
+                if (prepare) railW + pad else if (previewing) sliders else 0f, label = "insetRight")
+            val bottom by androidx.compose.animation.core.animateFloatAsState(
+                if (prepare && scene.pose != null) cardH + pad else if (previewing) sliders else 0f, label = "insetBottom")
             val insets = right to bottom
             val dark = androidx.compose.foundation.isSystemInDarkTheme()
             androidx.compose.runtime.SideEffect {
@@ -664,7 +668,8 @@ class MainActivity : ComponentActivity() {
                     .onSizeChanged { railW = it.width })
                 // Left of the rail, so the two never overlap.
                 Column(Modifier.align(Alignment.BottomStart).widthIn(max = 560.dp).padding(start = 8.dp, top = 8.dp, bottom = 8.dp,
-                    end = if (tab == TAB_PREPARE) 66.dp else 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    end = if (tab == TAB_PREPARE) 66.dp else 8.dp).padding(bottom = if (tab == TAB_PREVIEW) 56.dp else 0.dp), // above the moves slider
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!wide) StatusBubble(Modifier)
                     if (tab == TAB_PREPARE) ToolCard(Modifier.fillMaxWidth().onSizeChanged { cardH = it.height })
                 }
