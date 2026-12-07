@@ -644,10 +644,69 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_loadModel(JNIEnv *env, jclass, 
     }
 }
 
-// Orca's toolbar "Add" (Plater::add_model, geometry only): appends the file's objects to the current plate, each at the
-// plate centre when the plate is empty, else in the nearest free spot (Plater::priv::load_model_objects).
+// Where new objects land on the current plate: its centre when the plate is empty, else the nearest free spot
+// (Plater::priv::load_model_objects, CloneDialog).
 // shortcut: Orca's get_nearest_empty_cell scans the canvas; this tries spots around the centre, a footprint plus
 // 5 mm apart, ring by ring, and keeps the nearest that overlaps nothing on the plate.
+struct FreeSpots {
+    BoundingBoxf bed = bed_box();
+    Vec2d o = plate_origin(bed, g_current_plate), centre = bed.center() + o;
+    std::vector<BoundingBoxf> taken;
+
+    static BoundingBoxf footprint(const ModelObject &mo, size_t i)
+    {
+        const BoundingBoxf3 b = mo.instance_bounding_box(i);
+        return BoundingBoxf(Vec2d(b.min.x(), b.min.y()), Vec2d(b.max.x(), b.max.y()));
+    }
+
+    FreeSpots()
+    {
+        for (const ModelObject *mo : g_model.objects)
+            for (size_t i = 0; i < mo->instances.size(); ++i)
+                if (plate_of(bed, *mo, i) == g_current_plate)
+                    taken.push_back(footprint(*mo, i));
+    }
+
+    // Moves instance i of mo to a free spot and keeps that spot taken. No room: the plate centre, left to Arrange.
+    void place(ModelObject &mo, size_t i)
+    {
+        ModelInstance *inst = mo.instances[i];
+        mo.invalidate_bounding_box();
+        const BoundingBoxf f = footprint(mo, i);
+        const Vec2d size = f.size();
+        const double gap = 5.;
+        auto free_at = [&](const Vec2d &c) {
+            const BoundingBoxf b(c - size / 2 - Vec2d(gap, gap), c + size / 2 + Vec2d(gap, gap));
+            if (b.min.x() < bed.min.x() + o.x() || b.min.y() < bed.min.y() + o.y() ||
+                b.max.x() > bed.max.x() + o.x() || b.max.y() > bed.max.y() + o.y())
+                return false;
+            for (const BoundingBoxf &t : taken)
+                if (b.min.x() < t.max.x() && t.min.x() < b.max.x() && b.min.y() < t.max.y() && t.min.y() < b.max.y())
+                    return false;
+            return true;
+        };
+        Vec2d best = centre;
+        bool found = taken.empty();
+        const Vec2d step = size + Vec2d(gap, gap);
+        for (int r = 1; !found && r < 20; ++r) {
+            double best_d = 1e30;
+            for (int dx = -r; dx <= r; ++dx)
+                for (int dy = -r; dy <= r; ++dy) {
+                    if (std::max(std::abs(dx), std::abs(dy)) != r)
+                        continue;
+                    const Vec2d c = centre + Vec2d(dx * step.x(), dy * step.y());
+                    if ((c - centre).squaredNorm() < best_d && free_at(c)) {
+                        best = c; best_d = (c - centre).squaredNorm(); found = true;
+                    }
+                }
+        }
+        inst->set_offset(inst->get_offset() + Vec3d(best.x() - f.center().x(), best.y() - f.center().y(), 0));
+        mo.invalidate_bounding_box();
+        taken.push_back(footprint(mo, i));
+    }
+};
+
+// Orca's toolbar "Add" (Plater::add_model, geometry only): appends the file's objects to the current plate.
 JNIEXPORT jint JNICALL Java_app_orcadroid_Native_addModel(JNIEnv *env, jclass, jstring path)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -670,58 +729,14 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_addModel(JNIEnv *env, jclass, j
         if (loaded.objects.empty())
             throw std::runtime_error("No objects in the file");
         push_undo();
-        const BoundingBoxf bed = bed_box();
-        const Vec2d o = plate_origin(bed, g_current_plate);
-        const Vec2d centre = bed.center() + o;
-        auto footprint = [](const ModelObject &mo, size_t i) {
-            const BoundingBoxf3 b = mo.instance_bounding_box(i);
-            return BoundingBoxf(Vec2d(b.min.x(), b.min.y()), Vec2d(b.max.x(), b.max.y()));
-        };
-        std::vector<BoundingBoxf> taken;
-        for (const ModelObject *mo : g_model.objects)
-            for (size_t i = 0; i < mo->instances.size(); ++i)
-                if (plate_of(bed, *mo, i) == g_current_plate)
-                    taken.push_back(footprint(*mo, i));
+        FreeSpots spots;
         for (const ModelObject *src : loaded.objects) {
             ModelObject *mo = g_model.add_object(*src);
             if (mo->instances.empty())
                 mo->add_instance();
             mo->center_around_origin(); // also on Z = 0, as load_model_objects
-            for (size_t i = 0; i < mo->instances.size(); ++i) {
-                ModelInstance *inst = mo->instances[i];
-                inst->set_offset(Vec3d(centre.x(), centre.y(), inst->get_offset().z()));
-                const BoundingBoxf f = footprint(*mo, i);
-                const Vec2d size = f.size(), shift = centre - f.center();
-                const double gap = 5.;
-                auto free_at = [&](const Vec2d &c) {
-                    const BoundingBoxf b(c - size / 2 - Vec2d(gap, gap), c + size / 2 + Vec2d(gap, gap));
-                    if (b.min.x() < bed.min.x() + o.x() || b.min.y() < bed.min.y() + o.y() ||
-                        b.max.x() > bed.max.x() + o.x() || b.max.y() > bed.max.y() + o.y())
-                        return false;
-                    for (const BoundingBoxf &t : taken)
-                        if (b.min.x() < t.max.x() && t.min.x() < b.max.x() && b.min.y() < t.max.y() && t.min.y() < b.max.y())
-                            return false;
-                    return true;
-                };
-                Vec2d best = centre;
-                bool found = taken.empty();
-                const Vec2d step = size + Vec2d(gap, gap);
-                for (int r = 1; !found && r < 20; ++r) {
-                    double best_d = 1e30;
-                    for (int dx = -r; dx <= r; ++dx)
-                        for (int dy = -r; dy <= r; ++dy) {
-                            if (std::max(std::abs(dx), std::abs(dy)) != r)
-                                continue;
-                            const Vec2d c = centre + Vec2d(dx * step.x(), dy * step.y());
-                            if ((c - centre).squaredNorm() < best_d && free_at(c)) {
-                                best = c; best_d = (c - centre).squaredNorm(); found = true;
-                            }
-                        }
-                }
-                // No room: stays at the centre, as Orca leaves it to Arrange.
-                inst->set_offset(inst->get_offset() + Vec3d(best.x() - centre.x() + shift.x(), best.y() - centre.y() + shift.y(), 0));
-                taken.push_back(footprint(*mo, i));
-            }
+            for (size_t i = 0; i < mo->instances.size(); ++i)
+                spots.place(*mo, i);
             mo->ensure_on_bed();
         }
         return jint(loaded.objects.size());
@@ -729,6 +744,58 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_addModel(JNIEnv *env, jclass, j
         throw_java(env, e.what());
         return 0;
     }
+}
+
+// Orca's object menu Clone (CloneDialog): count copies of the object as new objects, each in a free spot. One undo step.
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_cloneObject(JNIEnv *env, jclass, jint obj, jint count)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size() || count < 1) {
+        throw_java(env, "Bad object index or count");
+        return -1;
+    }
+    push_undo();
+    FreeSpots spots;
+    for (int c = 0; c < count; ++c) {
+        ModelObject *copy = g_model.add_object(*g_model.objects[obj]);
+        for (size_t i = 0; i < copy->instances.size(); ++i)
+            spots.place(*copy, i);
+    }
+    return jint(g_model.objects.size() - 1);
+}
+
+// Orca's object menu Set number of instances (Plater::set_number_of_copies): adds instances as increase_instances
+// (5% of the bed further each) or deletes the last ones. One undo step.
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_setInstances(JNIEnv *env, jclass, jint obj, jint count)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size() || count < 1) {
+        throw_java(env, "Bad object index or count");
+        return 0;
+    }
+    ModelObject &mo = *g_model.objects[obj];
+    if (size_t(count) == mo.instances.size())
+        return count;
+    push_undo();
+    const double offset = 0.05 * bed_box().size().maxCoeff();
+    while (mo.instances.size() < size_t(count)) {
+        const ModelInstance &last = *mo.instances.back();
+        mo.add_instance(last.get_offset() + Vec3d(offset, offset, 0.), last.get_scaling_factor(), last.get_rotation(), last.get_mirror());
+    }
+    while (mo.instances.size() > size_t(count))
+        mo.delete_last_instance();
+    mo.invalidate_bounding_box();
+    return jint(mo.instances.size());
+}
+
+// Orca's Edit > Delete all: every object goes; plates and settings stay.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_deleteAll(JNIEnv *, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_model.objects.empty())
+        return;
+    push_undo();
+    g_model.clear_objects();
 }
 
 // Saves the plate as an Orca project, as File > Save project (Plater::export_3mf with SplitModel | ShareMesh):
@@ -2589,11 +2656,15 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_newProject(JNIEnv *, jclass)
 
 // Orca's File > Export > Export all objects as STL: every instance of every object, merged, as a binary STL.
 // shortcut: Orca subtracts negative parts first (CSG); here only the positive parts are written.
-JNIEXPORT void JNICALL Java_app_orcadroid_Native_exportStl(JNIEnv *env, jclass, jstring path)
+// With obj >= 0, that object only (its object menu's Export as one STL).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_exportStl(JNIEnv *env, jclass, jstring path, jint obj)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     TriangleMesh all;
-    for (const ModelObject *mo : g_model.objects) {
+    for (size_t k = 0; k < g_model.objects.size(); ++k) {
+        if (obj >= 0 && size_t(obj) != k)
+            continue;
+        const ModelObject *mo = g_model.objects[k];
         TriangleMesh parts;
         for (const ModelVolume *v : mo->volumes)
             if (v->is_model_part()) {

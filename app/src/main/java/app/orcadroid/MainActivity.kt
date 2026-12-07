@@ -106,7 +106,9 @@ class MainActivity : ComponentActivity() {
     private var openFile: () -> Unit = {}
     private var addFile: () -> Unit = {}
     private var saveProjectFile: () -> Unit = {}
-    private var exportStlFile: () -> Unit = {}
+    /** Exports every object (-1) or one as STL, through the system's save dialog. */
+    private var exportStlFile: (Int) -> Unit = {}
+    private var stlObject = -1
     private var copied = -1 // object index remembered by Ctrl+C
     /** Prepare, Preview or Device (Orca's top tabs). */
     private var tab by mutableIntStateOf(TAB_PREPARE)
@@ -546,7 +548,7 @@ class MainActivity : ComponentActivity() {
                 // Folded, the panel stays composed at zero height, so its choices (cut options…) survive folding.
                 Column(Modifier.then(if (open) Modifier.heightIn(max = maxHeight) else Modifier.height(0.dp)).clipToBounds()
                     .verticalScroll(rememberScrollState()).padding(start = 8.dp, end = 8.dp, bottom = 8.dp)) {
-                    if (toolTab) ToolPanel(pose) else ObjectActions(scene, !busy)
+                    if (toolTab) ToolPanel(pose) else ObjectActions(scene, !busy, onArrange = ::arrange) { exportStlFile(scene.selected) }
                 }
             }
         }
@@ -711,12 +713,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun exportStl(uri: Uri) {
+    private fun exportStl(uri: Uri, obj: Int) {
         lifecycleScope.launch {
             status = withContext(Dispatchers.IO) {
                 runCatching {
                     val tmp = File(cacheDir, "export.stl")
-                    Native.exportStl(tmp.path)
+                    Native.exportStl(tmp.path, obj)
                     contentResolver.openOutputStream(uri)!!.use { out -> tmp.inputStream().use { it.copyTo(out) } }
                     tmp.delete()
                     "Exported $modelName.stl"
@@ -805,9 +807,13 @@ class MainActivity : ComponentActivity() {
         }
         saveProjectFile = { if (!busy && scene.objectCount > 0) saveProjectDocument.launch("$modelName.3mf") }
         val stlDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("model/stl")) { uri ->
-            if (uri != null) exportStl(uri)
+            if (uri != null) exportStl(uri, stlObject)
         }
-        exportStlFile = { if (!busy && scene.objectCount > 0) stlDocument.launch("$modelName.stl") }
+        exportStlFile = { obj ->
+            stlObject = obj
+            val name = if (obj >= 0) readObjectList().getOrNull(obj)?.name?.substringBeforeLast('.') ?: modelName else modelName
+            if (!busy && scene.objectCount > 0) stlDocument.launch("$name.stl")
+        }
         val save = { saveDocument.launch("$modelName.gcode") }
         val wide = LocalConfiguration.current.screenWidthDp >= 600
         val previewing = tab == TAB_PREVIEW && slicedRevision == scene.revision
@@ -986,9 +992,13 @@ class MainActivity : ComponentActivity() {
                 DropdownMenuItem(text = { Text("New project") }, enabled = scene.objectCount > 0, onClick = {
                     open = false; Native.newProject(); modelName = "plate"; scene.clearMeasure(); scene.reload()
                 })
+                // Orca's Edit > Delete all: the objects go, plates and settings stay (undo brings them back).
+                DropdownMenuItem(text = { Text("Delete all") }, enabled = scene.objectCount > 0, onClick = {
+                    open = false; Native.deleteAll(); scene.clearMeasure(); scene.reload()
+                })
                 DropdownMenuItem(text = { Text("Open…") }, onClick = { open = false; openFile() })
                 DropdownMenuItem(text = { Text("Save project…") }, enabled = scene.objectCount > 0, onClick = { open = false; saveProjectFile() })
-                DropdownMenuItem(text = { Text("Export all objects as STL…") }, enabled = scene.objectCount > 0, onClick = { open = false; exportStlFile() })
+                DropdownMenuItem(text = { Text("Export all objects as STL…") }, enabled = scene.objectCount > 0, onClick = { open = false; exportStlFile(-1) })
                 DropdownMenuItem(text = { Text("Calibration…") }, onClick = { open = false; calibrationDialog = true })
             }
         }

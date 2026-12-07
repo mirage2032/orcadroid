@@ -1,5 +1,6 @@
 package app.orcadroid
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -59,10 +60,21 @@ fun TransformPanel(scene: Scene, pose: Pose, gizmo: Int, modifier: Modifier = Mo
     }
 }
 
-/** Orca's right-click object menu: copy, delete, mirror (with its icons), center, unit conversion. */
+/**
+ * Orca's right-click object menu: copy, delete, mirror (with its icons), center, unit conversion, clone, number of
+ * instances, drop to bed (shown sunk only, as Orca), export as STL.
+ */
 @Composable
-fun ObjectActions(scene: Scene, enabled: Boolean) {
+fun ObjectActions(scene: Scene, enabled: Boolean, onArrange: () -> Unit, onExportStl: () -> Unit) {
+    var dialog by remember { mutableStateOf("") }
+    val pose = scene.pose
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SmallButton("Clone…", Modifier.weight(1f), enabled) { dialog = "clone" }
+            SmallButton("Instances…", Modifier.weight(1f), enabled) { dialog = "instances" }
+            SmallButton("Export STL", Modifier.weight(1f), enabled) { onExportStl() }
+        }
+        if (pose != null && pose.z < -0.001f) SmallButton("Drop to bed", Modifier.fillMaxWidth(), enabled) { scene.applyPose(pose.copy(z = 0f)) }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             SmallButton("Copy", Modifier.weight(1f), enabled) { scene.duplicateSelected() }
             SmallButton("Delete", Modifier.weight(1f), enabled) { scene.deleteSelected() }
@@ -77,6 +89,39 @@ fun ObjectActions(scene: Scene, enabled: Boolean) {
             SmallButton("From meter", Modifier.weight(1f), enabled) { scene.convertSelected(fromMeter = true) }
         }
     }
+    when (dialog) {
+        // Orca's CloneDialog: number of copies, then optionally arrange the plate.
+        "clone" -> CountDialog("Clone", "Number of copies:", 1, "Auto arrange plate after cloning", { dialog = "" }) { n, arrange ->
+            dialog = ""; scene.cloneSelected(n); if (arrange) onArrange()
+        }
+        // Plater::set_number_of_copies: "Copies of the selected object", 1 to 1000.
+        "instances" -> CountDialog("Copies of the selected object", "Number of copies:", readObjectList().getOrNull(scene.selected)?.instances ?: 1, null,
+            { dialog = "" }) { n, _ -> dialog = ""; scene.setInstances(n) }
+    }
+}
+
+/** A whole number from 1 to 1000, with an optional checkbox ([check] is its label). */
+@Composable
+private fun CountDialog(title: String, label: String, initial: Int, check: String?, onDismiss: () -> Unit, onOk: (Int, Boolean) -> Unit) {
+    // Selected, so typing replaces it.
+    var text by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(initial.toString(),
+        androidx.compose.ui.text.TextRange(0, initial.toString().length))) }
+    var checked by remember { mutableStateOf(false) }
+    val n = text.text.trim().toIntOrNull()?.takeIf { it in 1..1000 }
+    androidx.compose.material3.AlertDialog(onDismissRequest = onDismiss, title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(text, { text = it }, label = { Text(label) }, singleLine = true, isError = n == null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done))
+                if (check != null) Row(Modifier.fillMaxWidth().clickable { checked = !checked },
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    androidx.compose.material3.Checkbox(checked, { checked = it })
+                    Text(check)
+                }
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(enabled = n != null, onClick = { onOk(n!!, checked) }) { Text("OK") } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } })
 }
 
 /** An outlined button with one of Orca's icons before its label. */

@@ -609,6 +609,19 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         reload(select = Native.convertUnits(selected, fromMeter))
     }
 
+    /** Orca's Clone: [count] copies as new objects, each in a free spot; the last copy ends selected. */
+    fun cloneSelected(count: Int) {
+        if (selected < 0 || count < 1) return
+        reload(select = Native.cloneObject(selected, count))
+    }
+
+    /** Orca's Set number of instances. */
+    fun setInstances(count: Int) {
+        if (selected < 0 || count < 1) return
+        Native.setInstances(selected, count)
+        reload(select = selected)
+    }
+
     fun duplicateSelected() {
         if (selected < 0) return
         reload(select = Native.duplicateObject(selected))

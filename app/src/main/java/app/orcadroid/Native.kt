@@ -327,7 +327,14 @@ object Native {
     /** Orca's New project: no objects, one plate; presets stay. */
     @JvmStatic external fun newProject()
     /** Every object as one binary STL (Orca's Export all objects as STL). */
-    @JvmStatic external fun exportStl(path: String)
+    /** Binary STL of one object ([obj]) or of every object (-1). */
+    @JvmStatic external fun exportStl(path: String, obj: Int)
+    /** Orca's Clone: [count] copies as new objects in free spots. Returns the last copy's index. */
+    @JvmStatic external fun cloneObject(obj: Int, count: Int): Int
+    /** Orca's Set number of instances. */
+    @JvmStatic external fun setInstances(obj: Int, count: Int): Int
+    /** Orca's Edit > Delete all: the objects go, plates and settings stay. */
+    @JvmStatic external fun deleteAll()
 
     /** Orca's instance + / -; returns the instance count. */
     @JvmStatic external fun changeInstances(obj: Int, add: Boolean): Int
