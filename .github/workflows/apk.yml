@@ -65,7 +65,7 @@ jobs:
           path: native/OrcaSlicer/deps/build-android/OrcaSlicer_dep/usr/local
           key: ${{ steps.deps.outputs.key }}
 
-      - name: Build native deps (first run or after a deps change: hours)
+      - name: Build native deps (hours, only on the first run or after a deps change)
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: |
           native/build-deps.sh
