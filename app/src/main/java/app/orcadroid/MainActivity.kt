@@ -414,14 +414,21 @@ class MainActivity : ComponentActivity() {
                         if (tab == TAB_PREPARE)
                             FilledTonalButton(onClick = { sheet = SHEET_OBJECTS }, contentPadding = PaddingValues(horizontal = 14.dp)) { Text("Objects") }
                     }
-                    if (tab == TAB_PREVIEW) {
-                        OutlinedButton(enabled = canSend, onClick = save) { Text("Save G-code") }
-                        FilledTonalButton(enabled = canSend, onClick = { if (moonrakerUrl.isBlank()) connectionDialog = true else sendDialog = true }) { Text("Send") }
-                    }
                 }
-                Button(enabled = canSlice, onClick = ::slice) { Text("Slice") }
+                OutputActions(save)
             }
         }
+    }
+
+    /** Save G-code and Send (Preview), then Slice: in the bottom strip on phones, the top bar on tablets. */
+    @Composable
+    private fun OutputActions(save: () -> Unit) {
+        if (tab == TAB_DEVICE) return
+        if (tab == TAB_PREVIEW) {
+            OutlinedButton(enabled = canSend, onClick = save) { Text("Save G-code") }
+            FilledTonalButton(enabled = canSend, onClick = { if (moonrakerUrl.isBlank()) connectionDialog = true else sendDialog = true }) { Text("Send") }
+        }
+        Button(enabled = canSlice, onClick = ::slice) { Text("Slice") }
     }
 
     /** The selection's tool controls, floating over the bottom of the 3D view so the model stays in sight. */
@@ -687,6 +694,7 @@ class MainActivity : ComponentActivity() {
                 }
                 if (wide) Spacer(Modifier.weight(1f))
                 FileMenu()
+                if (wide) OutputActions(save) // tablets: no bottom strip, the sidebar has settings and objects
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (wide) Row(Modifier.fillMaxSize()) {
@@ -702,7 +710,7 @@ class MainActivity : ComponentActivity() {
                 } else canvas()
                 if (tab == TAB_DEVICE) DeviceTab(deviceUrl(moonrakerUrl), onSetup = { connectionDialog = true })
             }
-            if (tab != TAB_DEVICE) BottomBar(save, wide)
+            if (tab != TAB_DEVICE && !wide) BottomBar(save, wide)
         }
 
         // Phones: settings and the object list only when asked for, as a sheet the model shows above.
