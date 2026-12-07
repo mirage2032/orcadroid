@@ -24,6 +24,7 @@
 #include "libslic3r/QuadricEdgeCollapse.hpp"
 #include "libslic3r/Geometry.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/TriangleSelector.hpp"
 #include "libslic3r/ModelArrange.hpp"
 #include "libslic3r/Orient.hpp"
 #include "libslic3r/Print.hpp"
@@ -1838,6 +1839,147 @@ static RayHit ray_hit(const Vec3d &o, const Vec3d &d, std::pair<int, int> skip =
         }
     }
     return best;
+}
+
+// ---- Orca's painting gizmos (GLGizmoFdmSupports, GLGizmoSeam, GLGizmoFuzzySkin): a TriangleSelector per model part of
+// the object, painted by a circle or sphere cursor and written back to the part's facets when the stroke ends.
+// type: 0 support (enforcer 1 / blocker 2), 1 seam (enforce 1 / block 2), 2 fuzzy skin (1).
+static FacetsAnnotation &paint_facets(ModelVolume &mv, int type)
+{
+    return type == 1 ? mv.seam_facets : type == 2 ? mv.fuzzy_skin_facets : mv.supported_facets;
+}
+
+struct PaintStroke {
+    int obj = -1, type = 0;
+    std::vector<std::pair<int, std::unique_ptr<TriangleSelector>>> selectors; // volume index, its selector
+    int last_vol = -1;
+    Vec3f last_hit; // mesh coordinates of the previous dab, for the capsule between dabs (Orca's DoublePointCursor)
+};
+static PaintStroke g_paint;
+
+// GLGizmoPainterBase::update_from_model_object, at each stroke's start: selectors from the parts' current facets.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_paintBegin(JNIEnv *env, jclass, jint obj, jint type)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_paint = PaintStroke();
+    if (obj < 0 || size_t(obj) >= g_model.objects.size())
+        return throw_java(env, "Bad object index");
+    push_undo(); // Orca: one snapshot per stroke
+    g_paint.obj = obj;
+    g_paint.type = type;
+    ModelObject &mo = *g_model.objects[obj];
+    for (size_t vi = 0; vi < mo.volumes.size(); ++vi) {
+        ModelVolume &mv = *mo.volumes[vi];
+        if (!mv.is_model_part())
+            continue;
+        auto sel = std::make_unique<TriangleSelector>(mv.mesh());
+        sel->deserialize(paint_facets(mv, type).get_data(), true);
+        g_paint.selectors.emplace_back(int(vi), std::move(sel));
+    }
+}
+
+// One dab of the brush where the ray meets the object: state 0 erases. radius in mm, sphere or circle cursor, eye the
+// camera position; overhang > 0 paints only overhangs up to that angle (Orca's "Highlight overhang areas" painting).
+// Returns false when the ray misses the object.
+JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_paintAt(JNIEnv *, jclass, jfloat ox, jfloat oy, jfloat oz, jfloat dx, jfloat dy,
+                                                             jfloat dz, jfloat ex, jfloat ey, jfloat ez, jfloat radius, jint state,
+                                                             jboolean sphere, jfloat overhang)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_paint.obj < 0 || size_t(g_paint.obj) >= g_model.objects.size())
+        return JNI_FALSE;
+    const RayHit hit = ray_hit(Vec3d(ox, oy, oz), Vec3d(dx, dy, dz));
+    if (hit.obj != g_paint.obj) {
+        g_paint.last_vol = -1;
+        return JNI_FALSE;
+    }
+    auto it = std::find_if(g_paint.selectors.begin(), g_paint.selectors.end(), [&](const auto &p) { return p.first == hit.vol; });
+    if (it == g_paint.selectors.end())
+        return JNI_FALSE;
+    const ModelObject &mo = *g_model.objects[g_paint.obj];
+    const ModelVolume &mv = *mo.volumes[hit.vol];
+    const ModelInstance &mi = *mo.instances.front();
+    const Transform3d trafo = mi.get_matrix() * mv.get_matrix();
+    const Transform3d trafo_no_translate = mi.get_transformation().get_matrix_no_offset() * mv.get_matrix_no_offset();
+    const Transform3d inv = trafo.inverse();
+    const Vec3f local_hit = (inv * (Vec3d(ox, oy, oz) + hit.t * Vec3d(dx, dy, dz))).cast<float>();
+    const Vec3f camera = (inv * Vec3d(ex, ey, ez)).cast<float>();
+    const auto type = sphere ? TriangleSelector::CursorType::SPHERE : TriangleSelector::CursorType::CIRCLE;
+    const TriangleSelector::ClippingPlane clp;
+    std::unique_ptr<TriangleSelector::Cursor> cursor =
+        g_paint.last_vol == hit.vol && (g_paint.last_hit - local_hit).norm() > 1e-4f
+            ? TriangleSelector::DoublePointCursor::cursor_factory(g_paint.last_hit, local_hit, camera, radius, type, trafo, clp)
+            : TriangleSelector::SinglePointCursor::cursor_factory(local_hit, camera, radius, type, trafo, clp);
+    it->second->select_patch(int(hit.face), std::move(cursor), EnforcerBlockerType(state), trafo_no_translate, true, overhang);
+    g_paint.last_vol = hit.vol;
+    g_paint.last_hit = local_hit;
+    return JNI_TRUE;
+}
+
+// GLGizmoFdmSupports::update_model_object: the stroke into the parts' facets.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_paintEnd(JNIEnv *, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_paint.obj >= 0 && size_t(g_paint.obj) < g_model.objects.size()) {
+        ModelObject &mo = *g_model.objects[g_paint.obj];
+        for (auto &[vi, sel] : g_paint.selectors)
+            if (size_t(vi) < mo.volumes.size())
+                paint_facets(*mo.volumes[vi], g_paint.type).set(*sel);
+    }
+    g_paint = PaintStroke();
+}
+
+// Orca's "Erase all painting" of one kind on the object.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_paintClear(JNIEnv *, jclass, jint obj, jint type)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size())
+        return;
+    push_undo();
+    for (ModelVolume *mv : g_model.objects[obj]->volumes)
+        paint_facets(*mv, type).reset();
+}
+
+// The painted triangles of one kind, in object coordinates with 10 floats per vertex (as getVolumeOverlay), in Orca's
+// colours: support enforcers green / blockers red, seam enforce blue / block red, fuzzy skin orange. During a stroke the
+// live selectors are drawn.
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_paintOverlay(JNIEnv *env, jclass, jint obj, jint type)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<float> out;
+    if (obj >= 0 && size_t(obj) < g_model.objects.size()) {
+        const ModelObject &mo = *g_model.objects[obj];
+        const bool live = g_paint.obj == obj && g_paint.type == type;
+        for (size_t vi = 0; vi < mo.volumes.size(); ++vi) {
+            const ModelVolume &mv = *mo.volumes[vi];
+            if (!mv.is_model_part())
+                continue;
+            const TriangleSelector *sel = nullptr;
+            if (live)
+                for (auto &p : g_paint.selectors)
+                    if (p.first == int(vi))
+                        sel = p.second.get();
+            const Transform3f m = mv.get_matrix().cast<float>();
+            for (int state : {1, 2}) {
+                if (type == 2 && state == 2)
+                    continue;
+                const std::array<float, 4> c = type == 2 ? std::array<float, 4>{1.f, 0.55f, 0.f, 0.85f}
+                    : state == 1 ? (type == 1 ? std::array<float, 4>{0.27f, 0.27f, 1.f, 0.85f} : std::array<float, 4>{0.2f, 0.85f, 0.2f, 0.85f})
+                                 : std::array<float, 4>{1.f, 0.2f, 0.2f, 0.85f};
+                const indexed_triangle_set its = sel ? sel->get_facets(EnforcerBlockerType(state))
+                                                     : paint_facets(const_cast<ModelVolume &>(mv), type).get_facets(mv, EnforcerBlockerType(state));
+                for (const stl_triangle_vertex_indices &f : its.indices) {
+                    const Vec3f a = m * its.vertices[f[0]], b = m * its.vertices[f[1]], d = m * its.vertices[f[2]];
+                    const Vec3f n = (b - a).cross(d - a).normalized();
+                    for (const Vec3f *v : {&a, &b, &d})
+                        out.insert(out.end(), {v->x(), v->y(), v->z(), n.x(), n.y(), n.z(), c[0], c[1], c[2], c[3]});
+                }
+            }
+        }
+    }
+    jfloatArray arr = env->NewFloatArray(jsize(out.size()));
+    env->SetFloatArrayRegion(arr, 0, jsize(out.size()), out.data());
+    return arr;
 }
 
 JNIEXPORT jint JNICALL Java_app_orcadroid_Native_pick(JNIEnv *, jclass, jfloat ox, jfloat oy, jfloat oz, jfloat dx, jfloat dy, jfloat dz)

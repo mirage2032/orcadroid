@@ -76,8 +76,60 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         redraw()
     }
 
+    /** Painting brush, as Orca's painter gizmos: state 1 enforce / paint, 2 block, 0 erase; radius mm; sphere or
+     *  circle cursor; overhang angle (0 = paint anywhere, else only overhangs up to it). */
+    var paintState by mutableIntStateOf(1)
+    var paintRadius by mutableStateOf(2f)
+    var paintSphere by mutableStateOf(false)
+    var paintOverhang by mutableStateOf(0f)
+    private var painting = false
+
+    /** Shows the selected object's painting of the current kind (none outside the painting tools). */
+    fun showPaint() {
+        val i = selected
+        renderer.highlight = if (i >= 0 && isPaintGizmo(gizmo)) i to Native.paintOverlay(i, gizmo - GIZMO_SUPPORT) else null
+        redraw()
+    }
+
+    fun hidePaint() { renderer.highlight = null; redraw() }
+
+    /** A brush stroke on the selected object: start (false when the finger is not on it), dabs, end. */
+    fun paintStart(px: Float, py: Float): Boolean {
+        val i = selected
+        if (i < 0 || !isPaintGizmo(gizmo) || renderer.pick(px, py) != i) return false
+        Native.paintBegin(i, gizmo - GIZMO_SUPPORT)
+        painting = true
+        paintMove(px, py)
+        return true
+    }
+
+    fun paintMove(px: Float, py: Float) {
+        if (!painting) return
+        val (o, d) = renderer.ray(px, py)
+        val e = renderer.eye()
+        // Fuzzy skin has one state: "block" erases there, as Orca's fuzzy skin gizmo only paints or erases.
+        val state = if (gizmo == GIZMO_FUZZY && paintState == 2) 0 else paintState
+        if (Native.paintAt(o[0], o[1], o[2], d[0], d[1], d[2], e[0], e[1], e[2], paintRadius, state, paintSphere, paintOverhang)) showPaint()
+    }
+
+    fun paintStop() {
+        if (!painting) return
+        painting = false
+        Native.paintEnd()
+        changed()
+        showPaint()
+    }
+
+    fun paintClear() {
+        if (selected < 0) return
+        Native.paintClear(selected, gizmo - GIZMO_SUPPORT)
+        changed()
+        showPaint()
+    }
+
     fun showGizmo(g: Int) {
         endSimplifyPreview()
+        if (isPaintGizmo(gizmo) && !isPaintGizmo(g)) renderer.highlight = null
         gizmo = g
         renderer.gizmo = g
         editingConnectors = false
@@ -85,6 +137,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         if (g != GIZMO_TEXT) textTarget = -1
         if (g != GIZMO_SVG) svgTarget = -1
         if (g == GIZMO_BRIM) refreshEars() else renderer.setBrimEars(FloatArray(0))
+        if (isPaintGizmo(g)) showPaint()
         clearMeasure()
         redraw()
     }
@@ -789,6 +842,11 @@ const val GIZMO_BRIM = 9
 const val GIZMO_FLATTEN = 10
 /** Orca's Variable layer height (a main toolbar mode there, not a gizmo): no handles on the model. */
 const val GIZMO_LAYERS = 11
+/** Orca's painting gizmos: support, seam and fuzzy skin painting (Native.paint* type = gizmo - GIZMO_SUPPORT). */
+const val GIZMO_SUPPORT = 12
+const val GIZMO_SEAM = 13
+const val GIZMO_FUZZY = 14
+fun isPaintGizmo(g: Int) = g in GIZMO_SUPPORT..GIZMO_FUZZY
 
 /** Orca's emboss style as the text tool edits it; defaults are Orca's (10 mm text, 1 mm deep, a part, centred). */
 data class TextSpec(val text: String = "Text", val font: String = defaultFont(), val size: Float = 10f, val depth: Float = 1f,

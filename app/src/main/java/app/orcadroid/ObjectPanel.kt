@@ -162,7 +162,7 @@ private fun IconButtonText(icon: String, label: String, modifier: Modifier, enab
 }
 
 @Composable
-private fun SmallButton(label: String, modifier: Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun SmallButton(label: String, modifier: Modifier, enabled: Boolean = true, onClick: () -> Unit) {
     TonalButton(modifier, enabled, onClick) {
         Text(label, maxLines = 1, overflow = TextOverflow.Clip)
     }

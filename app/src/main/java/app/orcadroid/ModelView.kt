@@ -30,7 +30,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
     private val renderer = scene.renderer
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
 
-    private enum class Mode { NONE, ORBIT, PAN, DRAG_OBJECT, DRAG_AXIS, DRAG_ROTATE, DRAG_SCALE, DRAG_CUT, TWO_FINGER, AIM }
+    private enum class Mode { NONE, ORBIT, PAN, DRAG_OBJECT, DRAG_AXIS, DRAG_ROTATE, DRAG_SCALE, DRAG_CUT, TWO_FINGER, AIM, PAINT }
 
     private var mode = Mode.NONE
     private var lastX = 0f
@@ -107,8 +107,11 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 // Mouse: right or middle drag pans, like Orca on the desktop.
                 val panButtons = e.buttonState and (MotionEvent.BUTTON_SECONDARY or MotionEvent.BUTTON_TERTIARY)
                 if (panButtons != 0) axis = -1
+                if (isPaintGizmo(renderer.gizmo)) axis = -1
                 mode = when {
                     panButtons != 0 -> Mode.PAN
+                    // Painting: a finger on the object paints, elsewhere it turns the view (Orca: left drag paints).
+                    isPaintGizmo(renderer.gizmo) -> if (scene.paintStart(e.x, e.y)) Mode.PAINT else Mode.ORBIT
                     axis >= 0 && renderer.gizmo == GIZMO_CUT -> Mode.DRAG_CUT
                     renderer.gizmo == GIZMO_CUT || renderer.gizmo == GIZMO_MEASURE || renderer.gizmo == GIZMO_TEXT || renderer.gizmo == GIZMO_SVG || renderer.gizmo == GIZMO_BRIM || renderer.gizmo == GIZMO_FLATTEN ||
                         renderer.gizmo == GIZMO_SIMPLIFY || renderer.gizmo == GIZMO_BOOLEAN -> Mode.ORBIT // the object stays put
@@ -124,6 +127,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 if (axis >= 0) { renderer.activeAxis = axis; requestRender() }
             }
             MotionEvent.ACTION_POINTER_DOWN -> if (e.pointerCount == 2) {
+                if (mode == Mode.PAINT) scene.paintStop() // a second finger turns a stroke into a view gesture
                 mode = Mode.TWO_FINGER
                 moved = true
                 startSpan = span(e).coerceAtLeast(1f)
@@ -133,6 +137,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
             }
             MotionEvent.ACTION_MOVE -> {
                 if (mode == Mode.AIM) { scene.measureAim(e.x, e.y); return true }
+                if (mode == Mode.PAINT) { scene.paintMove(e.x, e.y); return true }
                 if (!moved && hypot(e.x - downX, e.y - downY) > slop) moved = true
                 if (moved) onMove(e)
                 lastX = e.x; lastY = e.y
@@ -161,6 +166,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
     }
 
     private fun endGesture() {
+        if (mode == Mode.PAINT) scene.paintStop()
         mode = Mode.NONE
         if (renderer.activeAxis >= 0) { renderer.activeAxis = -1; requestRender() }
     }
@@ -268,7 +274,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 pan(cx - lastCx, cy - lastCy)
                 lastCx = cx; lastCy = cy
             }
-            Mode.NONE, Mode.AIM -> {} // aiming is handled in onTouchEvent
+            Mode.NONE, Mode.AIM, Mode.PAINT -> {} // aiming and painting are handled in onTouchEvent
         }
         requestRender()
     }

@@ -109,6 +109,14 @@ object Native {
 
     /** Progress of a running slice() as "percent\tstep text"; safe to poll from any thread. */
     @JvmStatic external fun sliceProgress(): String
+    /** Orca's painting gizmos; type 0 support, 1 seam, 2 fuzzy skin. One stroke: begin, dabs, end (one undo step). */
+    @JvmStatic external fun paintBegin(obj: Int, type: Int)
+    @JvmStatic external fun paintAt(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float, ex: Float, ey: Float, ez: Float,
+                                    radius: Float, state: Int, sphere: Boolean, overhang: Float): Boolean
+    @JvmStatic external fun paintEnd()
+    @JvmStatic external fun paintClear(obj: Int, type: Int)
+    /** Painted triangles (object coordinates, 10 floats per vertex with colour) of one kind; live during a stroke. */
+    @JvmStatic external fun paintOverlay(obj: Int, type: Int): FloatArray
     /** Shows [plate]'s last slice in the preview; false if it was never sliced. */
     @JvmStatic external fun showPlateResult(plate: Int): Boolean
 
