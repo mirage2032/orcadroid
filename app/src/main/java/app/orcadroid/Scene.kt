@@ -218,6 +218,14 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
 
     var flattenError by mutableStateOf<String?>(null)
 
+    /** Lay on face's candidate faces drawn over the selected object, as Orca's gizmo. */
+    suspend fun showFlattenPlanes() {
+        val obj = selected
+        val data = if (obj >= 0) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { Native.layOnFacePlanes(obj) } else null
+        renderer.highlight = if (data == null || data.isEmpty()) null else obj to data
+        redraw()
+    }
+
     /** Lay on face: the tapped flat face goes onto the bed, one undo step, as Orca's click on a highlighted face. */
     fun flattenTap(px: Float, py: Float) {
         val i = selected

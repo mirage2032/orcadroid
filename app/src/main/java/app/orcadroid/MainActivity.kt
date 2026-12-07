@@ -513,7 +513,10 @@ class MainActivity : ComponentActivity() {
         GIZMO_SVG -> SvgPanel(scene)
         GIZMO_BRIM -> BrimEarsPanel(scene)
         GIZMO_FLATTEN -> Column(Modifier.padding(8.dp)) {
-            Text("Tap a flat face of the object to put it on the bed.", style = MaterialTheme.typography.bodySmall)
+            // Redrawn after each change: laying a face moves the others.
+            androidx.compose.runtime.LaunchedEffect(scene.selected, scene.revision) { scene.showFlattenPlanes() }
+            androidx.compose.runtime.DisposableEffect(Unit) { onDispose { scene.highlightVolumes(-1, IntArray(0), FloatArray(0)) } }
+            Text("Tap a highlighted face of the object to put it on the bed.", style = MaterialTheme.typography.bodySmall)
             scene.flattenError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
         else -> ObjectPanel(scene, pose)

@@ -1921,9 +1921,34 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_getSvg(JNIEnv *env, jcl
     return arr;
 }
 
+// GLGizmoFlatten::on_render: obj's candidate faces (instance 0) as translucent triangles in object coordinates, in
+// volumeHighlight's layout (x y z, normal, RGBA per vertex), in Orca's FLATTEN_COLOR. shortcut: no hover colour (touch).
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_layOnFacePlanes(JNIEnv *env, jclass, jint obj)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<float> out;
+    if (obj >= 0 && size_t(obj) < g_model.objects.size() && !g_model.objects[obj]->instances.empty()) {
+        const ModelObject &mo = *g_model.objects[obj];
+        const Transform3d no_offset = mo.instances.front()->get_matrix_no_offset();
+        for (const LayOnFacePlane &p : lay_on_face_planes(mo, no_offset)) {
+            // The outline is in the plane frame, where the face is horizontal: back to object coordinates.
+            const Transform3d to_object = no_offset.inverse() * p.to_plane_frame.inverse();
+            std::vector<Vec3f> pts;
+            for (const Vec3d &q : p.outline)
+                pts.push_back((to_object * q + 0.02 * p.normal).cast<float>()); // a hair off the face, against z-fighting
+            const Vec3f n = p.normal.cast<float>();
+            for (size_t k = 1; k + 1 < pts.size(); ++k) // convex: a fan
+                for (const Vec3f *v : {&pts[0], &pts[k], &pts[k + 1]})
+                    out.insert(out.end(), {v->x(), v->y(), v->z(), n.x(), n.y(), n.z(), 0.96f, 0.93f, 0.93f, 0.5f});
+        }
+    }
+    jfloatArray arr = env->NewFloatArray(jsize(out.size()));
+    env->SetFloatArrayRegion(arr, 0, jsize(out.size()), out.data());
+    return arr;
+}
+
 // Orca's Lay on Face: the flat face of obj (instance 0) under the world ray goes down onto the bed. Returns false when
 // the tap is not on one of Orca's candidate faces (lay_on_face_planes drops small and curved ones).
-// shortcut: the candidate faces are not drawn (Orca highlights the one under the mouse); a tap just tries the face.
 JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_layOnFace(JNIEnv *env, jclass, jint obj, jfloat ox, jfloat oy, jfloat oz,
                                                                jfloat dx, jfloat dy, jfloat dz)
 {

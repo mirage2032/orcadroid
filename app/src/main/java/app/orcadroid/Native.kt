@@ -258,6 +258,8 @@ object Native {
 
     /** Orca's Lay on Face: puts the flat face of [obj] under the world ray on the bed; false when there is none. */
     @JvmStatic external fun layOnFace(obj: Int, ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float): Boolean
+    /** Lay on face's candidate faces of [obj], as [volumeHighlight] triangles. */
+    @JvmStatic external fun layOnFacePlanes(obj: Int): FloatArray
 
     /** Brim ears of [obj]: world x, y, z, radius each. */
     @JvmStatic external fun brimEars(obj: Int): FloatArray
