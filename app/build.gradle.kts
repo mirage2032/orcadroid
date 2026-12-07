@@ -33,7 +33,10 @@ abstract class ProfilesZip : DefaultTask() {
         // Orca's toolbar icons, as plain assets (drawn by SvgIcons).
         val icons = listOf("toolbar_move", "toolbar_rotate", "toolbar_scale", "toolbar_flatten", "toolbar_cut", "toolbar_measure",
             "reduce_triangles", "toolbar_meshboolean", "toolbar_text", "svg_part", "toolbar_brimears", "toolbar_arrange",
-            "toolbar_orient", "topbar_undo", "topbar_redo", "cog")
+            "toolbar_orient", "topbar_undo", "topbar_redo", "cog", "toolbar_open", "split_objects", "split_parts", "instance_add",
+            "instance_remove", "menu_mirror_x", "menu_mirror_y", "menu_mirror_z", "custom-gcode_quality", "custom-gcode_time",
+            "menu_filament", "custom-gcode_motion", "retraction", "custom-gcode_filament", "im_gcode_pause", "im_gcode_custom",
+            "toolbar_add_plate", "align_x_center", "add_copies")
         out.resolve("icons").mkdirs()
         icons.forEach { images.get().asFile.resolve("$it.svg").copyTo(out.resolve("icons/$it.svg")) }
         // Orca's choice icons: a setting's option "v" shows param_v.svg when it exists (Field.cpp).

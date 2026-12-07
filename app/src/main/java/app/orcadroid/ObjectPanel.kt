@@ -23,6 +23,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.size
 import java.util.Locale
 import kotlin.math.PI
 
@@ -53,28 +54,31 @@ fun ObjectPanel(scene: Scene, pose: Pose, modifier: Modifier = Modifier) {
                 SmallButton("Copy", Modifier.weight(1f)) { scene.duplicateSelected() }
                 SmallButton("Delete", Modifier.weight(1f)) { scene.deleteSelected() }
             }
-            // Orca's right-click Mirror and Split menus.
+            // Orca's right-click Mirror menu, with its icons; Split and instances are on the tool rail, as on Orca's toolbar.
             var note by remember { mutableStateOf<String?>(null) }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for ((axis, name) in listOf("X", "Y", "Z").withIndex())
-                    SmallButton("Mirror $name", Modifier.weight(1f)) { note = null; scene.mirrorSelected(axis) }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                SmallButton("Split to objects", Modifier.weight(1f)) { note = scene.splitSelected(toParts = false) }
-                SmallButton("Split to parts", Modifier.weight(1f)) { note = scene.splitSelected(toParts = true) }
+                    IconButtonText("menu_mirror_${name.lowercase()}", "Mirror $name", Modifier.weight(1f)) { note = null; scene.mirrorSelected(axis) }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 SmallButton("Center", Modifier.weight(1f)) { scene.centerSelected() }
                 SmallButton("From inch", Modifier.weight(1f)) { scene.convertSelected(fromMeter = false) }
                 SmallButton("From meter", Modifier.weight(1f)) { scene.convertSelected(fromMeter = true) }
             }
-            // Orca's + / - on the toolbar: one more or one fewer instance of the object.
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                SmallButton("Add instance", Modifier.weight(1f)) { scene.changeInstances(add = true) }
-                SmallButton("Remove instance", Modifier.weight(1f)) { scene.changeInstances(add = false) }
-            }
             note?.let { Text(it, style = androidx.compose.material3.MaterialTheme.typography.bodySmall) }
         }
+    }
+}
+
+/** An outlined button with one of Orca's icons before its label. */
+@Composable
+private fun IconButtonText(icon: String, label: String, modifier: Modifier, onClick: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val ink = androidx.compose.material3.MaterialTheme.colorScheme.onSurface
+    val vector = remember(icon, ink) { SvgIcons.get(context, icon, ink) }
+    OutlinedButton(onClick = onClick, modifier = modifier, contentPadding = PaddingValues(horizontal = 4.dp)) {
+        androidx.compose.material3.Icon(vector, null, Modifier.padding(end = 4.dp).size(18.dp), tint = androidx.compose.ui.graphics.Color.Unspecified)
+        Text(label, maxLines = 1, overflow = TextOverflow.Clip)
     }
 }
 

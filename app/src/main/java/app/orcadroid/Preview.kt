@@ -55,8 +55,23 @@ data class PreviewState(val layers: Int, val low: Int, val high: Int, val movesF
 }
 
 /** libvgcode::EOptionType order, with Orca's legend names. */
-private val PREVIEW_OPTIONS = listOf("Travel", "Wipe", "Retractions", "Deretractions", "Seams", "Tool changes", "Color changes",
-    "Pause", "Custom G-code")
+private val PREVIEW_OPTIONS = listOf("Travel" to "param_travel_speed", "Wipe" to "custom-gcode_motion",
+    "Retractions" to "param_retraction", "Deretractions" to "retraction", "Seams" to "param_seam", "Tool changes" to "param_toolchange",
+    "Color changes" to "custom-gcode_filament", "Pause" to "im_gcode_pause", "Custom G-code" to "im_gcode_custom")
+
+/** Orca's icon for each colour scheme (its parameter icons), shown in the menu. */
+private val VIEW_ICONS = mapOf(1 to "custom-gcode_quality", 5 to "param_layer_height", 6 to "param_line_width", 3 to "param_speed",
+    7 to "param_volumetric_speed", 9 to "custom-gcode_time", 11 to "param_cooling_fan", 12 to "param_temperature",
+    14 to "param_acceleration", 2 to "menu_filament")
+
+@Composable
+private fun MenuIcon(name: String?) {
+    if (name == null) return
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val ink = MaterialTheme.colorScheme.onSurface
+    val vector = remember(name, ink) { SvgIcons.find(context, name, ink) } ?: return
+    androidx.compose.material3.Icon(vector, null, Modifier.size(22.dp), tint = Color.Unspecified)
+}
 
 /** Orca's colour schemes (libvgcode::EViewType ordinals) offered in the menu. */
 private val VIEW_TYPES = listOf(1 to "Line type", 5 to "Layer height", 6 to "Line width", 3 to "Speed", 7 to "Volumetric flow rate",
@@ -125,7 +140,8 @@ fun PreviewOverlay(stale: Boolean, onGl: (() -> Unit) -> Unit) {
                     }
                     DropdownMenu(menu, onDismissRequest = { menu = false }) {
                         VIEW_TYPES.forEach { (t, name) ->
-                            DropdownMenuItem(text = { Text(name) }, onClick = { menu = false; onGl { Native.previewSetViewType(t) } })
+                            DropdownMenuItem(text = { Text(name) }, leadingIcon = { MenuIcon(VIEW_ICONS[t]) },
+                                onClick = { menu = false; onGl { Native.previewSetViewType(t) } })
                         }
                     }
                 }
@@ -137,8 +153,9 @@ fun PreviewOverlay(stale: Boolean, onGl: (() -> Unit) -> Unit) {
                 Box {
                     TextButton(onClick = { optionsMenu = true }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Show ▾") }
                     DropdownMenu(optionsMenu, onDismissRequest = { optionsMenu = false }) {
-                        PREVIEW_OPTIONS.forEachIndexed { i, name ->
-                            DropdownMenuItem(text = { Text((if (options.getOrNull(i) == '1') "✓ " else "    ") + name) },
+                        PREVIEW_OPTIONS.forEachIndexed { i, (name, icon) ->
+                            DropdownMenuItem(text = { Text(name) }, leadingIcon = { MenuIcon(icon) },
+                                trailingIcon = { androidx.compose.material3.Checkbox(options.getOrNull(i) == '1', onCheckedChange = null) },
                                 onClick = { onGl { Native.previewToggleOption(i) }; toggled++ })
                         }
                     }

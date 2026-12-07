@@ -68,6 +68,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
@@ -431,17 +432,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Orca's canvas toolbar as a see-through rail on the right edge of the 3D view; wraps into more columns when short. */
-    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+    /** Orca's canvas toolbar as a see-through rail on the right edge of the 3D view: one column, scrolling when short. */
     @Composable
     private fun ToolRail(modifier: Modifier) {
         Surface(modifier, shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)) {
-            androidx.compose.foundation.layout.FlowColumn(Modifier.padding(3.dp), horizontalArrangement = Arrangement.spacedBy(2.dp),
-                itemHorizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(3.dp), verticalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
                 RailButton("topbar_undo", "Undo", enabled = !busy && scene.undoSteps.first > 0) { scene.undo() }
                 RailButton("topbar_redo", "Redo", enabled = !busy && scene.undoSteps.second > 0) { scene.undo(redo = true) }
                 RailButton("toolbar_arrange", "Arrange", enabled = !busy && scene.objectCount > 0, onClick = ::arrange)
                 RailButton("toolbar_orient", if (scene.selected >= 0) "Orient" else "Orient all", enabled = !busy && scene.objectCount > 0, onClick = ::orient)
+                // The rest of Orca's top toolbar: add a model, then what acts on the selection (shown only with one).
+                RailButton("toolbar_open", "Add model", enabled = !busy) { openFile() }
+                if (scene.selected >= 0) {
+                    RailButton("split_objects", "Split to objects", enabled = !busy) { scene.splitSelected(toParts = false)?.let { status = it } }
+                    RailButton("split_parts", "Split to parts", enabled = !busy) { scene.splitSelected(toParts = true)?.let { status = it } }
+                    RailButton("instance_add", "Add instance", enabled = !busy) { scene.changeInstances(add = true) }
+                    RailButton("instance_remove", "Remove instance", enabled = !busy) { scene.changeInstances(add = false) }
+                }
                 androidx.compose.material3.HorizontalDivider(Modifier.width(34.dp).padding(vertical = 4.dp))
                 tools.forEach { t ->
                     RailButton(t.icon, t.label, selected = scene.selected >= 0 && scene.gizmo == t.gizmo, enabled = scene.selected >= 0) {
@@ -821,7 +829,7 @@ class MainActivity : ComponentActivity() {
                     .onSizeChanged { railW = it.width })
                 // Left of the rail, so the two never overlap.
                 Column(Modifier.align(Alignment.BottomStart).widthIn(max = 560.dp).padding(start = 8.dp, top = 8.dp, bottom = 8.dp,
-                    end = if (tab == TAB_PREPARE) 66.dp else 8.dp).padding(bottom = if (tab == TAB_PREVIEW) 56.dp else 0.dp), // above the moves slider
+                    end = if (tab == TAB_PREPARE) with(LocalDensity.current) { railW.toDp() } + 12.dp else 8.dp).padding(bottom = if (tab == TAB_PREVIEW) 56.dp else 0.dp), // above the moves slider
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ClashWarning()
                     SliceWarnings()

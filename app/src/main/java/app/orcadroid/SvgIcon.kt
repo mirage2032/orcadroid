@@ -14,8 +14,8 @@ import org.xmlpull.v1.XmlPullParser
 /**
  * Orca's toolbar icons (SVGs from resources/images, packed into assets/icons by the build), drawn as Compose vectors.
  * Grey parts take [ink] so they read in light and dark themes; the teal accent keeps its colour.
- * shortcut: the subset Orca's toolbar SVGs use (path, rect, line, polyline, polygon, circle; fill/stroke styles); no
- * group transforms or CSS classes.
+ * shortcut: the subset Orca's toolbar SVGs use (path, rect, line, polyline, polygon, circle; fill/stroke styles; group
+ * translate/scale/matrix without rotation or skew); no CSS classes.
  */
 object SvgIcons {
     private val cache = HashMap<Pair<String, Color>, ImageVector>()
@@ -37,8 +37,22 @@ object SvgIcons {
         val x = Xml.newPullParser().apply { setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false); setInput(input, null) }
         var b: ImageVector.Builder? = null
         while (x.next() != XmlPullParser.END_DOCUMENT) {
+            if (x.eventType == XmlPullParser.END_TAG && x.name == "g") { b?.clearGroup(); continue }
             if (x.eventType != XmlPullParser.START_TAG) continue
             fun a(n: String) = x.getAttributeValue(null, n)
+            if (x.name == "g") { // Inkscape icons (instance_add…) place their parts with group transforms
+                var sx = 1f; var sy = 1f; var tx = 0f; var ty = 0f
+                Regex("(translate|scale|matrix)\\(([^)]*)\\)").findAll(a("transform") ?: "").forEach { m ->
+                    val v = m.groupValues[2].trim().split(Regex("[ ,]+")).mapNotNull { it.toFloatOrNull() }
+                    when (m.groupValues[1]) {
+                        "translate" -> { tx += sx * v.getOrElse(0) { 0f }; ty += sy * v.getOrElse(1) { 0f } }
+                        "scale" -> { sx *= v.getOrElse(0) { 1f }; sy *= v.getOrElse(1) { v.getOrElse(0) { 1f } } }
+                        else -> if (v.size == 6) { tx += sx * v[4]; ty += sy * v[5]; sx *= v[0]; sy *= v[3] }
+                    }
+                }
+                b?.addGroup(scaleX = sx, scaleY = sy, translationX = tx, translationY = ty)
+                continue
+            }
             fun f(n: String) = a(n)?.toFloatOrNull() ?: 0f
             if (x.name == "svg") {
                 val vb = a("viewBox")?.trim()?.split(Regex("[ ,]+"))?.map { it.toFloat() } ?: listOf(0f, 0f, f("width"), f("height"))
