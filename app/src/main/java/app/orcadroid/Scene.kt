@@ -592,6 +592,17 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         return null
     }
 
+    fun centerSelected() {
+        if (selected < 0) return
+        Native.centerObject(selected)
+        reload(select = selected)
+    }
+
+    fun convertSelected(fromMeter: Boolean) {
+        if (selected < 0) return
+        reload(select = Native.convertUnits(selected, fromMeter))
+    }
+
     fun duplicateSelected() {
         if (selected < 0) return
         reload(select = Native.duplicateObject(selected))

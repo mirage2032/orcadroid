@@ -2414,6 +2414,41 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_deleteObject(JNIEnv *env, jclas
     g_model.delete_object(size_t(obj));
 }
 
+// Orca's Center (Selection::center): the object's box centred on the current plate, in X and Y.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_centerObject(JNIEnv *env, jclass, jint obj)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size())
+        return throw_java(env, "Bad object index");
+    push_undo();
+    ModelObject &mo = *g_model.objects[obj];
+    ModelInstance &mi = *mo.instances.front();
+    const Vec2d target = bed_center() + plate_origin(bed_box(), g_current_plate);
+    const Vec3d c = mo.instance_bounding_box(0).center();
+    mi.set_offset(mi.get_offset() + Vec3d(target.x() - c.x(), target.y() - c.y(), 0.));
+    mo.invalidate_bounding_box();
+}
+
+// Orca's Convert from inch / from meter (Plater::convert_unit): the object scaled 25.4x or 1000x into a new object at
+// the end of the list. Returns its index.
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_convertUnits(JNIEnv *env, jclass, jint obj, jboolean fromMeter)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size()) {
+        throw_java(env, "Bad object index");
+        return -1;
+    }
+    push_undo();
+    ModelObjectPtrs converted;
+    g_model.objects[obj]->convert_units(converted, fromMeter ? ConversionType::CONV_FROM_METER : ConversionType::CONV_FROM_INCH, {});
+    g_model.delete_object(size_t(obj));
+    Model owner; // frees the converted objects (ModelObject's destructor is Model's)
+    owner.objects = converted;
+    for (ModelObject *c : converted)
+        g_model.add_object(*c)->ensure_on_bed();
+    return jint(g_model.objects.size()) - 1;
+}
+
 // Orca's File > New project: an empty plate, keeping the selected presets. Undoable here (Orca clears the history).
 JNIEXPORT void JNICALL Java_app_orcadroid_Native_newProject(JNIEnv *, jclass)
 {

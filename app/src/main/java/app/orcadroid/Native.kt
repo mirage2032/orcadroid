@@ -311,6 +311,11 @@ object Native {
     @JvmStatic external fun splitToObjects(obj: Int): Int
     @JvmStatic external fun splitToParts(obj: Int): Int
 
+    /** Orca's Center: the object centred on the current plate. */
+    @JvmStatic external fun centerObject(obj: Int)
+    /** Orca's Convert from inch (or meter); returns the converted object's index. */
+    @JvmStatic external fun convertUnits(obj: Int, fromMeter: Boolean): Int
+
     /** Orca's New project: no objects, one plate; presets stay. */
     @JvmStatic external fun newProject()
     /** Every object as one binary STL (Orca's Export all objects as STL). */

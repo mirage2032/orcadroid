@@ -63,6 +63,11 @@ fun ObjectPanel(scene: Scene, pose: Pose, modifier: Modifier = Modifier) {
                 SmallButton("Split to objects", Modifier.weight(1f)) { note = scene.splitSelected(toParts = false) }
                 SmallButton("Split to parts", Modifier.weight(1f)) { note = scene.splitSelected(toParts = true) }
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SmallButton("Center", Modifier.weight(1f)) { scene.centerSelected() }
+                SmallButton("From inch", Modifier.weight(1f)) { scene.convertSelected(fromMeter = false) }
+                SmallButton("From meter", Modifier.weight(1f)) { scene.convertSelected(fromMeter = true) }
+            }
             note?.let { Text(it, style = androidx.compose.material3.MaterialTheme.typography.bodySmall) }
         }
     }
