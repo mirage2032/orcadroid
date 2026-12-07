@@ -450,9 +450,8 @@ class MainActivity : ComponentActivity() {
     private fun PlateBar() {
         Row(Modifier.padding(horizontal = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            for (p in 0 until scene.plateCount)
-                FilterChip(selected = p == scene.currentPlate, enabled = !busy, onClick = { scene.selectPlate(p) }, label = { Text("Plate ${p + 1}") })
-            TextButton(enabled = !busy, onClick = { scene.addPlate() }) { Text("+ Plate") }
+            PillTabs(List(scene.plateCount) { "Plate ${it + 1}" }, scene.currentPlate, small = true, enabled = !busy) { scene.selectPlate(it) }
+            RoundIconButton("toolbar_add_plate", "Add plate", enabled = !busy, size = 38.dp) { scene.addPlate() }
             if (scene.plateCount > 1) TextButton(enabled = !busy, onClick = { scene.deletePlate(scene.currentPlate) }) { Text("Delete plate") }
         }
     }
@@ -517,30 +516,16 @@ class MainActivity : ComponentActivity() {
     /** The strip under the 3D view: Orca's canvas toolbar in Prepare, the output actions in Preview, and Slice. */
     @Composable
     private fun BottomBar(save: () -> Unit, wide: Boolean) {
-        Surface(tonalElevation = 3.dp) {
+        Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     if (!wide) {
-                        // Printer, filament and process: picked rarely, so their own sheet (Orca's sidebar top).
-                        FilledTonalButton(onClick = { sheet = SHEET_PRINTER }, contentPadding = PaddingValues(horizontal = 14.dp)) {
-                            if (tab == TAB_PREVIEW) {
-                                val ink = MaterialTheme.colorScheme.onSecondaryContainer
-                                val icon = remember(ink) { SvgIcons.get(this@MainActivity, "monitor_printer", ink) }
-                                androidx.compose.material3.Icon(icon, "Printer", Modifier.size(22.dp), tint = androidx.compose.ui.graphics.Color.Unspecified)
-                            } else Text("Printer")
-                        }
-                        // Orca's cog in Preview, where the row also holds Save and Send; the word fits in Prepare.
-                        FilledTonalButton(onClick = { sheet = SHEET_SETTINGS }, contentPadding = PaddingValues(horizontal = 14.dp)) {
-                            if (tab == TAB_PREVIEW) {
-                                val ink = MaterialTheme.colorScheme.onSecondaryContainer
-                                val cog = remember(ink) { SvgIcons.get(this@MainActivity, "cog", ink) }
-                                androidx.compose.material3.Icon(cog, "Settings", Modifier.size(22.dp), tint = androidx.compose.ui.graphics.Color.Unspecified)
-                            } else Text("Settings")
-                        }
-                        if (tab == TAB_PREPARE)
-                            FilledTonalButton(onClick = { sheet = SHEET_OBJECTS }, contentPadding = PaddingValues(horizontal = 14.dp)) { Text("Objects") }
+                        // Printer and filament, the process settings, the object list: each its own sheet.
+                        BarItem("printer", "Printer") { sheet = SHEET_PRINTER }
+                        BarItem("cog", "Settings") { sheet = SHEET_SETTINGS }
+                        if (tab == TAB_PREPARE) BarItem("menu_obj_cube", "Objects") { sheet = SHEET_OBJECTS }
                     }
                 }
                 OutputActions(save)
@@ -553,10 +538,14 @@ class MainActivity : ComponentActivity() {
     private fun OutputActions(save: () -> Unit, wide: Boolean = false) {
         if (tab == TAB_DEVICE) return
         if (tab == TAB_PREVIEW) {
-            OutlinedButton(enabled = canSend, onClick = save) { Text(if (wide) "Save G-code" else "Save") }
-            FilledTonalButton(enabled = canSend, onClick = { if (moonrakerUrl.isBlank()) connectionDialog = true else sendDialog = true }) { Text("Send") }
+            val pad = PaddingValues(horizontal = if (wide) 24.dp else 16.dp)
+            OutlinedButton(enabled = canSend, onClick = save, modifier = Modifier.height(48.dp), contentPadding = pad) { Text(if (wide) "Save G-code" else "Save") }
+            FilledTonalButton(enabled = canSend, onClick = { if (moonrakerUrl.isBlank()) connectionDialog = true else sendDialog = true },
+                modifier = Modifier.height(48.dp), contentPadding = pad) { Text("Send") }
         }
-        Button(enabled = canSlice, onClick = ::slice) { Text("Slice") }
+        Button(enabled = canSlice, onClick = ::slice, modifier = Modifier.height(48.dp), contentPadding = PaddingValues(horizontal = if (tab == TAB_PREVIEW && !wide) 20.dp else 28.dp)) {
+            Text("Slice", style = MaterialTheme.typography.titleMedium)
+        }
     }
 
     /** The selection's tool controls, floating over the bottom of the 3D view so the model stays in sight. */
@@ -565,21 +554,18 @@ class MainActivity : ComponentActivity() {
         val pose = scene.pose ?: return
         val open = toolCardOpen
         val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.38f).dp
-        Surface(modifier, shape = MaterialTheme.shapes.large, tonalElevation = 2.dp, shadowElevation = 6.dp) {
+        Surface(modifier, shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerLow, shadowElevation = 8.dp) {
             Column {
-                Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     // Two tabs: the object (left) and the rail's tool (right); tapping one opens the card on it.
-                    for ((tool, label) in listOf(false to "Object", true to (tools.firstOrNull { it.gizmo == scene.gizmo }?.label ?: "Move"))) {
-                        val on = toolTab == tool
-                        Text(label, Modifier.padding(end = 6.dp).clip(MaterialTheme.shapes.small)
-                            .background(if (on) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-                            .clickable { if (on) toolCardOpen = !open else { toolTab = tool; toolCardOpen = true } }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                            style = MaterialTheme.typography.titleSmall, color = if (on) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+                    val toolLabel = tools.firstOrNull { it.gizmo == scene.gizmo }?.label ?: "Move"
+                    PillTabs(listOf("Object", toolLabel), if (toolTab) 1 else 0, small = true) { i ->
+                        val tool = i == 1
+                        if (tool == toolTab) toolCardOpen = !open else { toolTab = tool; toolCardOpen = true }
                     }
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = { toolCardOpen = !open }) { Text(if (open) "▾" else "▴", fontSize = 18.sp) }
-                    TextButton(onClick = { scene.select(-1) }) { Text("✕", fontSize = 18.sp) }
+                    LineIconButton(if (open) LineIcons.ChevronDown else LineIcons.ChevronUp, if (open) "Fold" else "Unfold") { toolCardOpen = !open }
+                    LineIconButton(LineIcons.Close, "Deselect") { scene.select(-1) }
                 }
                 // Folded, the panel stays composed at zero height, so its choices (cut options…) survive folding.
                 Column(Modifier.then(if (open) Modifier.heightIn(max = maxHeight) else Modifier.height(0.dp)).clipToBounds()
@@ -922,14 +908,10 @@ class MainActivity : ComponentActivity() {
         }
 
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 // Tabs take the leftover width on phones; File keeps its one line.
-                SingleChoiceSegmentedButtonRow(if (wide) Modifier else Modifier.weight(1f)) {
-                    listOf("Prepare", "Preview", "Device").forEachIndexed { i, label ->
-                        SegmentedButton(selected = tab == i, onClick = { tab = i }, shape = SegmentedButtonDefaults.itemShape(i, 3), icon = {}) { Text(label, maxLines = 1, softWrap = false) }
-                    }
-                }
+                PillTabs(listOf("Prepare", "Preview", "Device"), tab, if (wide) Modifier else Modifier.weight(1f), fill = !wide) { tab = it }
                 if (wide) Spacer(Modifier.weight(1f))
                 FileMenu()
                 if (wide) OutputActions(save, wide = true) // tablets: no bottom strip, the sidebar has settings and objects
@@ -1029,9 +1011,7 @@ class MainActivity : ComponentActivity() {
     private fun FileMenu() {
         var open by remember { mutableStateOf(false) }
         Box {
-            OutlinedButton(enabled = !busy, onClick = { open = true }, contentPadding = PaddingValues(horizontal = 14.dp)) {
-                Text("File", maxLines = 1, softWrap = false)
-            }
+            RoundIconButton("menu_open", "File", enabled = !busy) { open = true }
             DropdownMenu(open, onDismissRequest = { open = false }) {
                 DropdownMenuItem(text = { Text("New project") }, enabled = scene.objectCount > 0, onClick = {
                     open = false; Native.newProject(); modelName = "plate"; scene.clearMeasure(); scene.reload()

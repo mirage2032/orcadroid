@@ -1,0 +1,107 @@
+package app.orcadroid
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+
+/** A row of pill tabs in one rounded track; the selected one fills with the accent. */
+@Composable
+fun PillTabs(labels: List<String>, selected: Int, modifier: Modifier = Modifier, small: Boolean = false,
+             fill: Boolean = false, enabled: Boolean = true, onSelect: (Int) -> Unit) {
+    Row(modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest).padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        labels.forEachIndexed { i, label ->
+            val on = i == selected
+            val bg by animateColorAsState(if (on) MaterialTheme.colorScheme.primary else Color.Transparent, label = "tab")
+            val fg = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+            Box((if (fill) Modifier.weight(1f) else Modifier).heightIn(min = if (small) 32.dp else 38.dp).clip(CircleShape).background(bg)
+                .clickable(enabled = enabled) { onSelect(i) }.padding(horizontal = if (small) 14.dp else 16.dp), contentAlignment = Alignment.Center) {
+                Text(label, color = fg, maxLines = 1, softWrap = false,
+                    style = if (small) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleSmall)
+            }
+        }
+    }
+}
+
+/** An Orca icon over a small label: the bottom bar's buttons. */
+@Composable
+fun RowScope.BarItem(icon: String, label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    val ink = MaterialTheme.colorScheme.onSurface
+    val context = LocalContext.current
+    val vector = remember(icon, ink) { SvgIcons.get(context, icon, ink) }
+    Column(Modifier.widthIn(min = 60.dp).clip(MaterialTheme.shapes.medium).clickable(enabled = enabled, onClick = onClick)
+        .padding(horizontal = 6.dp, vertical = 4.dp).alpha(if (enabled) 1f else 0.4f),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Icon(vector, null, Modifier.size(26.dp), tint = Color.Unspecified)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1, textAlign = TextAlign.Center)
+    }
+}
+
+/** An Orca icon in a round tonal button (File). */
+@Composable
+fun RoundIconButton(icon: String, label: String, enabled: Boolean = true, size: Dp = 44.dp, onClick: () -> Unit) {
+    val ink = MaterialTheme.colorScheme.onSurface
+    val context = LocalContext.current
+    val vector = remember(icon, ink) { SvgIcons.get(context, icon, ink) }
+    Box(Modifier.size(size).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest)
+        .clickable(enabled = enabled, onClick = onClick).alpha(if (enabled) 1f else 0.4f), contentAlignment = Alignment.Center) {
+        Icon(vector, label, Modifier.size(size * 0.48f), tint = Color.Unspecified)
+    }
+}
+
+/** The tool card's flat tonal button, rounded like the card. */
+@Composable
+fun TonalButton(modifier: Modifier, enabled: Boolean, onClick: () -> Unit, content: @Composable RowScope.() -> Unit) =
+    androidx.compose.material3.FilledTonalButton(onClick, modifier.heightIn(min = 44.dp), enabled, shape = MaterialTheme.shapes.medium,
+        colors = androidx.compose.material3.ButtonDefaults.filledTonalButtonColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest, contentColor = MaterialTheme.colorScheme.onSurface),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp), content = content)
+
+/** Stroked line icons Orca has no fitting svg for: chevron and close. */
+object LineIcons {
+    private fun line(name: String, block: androidx.compose.ui.graphics.vector.PathBuilder.() -> Unit) =
+        ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).path(stroke = SolidColor(Color.Black), strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round, pathBuilder = block).build()
+    val ChevronDown = line("down") { moveTo(6f, 9f); lineTo(12f, 15f); lineTo(18f, 9f) }
+    val ChevronUp = line("up") { moveTo(6f, 15f); lineTo(12f, 9f); lineTo(18f, 15f) }
+    val Close = line("close") { moveTo(6f, 6f); lineTo(18f, 18f); moveTo(18f, 6f); lineTo(6f, 18f) }
+}
+
+/** A small round icon button for a [LineIcons] glyph. */
+@Composable
+fun LineIconButton(icon: ImageVector, label: String, onClick: () -> Unit) {
+    Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Icon(icon, label, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}

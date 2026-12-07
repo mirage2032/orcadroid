@@ -137,7 +137,7 @@ private fun IconButtonText(icon: String, label: String, modifier: Modifier, enab
     val context = androidx.compose.ui.platform.LocalContext.current
     val ink = androidx.compose.material3.MaterialTheme.colorScheme.onSurface
     val vector = remember(icon, ink) { SvgIcons.get(context, icon, ink) }
-    OutlinedButton(onClick = onClick, modifier = modifier, enabled = enabled, contentPadding = PaddingValues(horizontal = 4.dp)) {
+    TonalButton(modifier, enabled, onClick) {
         androidx.compose.material3.Icon(vector, null, Modifier.padding(end = 4.dp).size(18.dp), tint = androidx.compose.ui.graphics.Color.Unspecified)
         Text(label, maxLines = 1, overflow = TextOverflow.Clip)
     }
@@ -145,7 +145,7 @@ private fun IconButtonText(icon: String, label: String, modifier: Modifier, enab
 
 @Composable
 private fun SmallButton(label: String, modifier: Modifier, enabled: Boolean = true, onClick: () -> Unit) {
-    OutlinedButton(onClick = onClick, modifier = modifier, enabled = enabled, contentPadding = PaddingValues(horizontal = 4.dp)) {
+    TonalButton(modifier, enabled, onClick) {
         Text(label, maxLines = 1, overflow = TextOverflow.Clip)
     }
 }
