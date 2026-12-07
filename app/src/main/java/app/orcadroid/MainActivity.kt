@@ -87,7 +87,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var scene: Scene
     private lateinit var startup: Job
     private val prefs by lazy { getSharedPreferences("presets", MODE_PRIVATE) }
-    private val presetKeys = listOf("printer", "filament", "process")
+    private val presets by lazy { Presets(prefs) }
     /** Saved / uploaded G-code name: with the plate number when there are several, as Orca's "_plate_2". */
     private val gcodeName get() = if (scene.plateCount > 1) "${modelName}_plate_${scene.currentPlate + 1}.gcode" else "$modelName.gcode"
     /** The current plate's G-code: each plate keeps its own slice, as in Orca. */
@@ -178,7 +178,7 @@ class MainActivity : ComponentActivity() {
             busy = true
             status = "Preparing printer profiles…"
             val ok = withContext(Dispatchers.Default) {
-                runCatching { unpackProfiles(this@MainActivity); restorePresets() }
+                runCatching { unpackProfiles(this@MainActivity); presets.restore() }
                     .onFailure { status = "Profiles failed: ${it.message}" }.isSuccess
             }
             refreshPresets()
@@ -213,59 +213,13 @@ class MainActivity : ComponentActivity() {
 
     // ---- presets ----
 
-    /** Re-selects the saved vendor and presets (worker thread). */
-    private fun restorePresets() {
-        val vendor = prefs.getString("vendor", null) ?: return
-        val printer = prefs.getString("printer", null) ?: return
-        Native.loadVendor(vendor)
-        // A project preset saved by an older build ("name(file.3mf)") is gone: its system parent, else the maker's first
-        // printer, never Orca's empty default.
-        fun select(type: Int, name: String) =
-            Native.selectPreset(type, name) || Native.selectPreset(type, withoutProjectSuffix(name))
-        if (!select(Native.PRINTER, printer) || Native.restorableName(Native.PRINTER).isEmpty()) presetRows(Native.PRINTER).firstOrNull()?.let { Native.selectPreset(Native.PRINTER, it.value) }
-        for (t in listOf(Native.PROCESS, Native.FILAMENT)) prefs.getString(presetKeys[t], null)?.let { select(t, it) }
-        restoreFilamentList()
-    }
-
-    /** A project preset's name without its file ("name(file.3mf)" -> "name", PresetCollection::load_external_preset). */
-    private fun withoutProjectSuffix(name: String) = name.replace(Regex("\\([^()]*\\.3mf\\)$"), "")
-
-    /** How the favourites store [name] of [type]: printers as "vendor\tname" (the maker list selects them in one tap). */
-    private fun favouriteValue(type: Int, name: String) =
-        if (type == Native.PRINTER) printerFavourite(prefs.getString("vendor", "").orEmpty(), name) else name
-
-    private fun printerFavourite(vendor: String, name: String) = "$vendor\t$name"
-
-    /**
-     * Orca keeps each printer's filament list (filament_01..., filament_colors in its app config) and puts it back at
-     * start and when that printer is picked again. Saved here as "preset\t#colour" lines, filament 1 first.
-     */
-    private fun filamentListKey() = Native.restorableName(Native.PRINTER).takeIf { it.isNotEmpty() }?.let { "filaments@$it" }
-
-    private fun saveFilamentList() {
-        val key = filamentListKey() ?: return
-        // A project's own preset ("name(file.3mf)") is gone after a restart: its name without the file stays readable.
-        val lines = readFilaments().map { withoutProjectSuffix(it.preset) + "\t" + it.colour }
-        prefs.edit().putString(key, lines.joinToString("\n")).apply()
-    }
-
-    private fun restoreFilamentList() {
-        val key = filamentListKey() ?: return
-        // None saved for this printer: one filament, as Orca's update_selections with no filament_01.
-        val rows = prefs.getString(key, null)?.lines()?.map { it.split('\t') } ?: listOf(listOf(""))
-        Native.setFilaments(rows.drop(1).map { it[0] }.toTypedArray(), rows.map { it.getOrElse(1) { "" } }.toTypedArray())
-    }
-
     /** Reads the native selection into the UI and the saved preferences, and the bed into the viewer. */
     private fun refreshPresets() {
-        val vendor = prefs.getString("vendor", null)
+        val vendor = presets.vendor
         presetNames = Array(3) { t -> if (vendor == null) null else Native.presetNames(t).firstOrNull() }
-        // Project presets do not outlive the app: remember what they are based on (nothing, to keep the saved one).
-        if (vendor != null)
-            prefs.edit().apply { for (t in 0..2) Native.restorableName(t).takeIf { it.isNotEmpty() }?.let { putString(presetKeys[t], it) } }.apply()
+        presets.remember()
         dirty = IntArray(3) { Native.dirtyCount(it) }
         filaments = readFilaments()
-        if (vendor != null) saveFilamentList()
         adoptPrinterConnection()
         settingsRevision++
         scene.changed()
@@ -293,15 +247,11 @@ class MainActivity : ComponentActivity() {
     /** After an edit of the filament list: re-read it; the slice is out of date. */
     private fun filamentsChanged() {
         filaments = readFilaments()
-        saveFilamentList()
+        presets.saveFilamentList()
         scene.changed()
     }
 
-    /** Orca's suggestion for a copy: user presets keep their name, system ones lose the "@Vendor" tail. */
-    private fun suggestedName(type: Int): String {
-        val name = presetNames[type].orEmpty()
-        return if (Native.isUserPreset(type)) name else name.substringBefore(" @").trim() + " - Copy"
-    }
+    private fun suggestedName(type: Int) = presets.suggestedName(type, presetNames[type].orEmpty())
 
     private fun savePreset(type: Int, name: String): String? =
         runCatching { Native.savePreset(type, name) }.exceptionOrNull()?.let { it.message ?: "Save failed" }
@@ -312,8 +262,8 @@ class MainActivity : ComponentActivity() {
             // A deleted preset leaves the favourites too (the maker list would otherwise offer a printer that is gone).
             val name = presetNames[type].orEmpty()
             val parent = Native.deletePreset(type)
-            val value = favouriteValue(type, name)
-            if (value in favourites(type)) toggleFavourite(type, value)
+            val value = presets.favouriteValue(type, name)
+            if (value in presets.favourites(type)) toggleFavourite(type, value)
             // Back to the preset it was based on, like Orca; printers also re-pick filament and process.
             if (parent.isEmpty() || !Native.selectPreset(type, parent)) Native.selectPreset(type, presetRows(type).first().value)
         }.onFailure { status = it.message ?: "Delete failed" }
@@ -345,9 +295,7 @@ class MainActivity : ComponentActivity() {
      */
     private fun copyIfSystem(type: Int): Boolean {
         if (Native.isUserPreset(type) || Native.dirtyCount(type) == 0) return false
-        val base = suggestedName(type)
-        val name = if (!Native.presetExists(type, base)) base
-            else generateSequence(2) { it + 1 }.map { "$base ($it)" }.first { !Native.presetExists(type, it) }
+        val name = presets.freeName(type, suggestedName(type))
         savePreset(type, name)?.let { status = it; return false }
         status = "Saved your change as \"$name\": the maker's profile stays as it was"
         refreshPresets()
@@ -361,24 +309,17 @@ class MainActivity : ComponentActivity() {
         else unsaved = PendingSwitch(Native.PRINTER, "another printer", dirty.sum(), false) { pickPrinterMaker() }
     }
 
-    // ---- favourites: starred presets, listed first in their picker ("maker\tprinter" for printers, any maker) ----
-    private val favouriteKeys = listOf("fav_printers", "fav_filaments", "fav_processes")
-    private fun favourites(type: Int): Set<String> = prefs.getStringSet(favouriteKeys[type], null) ?: emptySet()
-    private fun toggleFavourite(type: Int, value: String) {
-        val set = favourites(type).toMutableSet()
-        if (!set.remove(value)) set.add(value)
-        prefs.edit().putStringSet(favouriteKeys[type], set).apply()
-        favouritesRevision++
-    }
+    // ---- favourites (Presets); the revision redraws the stars ----
+    private fun toggleFavourite(type: Int, value: String) { presets.toggleFavourite(type, value); favouritesRevision++ }
     private var favouritesRevision by mutableIntStateOf(0)
 
     /** Star for the selected preset of [type] (settings title, process title bar), as the pickers' stars. */
     @Composable
     private fun FavouriteStar(type: Int) {
         val name = presetNames[type] ?: return
-        val value = favouriteValue(type, name)
+        val value = presets.favouriteValue(type, name)
         @Suppress("UNUSED_EXPRESSION") favouritesRevision // redraw on a toggle
-        val on = value in favourites(type)
+        val on = value in presets.favourites(type)
         TextButton(onClick = { toggleFavourite(type, value) }) {
             Text(if (on) "★" else "☆", style = MaterialTheme.typography.titleLarge)
         }
@@ -387,17 +328,17 @@ class MainActivity : ComponentActivity() {
     /** A filament or process picker with stars; favourites the current printer cannot use are not listed. */
     private fun presetPicker(type: Int, title: String, onPick: (String) -> Unit): Picker {
         val rows = presetRows(type)
-        return Picker(title, rows, favourites = { rows.filter { it.value in favourites(type) } },
-            isFavourite = { it in favourites(type) }, star = { toggleFavourite(type, it) }, onPick = onPick)
+        return Picker(title, rows, favourites = { rows.filter { it.value in presets.favourites(type) } },
+            isFavourite = { it in presets.favourites(type) }, star = { toggleFavourite(type, it) }, onPick = onPick)
     }
 
     private fun pickPrinterMaker() {
         // Favourite printers first: one tap loads their maker and selects them.
         // The user's own printers too, of any maker, under User presets (one tap, as favourites).
         val own = Native.userPrinters().map { it.split('\t') }.sortedBy { it[0].lowercase() }
-            .map { (name, vendor) -> PickRow(listOf(name), "\u0001" + printerFavourite(vendor, name)) }
+            .map { (name, vendor) -> PickRow(listOf(name), "\u0001" + presets.printerFavourite(vendor, name)) }
         val ownValues = own.map { it.value }.toSet()
-        val favs = { favourites(Native.PRINTER).sorted().map { PickRow(listOf(it.substringAfter('\t')), "\u0001$it", locked = "\u0001$it" !in ownValues) } }
+        val favs = { presets.favourites(Native.PRINTER).sorted().map { PickRow(listOf(it.substringAfter('\t')), "\u0001$it", locked = "\u0001$it" !in ownValues) } }
         picker = Picker("Printer maker", flatRows(Native.listVendors()), favourites = favs, userRows = own) { v ->
             if (v.startsWith('\u0001')) v.drop(1).split('\t', limit = 2).let { (vendor, printer) -> loadPrinters(vendor, printer) }
             else loadPrinters(v, null)
@@ -416,17 +357,17 @@ class MainActivity : ComponentActivity() {
                 status = ""
                 fun use(name: String) {
                     Native.selectPreset(Native.PRINTER, name)
-                    restoreFilamentList() // that printer's filaments, as Orca's update_selections
-                    prefs.edit().putString("vendor", vendor).putString("printer", name).apply()
+                    presets.restoreFilamentList() // that printer's filaments, as Orca's update_selections
+                    presets.rememberPrinter(vendor, name)
                     refreshPresets()
                 }
                 // A user printer is not among the maker's printer names, but is loaded with them.
                 if (printer != null && (printer in names || Native.presetExists(Native.PRINTER, printer))) return@onSuccess use(printer)
                 val rows = presetRows(Native.PRINTER)
                 picker = Picker(vendor, rows, onCancel = ::restoreAfterCancel,
-                    favourites = { rows.filter { printerFavourite(vendor, it.value) in favourites(Native.PRINTER) } },
-                    isFavourite = { printerFavourite(vendor, it) in favourites(Native.PRINTER) },
-                    star = { toggleFavourite(Native.PRINTER, printerFavourite(vendor, it)) }, onPick = ::use)
+                    favourites = { rows.filter { presets.printerFavourite(vendor, it.value) in presets.favourites(Native.PRINTER) } },
+                    isFavourite = { presets.printerFavourite(vendor, it) in presets.favourites(Native.PRINTER) },
+                    star = { toggleFavourite(Native.PRINTER, presets.printerFavourite(vendor, it)) }, onPick = ::use)
             }
         }
     }
@@ -435,7 +376,7 @@ class MainActivity : ComponentActivity() {
     private fun restoreAfterCancel() {
         busy = true
         lifecycleScope.launch {
-            withContext(Dispatchers.Default) { runCatching { restorePresets() } }
+            withContext(Dispatchers.Default) { runCatching { presets.restore() } }
             refreshPresets()
             busy = false
         }
