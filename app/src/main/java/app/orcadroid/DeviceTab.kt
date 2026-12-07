@@ -26,13 +26,16 @@ fun deviceUrl(moonrakerUrl: String): String? = runCatching {
     URI(u).host?.let { "http://$it/" }
 }.getOrNull()
 
+/** The printer preset's own web page address (Orca's print_host_webui), with http:// when it has no scheme. */
+fun deviceWebUi(url: String): String = url.trim().let { if ("://" in it) it else "http://$it" }
+
 @SuppressLint("SetJavaScriptEnabled") // Mainsail and Fluidd are JavaScript apps; the page is the user's own printer
 @Composable
 fun DeviceTab(url: String?, onSetup: () -> Unit, modifier: Modifier = Modifier) {
     Surface(modifier.fillMaxSize()) { // opaque: covers the 3D view, which stays alive underneath
         if (url == null) {
             Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.Start) {
-                Text("No printer connected yet.", style = MaterialTheme.typography.titleMedium)
+                Text("This printer has no connection yet.", style = MaterialTheme.typography.titleMedium)
                 Button(onClick = onSetup) { Text("Set up Klipper connection") }
             }
         } else Box(Modifier.fillMaxSize()) {

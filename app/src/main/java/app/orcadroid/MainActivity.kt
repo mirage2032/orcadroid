@@ -114,7 +114,10 @@ class MainActivity : ComponentActivity() {
     private var modelName = "plate"
     private var sendDialog by mutableStateOf(false)
     private var connectionDialog by mutableStateOf(false)
+    // The selected printer preset's connection (readConnection): Moonraker address, API key, web page if set apart.
     private var moonrakerUrl by mutableStateOf("")
+    private var moonrakerKey = ""
+    private var printerWebUi by mutableStateOf("")
     /** Opens the system file picker; set by the composition (it owns the launcher). */
     private var openFile: () -> Unit = {}
     private var addFile: () -> Unit = {}
@@ -171,7 +174,6 @@ class MainActivity : ComponentActivity() {
         view = ModelView(this, scene)
         view.onEmptyLongPress = { x, y -> if (tab == TAB_PREPARE && !busy) emptyMenuAt = androidx.compose.ui.geometry.Offset(x, y) }
         renderer.onFrame = { runOnUiThread { scene.frame++ } }
-        moonrakerUrl = prefs.getString("moonraker_url", "")!!
         mode = prefs.getInt("mode", 0)
         setContent { OrcaTheme { Surface(Modifier.fillMaxSize()) { AppShell() } } }
         startup = lifecycleScope.launch {
@@ -182,6 +184,7 @@ class MainActivity : ComponentActivity() {
                     .onFailure { status = "Profiles failed: ${it.message}" }.isSuccess
             }
             refreshPresets()
+            moveAppConnection()
             // The process outlived the screen (Back, rotation…): show the plate the native side still holds.
             if (Native.objectCount() > 0 && scene.objectCount == 0) scene.reload()
             if (ok && scene.objectCount == 0)
@@ -220,28 +223,55 @@ class MainActivity : ComponentActivity() {
         presets.remember()
         dirty = IntArray(3) { Native.dirtyCount(it) }
         filaments = readFilaments()
-        adoptPrinterConnection()
+        readConnection()
         settingsRevision++
         scene.changed()
         scene.refreshBed()
     }
 
     /**
-     * Orca keeps the printer connection in the printer preset (host_type, print_host, printhost_apikey), so a printer
-     * imported from Orca on a PC brings its Klipper address. Taken once per printer change: an address set here by hand
-     * stays until another printer is picked. Moonraker answers Orca's "Octo/Klipper" type.
-     * shortcut: other host types (PrusaLink, Duet, ...) are not supported yet, so their address is not taken.
+     * The printer connection is part of the printer preset, as in Orca (host_type, print_host, printhost_apikey,
+     * print_host_webui), so each printer has its own and a printer from Orca on a PC brings its address. The app speaks
+     * Moonraker, which also answers Orca's default "Octo/Klipper" type.
+     * shortcut: other host types (PrusaLink, Duet, ...) are not supported yet, so their address is not used.
      */
-    private fun adoptPrinterConnection() {
-        val printer = presetNames[Native.PRINTER] ?: return
-        if (prefs.getString("connection_from", null) == printer) return
-        val (type, host, key) = Native.optionValues(Native.PRINTER, arrayOf("host_type", "print_host", "printhost_apikey"))
-            .map { it.substringBefore('\u001e') }
-        prefs.edit().putString("connection_from", printer).apply()
-        if (type != "octoprint" || host.isBlank() || host == moonrakerUrl) return
-        prefs.edit().putString("moonraker_url", host).putString("moonraker_key", key).apply()
-        moonrakerUrl = host
-        status = "Printer connection set from the $printer preset: $host"
+    private fun readConnection() {
+        val v = if (presetNames[Native.PRINTER] == null) List(4) { "" }
+            else Native.optionValues(Native.PRINTER, arrayOf("host_type", "print_host", "printhost_apikey", "print_host_webui"))
+                .map { it.substringBefore('\u001e').trim() }
+        val moonraker = v[0] == "moonraker" || v[0] == "octoprint"
+        moonrakerUrl = if (moonraker) v[1] else ""
+        moonrakerKey = if (moonraker) v[2] else ""
+        printerWebUi = v[3]
+    }
+
+    /**
+     * Orca's printer connection dialog (PhysicalPrinterDialog): the address goes into the printer preset, which is saved;
+     * a maker's profile is saved as the user's copy first, as any edit of it. False when it could not be saved.
+     */
+    private fun saveConnection(url: String, key: String): Boolean {
+        val printer = presetNames[Native.PRINTER] ?: run { status = "Pick a printer first"; return false }
+        val type = Native.optionValues(Native.PRINTER, arrayOf("host_type")).first().substringBefore('\u001e')
+        runCatching {
+            if (type != "moonraker" && type != "octoprint") Native.setOption(Native.PRINTER, "host_type", "moonraker")
+            Native.setOption(Native.PRINTER, "print_host", url.trim())
+            Native.setOption(Native.PRINTER, "printhost_apikey", key.trim())
+        }.onFailure { status = it.message ?: "Could not set the connection"; return false }
+        return when {
+            Native.dirtyCount(Native.PRINTER) == 0 -> true
+            Native.isUserPreset(Native.PRINTER) -> savePreset(Native.PRINTER, printer)?.let { status = it; false } ?: true
+            else -> copyIfSystem(Native.PRINTER)
+        }
+    }
+
+    /** Older builds kept one address for the app: it moves once into the current printer's preset, where Orca has it. */
+    private fun moveAppConnection() {
+        val url = prefs.getString("moonraker_url", null) ?: return
+        if (presetNames[Native.PRINTER] == null) return // no printer yet: next start
+        val key = prefs.getString("moonraker_key", "").orEmpty()
+        prefs.edit().remove("moonraker_url").remove("moonraker_key").remove("connection_from").apply()
+        if (url.isNotBlank() && (url != moonrakerUrl || key != moonrakerKey) && saveConnection(url, key))
+            status = "The printer address is now part of the ${presetNames[Native.PRINTER]} preset, as in Orca"
     }
 
     /** After an edit of the filament list: re-read it; the slice is out of date. */
@@ -1015,7 +1045,7 @@ class MainActivity : ComponentActivity() {
         val plates = slicedPlates
         lifecycleScope.launch {
             status = withContext(Dispatchers.IO) {
-                val host = Moonraker(moonrakerUrl, prefs.getString("moonraker_key", "")!!)
+                val host = Moonraker(moonrakerUrl, moonrakerKey)
                 var done = 0
                 val error = plates.firstNotNullOfOrNull { p ->
                     runCatching { host.upload(plateGcodeFile(p), plateGcodeName(p), false); done++ }.exceptionOrNull()
@@ -1051,7 +1081,7 @@ class MainActivity : ComponentActivity() {
         val name = gcodeName
         lifecycleScope.launch {
             status = withContext(Dispatchers.IO) {
-                runCatching { Moonraker(moonrakerUrl, prefs.getString("moonraker_key", "")!!).upload(gcodeFile, name, print) }
+                runCatching { Moonraker(moonrakerUrl, moonrakerKey).upload(gcodeFile, name, print) }
                     .fold({ if (print) "Printing $it" else "Uploaded $it" }, { "Upload failed: ${it.message}" })
             }
             busy = false
@@ -1306,7 +1336,7 @@ class MainActivity : ComponentActivity() {
                     }
                     Box(Modifier.weight(1f).fillMaxHeight()) { canvas() }
                 } else canvas()
-                if (tab == TAB_DEVICE) DeviceTab(deviceUrl(moonrakerUrl), onSetup = { connectionDialog = true })
+                if (tab == TAB_DEVICE) DeviceTab(printerWebUi.ifBlank { null }?.let(::deviceWebUi) ?: deviceUrl(moonrakerUrl), onSetup = { connectionDialog = true })
             }
             if (tab != TAB_DEVICE && !wide) BottomBar(save, wide)
         }
@@ -1383,10 +1413,8 @@ class MainActivity : ComponentActivity() {
                 text = { Text(text, Modifier.verticalScroll(rememberScrollState())) },
                 confirmButton = { TextButton(onClick = { importReport = null }) { Text("OK") } })
         }
-                if (connectionDialog) ConnectionDialog(moonrakerUrl, prefs.getString("moonraker_key", "")!!, onDismiss = { connectionDialog = false }) { url, key ->
-            prefs.edit().putString("moonraker_url", url).putString("moonraker_key", key).apply()
-            moonrakerUrl = url
-            if (canSend) sendDialog = true
+                if (connectionDialog) ConnectionDialog(moonrakerUrl, moonrakerKey, onDismiss = { connectionDialog = false }) { url, key ->
+            if (saveConnection(url, key) && canSend) sendDialog = true
         }
     }
 
