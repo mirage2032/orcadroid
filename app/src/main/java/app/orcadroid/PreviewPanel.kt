@@ -58,7 +58,7 @@ fun PreviewCard(state: PreviewState, enabled: Boolean, setLayers: (Int, Int) -> 
     // "filaments, can change filament, object by object", and the filaments' colours, re-read after each change.
     val mode = remember(revision, state.layers) { Native.layerGcodeState().split('\t') }
     val colours = remember(revision, state.layers) { Native.filaments().map { it.substringAfter('\t', "") } }
-    val tabs = if ((mode.getOrNull(0)?.toIntOrNull() ?: 1) > 1) listOf("Layers", "Pause", "Filament") else listOf("Layers", "Pause")
+    val tabs = if ((mode.getOrNull(0)?.toIntOrNull() ?: 1) > 1) listOf("Layers", "Pause", "Filament", "G-code") else listOf("Layers", "Pause", "G-code")
     if (tab >= tabs.size) tab = 0
     Surface(modifier, shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerLow, shadowElevation = 8.dp) {
         Column {
@@ -81,13 +81,17 @@ fun PreviewCard(state: PreviewState, enabled: Boolean, setLayers: (Int, Int) -> 
                         if (Native.setLayerGcode(z, type, extruder)) { revision++; onTicksChanged() }
                     }
                     // The layer the menu acts on, typed or stepped; it becomes the top layer shown, as Orca's slider thumb is.
-                    LayerField(if (tab == 1) "Pause at layer" else "Change at layer", state.high, zs, enabled) {
+                    val name = tabs[tab]
+                    LayerField(when (name) { "Pause" -> "Pause at layer"; "G-code" -> "G-code at layer"; else -> "Change at layer" }, state.high, zs, enabled) {
                         setLayers(state.low.coerceAtMost(it), it.coerceIn(0, zs.size - 1))
                     }
                     val z = zs.getOrNull(state.high) ?: return@Column
                     val here = ticks.firstOrNull { abs(it.z - z) < 1e-3f }
                     if (mode.getOrNull(2) == "1") Note("Not while printing object by object, as in Orca.", error = true)
-                    else if (tab == 1) PauseControls(here, enabled) { type -> change(z, type, 1) }
+                    else if (name == "Pause") PauseControls(here, enabled) { type -> change(z, type, 1) }
+                    else if (name == "G-code") CustomGcodeControls(z, here, enabled) { text ->
+                        if (Native.setLayerCustomGcode(z, text)) { revision++; onTicksChanged() }
+                    }
                     else FilamentControls(here, colours, mode.getOrNull(1) == "1", enabled) { type, e -> change(z, type, e) }
                     if (ticks.isNotEmpty()) TickList(ticks, zs, colours, enabled,
                         show = { layer -> setLayers(state.low.coerceAtMost(layer), layer) }, delete = { tz -> change(tz, -1, 0) })
@@ -110,6 +114,29 @@ private fun PauseControls(here: Tick?, enabled: Boolean, onChange: (Int) -> Unit
         else SmallButton("Delete ${TICK_NAMES.getOrElse(here.type) { "G-code" }.lowercase()}", Modifier.fillMaxWidth(), enabled) { onChange(-1) }
         Note("Insert a pause command at the beginning of this layer. The plate is sliced again to apply it.")
         if (pauseGcode.isBlank()) Note("This printer's Pause G-code (Printer settings › Machine G-code) is empty: the printer will not stop.", error = true)
+    }
+}
+
+/**
+ * Orca's Add / Edit Custom G-code: the text written at the beginning of this layer, as typed. Saving it empty deletes it.
+ */
+@Composable
+private fun CustomGcodeControls(z: Float, here: Tick?, enabled: Boolean, onSave: (String) -> Unit) {
+    if (here != null && here.type != 4) {
+        Note("This layer has a ${TICK_NAMES.getOrElse(here.type) { "G-code" }.lowercase()}; delete it to add G-code here.")
+        return
+    }
+    val saved = remember(z, here) { if (here != null) Native.layerCustomGcode(z) else "" }
+    var text by remember(z, here) { mutableStateOf(saved) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        androidx.compose.material3.OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), enabled = enabled,
+            label = { Text("Custom G-code") }, minLines = 2, maxLines = 6,
+            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SmallButton(if (here == null) "Add custom G-code" else "Save", Modifier.weight(1f), enabled && text.isNotBlank() && text != saved) { onSave(text) }
+            if (here != null) SmallButton("Delete", Modifier.weight(1f), enabled) { onSave("") }
+        }
+        Note("Inserted at the beginning of this layer. The plate is sliced again to apply it.")
     }
 }
 

@@ -515,6 +515,48 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_setLayerGcode(JNIEnv *, jcl
     return JNI_TRUE;
 }
 
+// The layer slider's "Add Custom G-code" / "Edit Custom G-code" at print_z on the current plate (IMSlider::add_code_as_tick
+// and edit_tick with the text the user typed): adds or replaces the text there; empty text deletes it, as Orca's empty
+// edit does. Refused where another kind of layer G-code is, or while printing object by object. One undo step.
+JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_setLayerCustomGcode(JNIEnv *env, jclass, jfloat z, jstring jtext)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_bundle)
+        return JNI_FALSE;
+    const std::string text = to_string(env, jtext);
+    const TickMode m = tick_mode();
+    CustomGCode::Info &info = g_model.plates_custom_gcodes[g_current_plate];
+    std::vector<CustomGCode::Item> &items = info.gcodes;
+    auto at = std::find_if(items.begin(), items.end(), [z](const CustomGCode::Item &i) { return std::abs(i.print_z - z) < 1e-4; });
+    if (at != items.end() && at->type != CustomGCode::Custom)
+        return JNI_FALSE;
+    if (at == items.end() ? text.empty() || m.sequential : at->extra == text)
+        return JNI_FALSE;
+    push_undo(); // copies the model: items stays g_model's
+    if (text.empty())
+        items.erase(at);
+    else if (at != items.end())
+        at->extra = text;
+    else {
+        items.push_back(CustomGCode::Item{double(z), CustomGCode::Custom, 1, "", text});
+        std::sort(items.begin(), items.end());
+    }
+    info.mode = m.mode;
+    return JNI_TRUE;
+}
+
+// The custom G-code text at print_z on the current plate ("" if none).
+JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_layerCustomGcode(JNIEnv *env, jclass, jfloat z)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    auto it = g_model.plates_custom_gcodes.find(g_current_plate);
+    if (it != g_model.plates_custom_gcodes.end())
+        for (const CustomGCode::Item &i : it->second.gcodes)
+            if (std::abs(i.print_z - z) < 1e-4 && i.type == CustomGCode::Custom)
+                return env->NewStringUTF(i.extra.c_str());
+    return env->NewStringUTF("");
+}
+
 // The printer's pause G-code (machine_pause_gcode), which a pause inserts; empty, the printer does not stop.
 JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_pauseGcode(JNIEnv *env, jclass)
 {

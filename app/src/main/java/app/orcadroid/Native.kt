@@ -86,6 +86,10 @@ object Native {
     @JvmStatic external fun layerGcodes(): Array<String>
     /** "filaments\tcan change filament (0/1)\tobject by object (0/1)": what may be added at a layer of the current plate. */
     @JvmStatic external fun layerGcodeState(): String
+    /** Orca's Add/Edit Custom G-code at the layer printed at [z]: sets its text, "" deletes; false when nothing changed. */
+    @JvmStatic external fun setLayerCustomGcode(z: Float, text: String): Boolean
+    /** The custom G-code text at the layer printed at [z], or "". */
+    @JvmStatic external fun layerCustomGcode(z: Float): String
     /** At the layer printed at [z]: [type] 1 adds a pause, 2 a change to filament [extruder] (1-based), -1 deletes; false when nothing changed. */
     @JvmStatic external fun setLayerGcode(z: Float, type: Int, extruder: Int): Boolean
     /** The printer's pause G-code; empty means a pause does not stop the printer. */
