@@ -44,6 +44,12 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
 
     private fun endTool() { showGizmo(GIZMO_MOVE); toolEnded++ }
 
+    /** Draws volumes [vols] of [obj] translucent in [colors] (RGBA each) over the object; empty [vols] clears. */
+    fun highlightVolumes(obj: Int, vols: IntArray, colors: FloatArray) {
+        renderer.highlight = if (vols.isEmpty()) null else obj to Native.volumeHighlight(obj, vols, colors)
+        redraw()
+    }
+
     /** Cut preview: which halves will be kept. */
     fun setCutKeep(upper: Boolean, lower: Boolean) { renderer.cutKeep = upper to lower; redraw() }
 

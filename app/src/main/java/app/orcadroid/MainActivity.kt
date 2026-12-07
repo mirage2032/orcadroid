@@ -142,7 +142,10 @@ class MainActivity : ComponentActivity() {
                     .onFailure { status = "Profiles failed: ${it.message}" }.isSuccess
             }
             refreshPresets()
-            if (ok) status = if (presetNames[Native.PRINTER] == null) "Pick a printer, then open a model." else "Open an STL, OBJ or 3MF file."
+            // The process outlived the screen (Back, rotation…): show the plate the native side still holds.
+            if (Native.objectCount() > 0 && scene.objectCount == 0) scene.reload()
+            if (ok && scene.objectCount == 0)
+                status = if (presetNames[Native.PRINTER] == null) "Pick a printer, then open a model." else "Open an STL, OBJ or 3MF file."
             busy = false
         }
         handleViewIntent(intent)
@@ -641,6 +644,8 @@ class MainActivity : ComponentActivity() {
             }
         }
         androidx.compose.runtime.LaunchedEffect(scene.selected, scene.toolEnded) { toolCardOpen = false }
+        // Back leaves the tool first, like Esc: deselecting ends it (only then does Back leave the app).
+        androidx.activity.compose.BackHandler(enabled = tab == TAB_PREPARE && scene.selected >= 0) { scene.select(-1) }
         // One GL view for both layouts: moved, not recreated, when the layout switches (rotation, fold).
         val viewport = remember { movableContentOf { AndroidView(factory = { view }, modifier = Modifier.fillMaxSize()) } }
         // The 3D view with what floats over it: plates on top, status and the tool's controls at the bottom.

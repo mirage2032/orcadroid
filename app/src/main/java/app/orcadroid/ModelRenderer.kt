@@ -220,6 +220,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
 
     /** Pixels covered by floating UI on the right (tool rail) and bottom (tool card); the camera centres on the rest. */
     @Volatile var insets = 0f to 0f
+    /** Object and triangles (x y z, normal, RGBA) drawn translucent over it, e.g. Mesh Boolean's chosen parts; null for none. */
+    @Volatile var highlight: Pair<Int, FloatArray>? = null
     /** Dark theme: Orca's dark canvas. */
     @Volatile var dark = false
 
@@ -423,6 +425,24 @@ class ModelRenderer : GLSurfaceView.Renderer {
             glVertexAttribPointer(1, 3, GL_FLOAT, false, 40, 12)
             glVertexAttribPointer(2, 4, GL_FLOAT, false, 40, 24)
             glDrawArrays(GL_TRIANGLES, 0, count)
+        }
+        // Highlighted parts (Mesh Boolean's two volumes), over their own surface: pulled forward so they win the depth test.
+        highlight?.takeIf { (obj, data) -> obj == selected && data.isNotEmpty() }?.let { (obj, data) ->
+            val model = toDraw.getOrNull(obj)?.second ?: return@let
+            Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+            glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
+            glUniformMatrix4fv(uModel, 1, false, model, 0)
+            glBindBuffer(GL_ARRAY_BUFFER, 0)
+            val buf = ByteBuffer.allocateDirect(data.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().put(data)
+            glEnable(GL_POLYGON_OFFSET_FILL)
+            glPolygonOffset(-2f, -2f)
+            glDepthFunc(GL_LEQUAL)
+            buf.position(0); glVertexAttribPointer(0, 3, GL_FLOAT, false, 40, buf)
+            buf.position(3); glVertexAttribPointer(1, 3, GL_FLOAT, false, 40, buf)
+            buf.position(6); glVertexAttribPointer(2, 4, GL_FLOAT, false, 40, buf)
+            glDrawArrays(GL_TRIANGLES, 0, data.size / 10)
+            glDepthFunc(GL_LESS)
+            glDisable(GL_POLYGON_OFFSET_FILL)
         }
         glDisableVertexAttribArray(2)
         glUniform1f(uUseAttr, 0f)

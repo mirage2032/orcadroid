@@ -143,6 +143,8 @@ object Native {
 
     /** Modifiers, negative parts and support volumes of [obj]: triangles, 10 floats per vertex (xyz, normal, RGBA). */
     @JvmStatic external fun getVolumeOverlay(obj: Int): FloatArray
+    /** Triangles (x y z, normal, RGBA) of volumes [vols] of [obj], volume k in colors[4k..4k+3]. */
+    @JvmStatic external fun volumeHighlight(obj: Int, vols: IntArray, colors: FloatArray): FloatArray
 
     /** Orca's Add Part / Negative Part / Modifier / Support Blocker / Support Enforcer ([type], ModelVolumeType) > [shape]. */
     @JvmStatic external fun addVolume(obj: Int, type: Int, shape: String): Int

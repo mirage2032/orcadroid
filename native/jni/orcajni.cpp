@@ -916,6 +916,38 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_getVolumeOverlay(JNIEnv 
     return arr;
 }
 
+// Triangles of some of an object's volumes (object coordinates, like getVolumeOverlay), each volume in its RGBA from
+// [colors] (4 floats per listed volume): the parts Orca's Mesh Boolean gizmo highlights.
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_volumeHighlight(JNIEnv *env, jclass, jint obj, jintArray vols, jfloatArray colors)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<float> out;
+    const jsize n = env->GetArrayLength(vols);
+    std::vector<jint> v(n);
+    std::vector<jfloat> col(4 * n);
+    env->GetIntArrayRegion(vols, 0, n, v.data());
+    if (env->GetArrayLength(colors) >= 4 * n)
+        env->GetFloatArrayRegion(colors, 0, 4 * n, col.data());
+    if (obj >= 0 && size_t(obj) < g_model.objects.size())
+        for (jsize k = 0; k < n; ++k) {
+            const ModelObject &mo = *g_model.objects[obj];
+            if (v[k] < 0 || size_t(v[k]) >= mo.volumes.size())
+                continue;
+            const ModelVolume &mv = *mo.volumes[v[k]];
+            const Transform3f m = mv.get_matrix().cast<float>();
+            const indexed_triangle_set &its = mv.mesh().its;
+            for (const stl_triangle_vertex_indices &f : its.indices) {
+                const Vec3f a = m * its.vertices[f[0]], b = m * its.vertices[f[1]], d = m * its.vertices[f[2]];
+                const Vec3f nn = (b - a).cross(d - a).normalized();
+                for (const Vec3f *p : {&a, &b, &d})
+                    out.insert(out.end(), {p->x(), p->y(), p->z(), nn.x(), nn.y(), nn.z(), col[4 * k], col[4 * k + 1], col[4 * k + 2], col[4 * k + 3]});
+            }
+        }
+    jfloatArray arr = env->NewFloatArray(jsize(out.size()));
+    env->SetFloatArrayRegion(arr, 0, jsize(out.size()), out.data());
+    return arr;
+}
+
 // Orca's "Add Part / Negative Part / Modifier / Support Blocker / Support Enforcer" > shape, as
 // ObjectList::load_generic_subobject with the primitive's default size (no size dialog): placed against the
 // object's right side, on its bottom. Returns the new volume's index.
