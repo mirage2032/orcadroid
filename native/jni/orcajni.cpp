@@ -600,6 +600,56 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_deleteFilament(JNIEnv *, jclass
     }
 }
 
+static std::vector<std::string> from_java(JNIEnv *env, jobjectArray arr)
+{
+    std::vector<std::string> out;
+    for (jsize i = 0, n = arr ? env->GetArrayLength(arr) : 0; i < n; ++i) {
+        auto *j = static_cast<jstring>(env->GetObjectArrayElement(arr, i));
+        out.push_back(to_string(env, j));
+        env->DeleteLocalRef(j);
+    }
+    return out;
+}
+
+// PresetBundle::update_selections' filament list for a printer (Orca keeps filament_01... and filament_colors per printer
+// in its app config): filaments 2 and up take [names] (an unknown one takes filament 1's), and all take [colours].
+// Objects and parts on a filament that is gone go to filament 1, as on delete. Not an undo step (it is a setting).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_setFilaments(JNIEnv *env, jclass, jobjectArray jnames, jobjectArray jcolours)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_bundle || g_bundle->filament_presets.empty())
+        return;
+    const std::vector<std::string> names = from_java(env, jnames), colours = from_java(env, jcolours);
+    const size_t n = std::clamp<size_t>(names.size() + 1, 1, MAXIMUM_EXTRUDER_NUMBER);
+    std::vector<std::string> presets{g_bundle->filament_presets.front()};
+    for (size_t i = 0; i + 1 < n; ++i) {
+        const Preset *p = g_bundle->filaments.find_preset(names[i], false);
+        presets.push_back(p != nullptr && p->is_compatible && !p->is_default ? p->name : presets.front());
+    }
+    g_bundle->set_num_filaments(unsigned(n));
+    g_bundle->filament_presets = presets;
+    if (g_edit_filament >= n) {
+        g_edit_filament = 0;
+        g_bundle->filaments.select_preset_by_name(presets.front(), true);
+    }
+    if (auto *col = g_bundle->project_config.option<ConfigOptionStrings>("filament_colour"))
+        for (size_t i = 0; i < col->values.size() && i < colours.size(); ++i)
+            if (!colours[i].empty()) {
+                col->values[i] = colours[i];
+                if (auto *multi = g_bundle->project_config.option<ConfigOptionStrings>("filament_multi_colour"); multi && i < multi->values.size())
+                    multi->values[i] = colours[i];
+            }
+    auto clamp = [n](ModelConfigObject &config) {
+        if (const ConfigOption *opt = config.option("extruder"); opt != nullptr && opt->getInt() > int(n))
+            config.set_key_value("extruder", new ConfigOptionInt(1));
+    };
+    for (ModelObject *mo : g_model.objects) {
+        clamp(mo->config);
+        for (ModelVolume *mv : mo->volumes)
+            clamp(mv->config);
+    }
+}
+
 // Sets filament idx's preset, with that preset's colour as Orca's combo does (default_filament_colour).
 JNIEXPORT void JNICALL Java_app_orcadroid_Native_setFilament(JNIEnv *env, jclass, jint idx, jstring jname)
 {

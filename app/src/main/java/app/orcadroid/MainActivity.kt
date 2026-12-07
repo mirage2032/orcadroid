@@ -224,6 +224,27 @@ class MainActivity : ComponentActivity() {
             Native.selectPreset(type, name) || Native.selectPreset(type, name.replace(Regex("\\([^()]*\\.3mf\\)$"), ""))
         if (!select(Native.PRINTER, printer) || Native.restorableName(Native.PRINTER).isEmpty()) presetRows(Native.PRINTER).firstOrNull()?.let { Native.selectPreset(Native.PRINTER, it.value) }
         for (t in listOf(Native.PROCESS, Native.FILAMENT)) prefs.getString(presetKeys[t], null)?.let { select(t, it) }
+        restoreFilamentList()
+    }
+
+    /**
+     * Orca keeps each printer's filament list (filament_01..., filament_colors in its app config) and puts it back at
+     * start and when that printer is picked again. Saved here as "preset\t#colour" lines, filament 1 first.
+     */
+    private fun filamentListKey() = Native.restorableName(Native.PRINTER).takeIf { it.isNotEmpty() }?.let { "filaments@$it" }
+
+    private fun saveFilamentList() {
+        val key = filamentListKey() ?: return
+        // A project's own preset ("name(file.3mf)") is gone after a restart: its name without the file stays readable.
+        val lines = readFilaments().map { it.preset.replace(Regex("\\([^()]*\\.3mf\\)$"), "") + "\t" + it.colour }
+        prefs.edit().putString(key, lines.joinToString("\n")).apply()
+    }
+
+    private fun restoreFilamentList() {
+        val key = filamentListKey() ?: return
+        // None saved for this printer: one filament, as Orca's update_selections with no filament_01.
+        val rows = prefs.getString(key, null)?.lines()?.map { it.split('\t') } ?: listOf(listOf(""))
+        Native.setFilaments(rows.drop(1).map { it[0] }.toTypedArray(), rows.map { it.getOrElse(1) { "" } }.toTypedArray())
     }
 
     /** Reads the native selection into the UI and the saved preferences, and the bed into the viewer. */
@@ -235,6 +256,7 @@ class MainActivity : ComponentActivity() {
             prefs.edit().apply { for (t in 0..2) Native.restorableName(t).takeIf { it.isNotEmpty() }?.let { putString(presetKeys[t], it) } }.apply()
         dirty = IntArray(3) { Native.dirtyCount(it) }
         filaments = readFilaments()
+        if (vendor != null) saveFilamentList()
         adoptPrinterConnection()
         settingsRevision++
         scene.changed()
@@ -262,6 +284,7 @@ class MainActivity : ComponentActivity() {
     /** After an edit of the filament list: re-read it; the slice is out of date. */
     private fun filamentsChanged() {
         filaments = readFilaments()
+        saveFilamentList()
         scene.changed()
     }
 
@@ -319,6 +342,7 @@ class MainActivity : ComponentActivity() {
                     status = ""
                     picker = Picker(vendor, presetRows(Native.PRINTER), onCancel = ::restoreAfterCancel) { printer ->
                         Native.selectPreset(Native.PRINTER, printer)
+                        restoreFilamentList() // that printer's filaments, as Orca's update_selections
                         prefs.edit().putString("vendor", vendor).putString("printer", printer).apply()
                         refreshPresets()
                     }
