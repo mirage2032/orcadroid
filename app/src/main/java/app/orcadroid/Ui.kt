@@ -35,6 +35,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 /** A row of pill tabs in one rounded track; the selected one fills with the accent. */
 @Composable
@@ -47,9 +48,13 @@ fun PillTabs(labels: List<String>, selected: Int, modifier: Modifier = Modifier,
             val bg by animateColorAsState(if (on) MaterialTheme.colorScheme.primary else Color.Transparent, label = "tab")
             val fg = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
             Box((if (fill) Modifier.weight(1f) else Modifier).heightIn(min = if (small) 32.dp else 38.dp).clip(CircleShape).background(bg)
-                .clickable(enabled = enabled) { onSelect(i) }.padding(horizontal = if (small) 14.dp else 16.dp), contentAlignment = Alignment.Center) {
-                Text(label, color = fg, maxLines = 1, softWrap = false,
-                    style = if (small) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleSmall)
+                .clickable(enabled = enabled) { onSelect(i) }.padding(horizontal = if (fill) 8.dp else if (small) 14.dp else 16.dp),
+                contentAlignment = Alignment.Center) {
+                val style = if (small) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleSmall
+                // Tabs sharing the width shrink their label to fit (large system font, narrow phones) instead of clipping it.
+                if (fill) androidx.compose.foundation.text.BasicText(label, style = style.copy(color = fg), maxLines = 1, softWrap = false,
+                    autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = style.fontSize))
+                else Text(label, color = fg, maxLines = 1, softWrap = false, style = style)
             }
         }
     }
