@@ -421,11 +421,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Orca's canvas toolbar as a see-through rail on the right edge of the 3D view. */
+    /** Orca's canvas toolbar as a see-through rail on the right edge of the 3D view; wraps into more columns when short. */
+    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
     @Composable
     private fun ToolRail(modifier: Modifier) {
         Surface(modifier, shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            androidx.compose.foundation.layout.FlowColumn(Modifier.padding(3.dp), horizontalArrangement = Arrangement.spacedBy(2.dp),
+                itemHorizontalAlignment = Alignment.CenterHorizontally) {
                 RailButton("topbar_undo", "Undo", enabled = !busy && scene.undoSteps.first > 0) { scene.undo() }
                 RailButton("topbar_redo", "Redo", enabled = !busy && scene.undoSteps.second > 0) { scene.undo(redo = true) }
                 RailButton("toolbar_arrange", "Arrange", enabled = !busy && scene.objectCount > 0, onClick = ::arrange)
