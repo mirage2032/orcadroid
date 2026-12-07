@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Card
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -70,26 +71,20 @@ fun PickerDialog(p: Picker, onClose: () -> Unit) {
                 // (label, row to pick or null to go one level deeper)
                 @Suppress("UNUSED_EXPRESSION") stars
                 val favs = if (q.isEmpty() && chosen.isEmpty()) p.favourites().map { it.path.last() to it } else emptyList()
-                val entries: List<Pair<String, PickRow?>> = favs + if (q.isNotEmpty())
+                val entries: List<Pair<String, PickRow?>> = if (q.isNotEmpty())
                     p.rows.filter { it.value.contains(q, true) || it.path.any { l -> l.contains(q, true) } }
                         .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.value }).map { it.value to it }
                 else options(path).map { label ->
                     label to if (path.size == depth - 1) p.rows.first { it.path == path + label } else null
                 }
                 LazyColumn(Modifier.heightIn(max = 480.dp)) {
-                    items(entries) { (label, row) ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = {
-                                if (row != null) { onClose(); p.onPick(row.value) } else chosen = path + label
-                            }, modifier = Modifier.weight(1f)) {
-                                Text(if (row == null) "$label  ›" else label, modifier = Modifier.fillMaxWidth())
-                            }
-                            val star = p.star
-                            if (row != null && star != null) TextButton(onClick = { star(row.value); stars++ }) {
-                                Text(if (p.isFavourite(row.value)) "★" else "☆", style = MaterialTheme.typography.titleMedium)
-                            }
-                        }
+                    // Favourites under their own heading, set off from the full list by a divider.
+                    if (favs.isNotEmpty()) {
+                        item { Text("Favourites", Modifier.padding(start = 12.dp, top = 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        items(favs) { (label, row) -> Entry(p, label, row, onClose, { stars++ }) { chosen = path + label } }
+                        item { HorizontalDivider(Modifier.padding(vertical = 8.dp)) }
                     }
+                    items(entries) { (label, row) -> Entry(p, label, row, onClose, { stars++ }) { chosen = path + label } }
                 }
                 Row(Modifier.align(Alignment.End)) {
                     if (chosen.isNotEmpty() && q.isEmpty()) TextButton(onClick = {
@@ -101,6 +96,20 @@ fun PickerDialog(p: Picker, onClose: () -> Unit) {
                     TextButton(onClick = dismiss) { Text("Cancel") }
                 }
             }
+        }
+    }
+}
+
+/** One line of the picker: a choice to pick (with its star when the picker has them) or a level to open. */
+@Composable
+private fun Entry(p: Picker, label: String, row: PickRow?, onClose: () -> Unit, starred: () -> Unit, open: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = { if (row != null) { onClose(); p.onPick(row.value) } else open() }, modifier = Modifier.weight(1f)) {
+            Text(if (row == null) "$label  ›" else label, modifier = Modifier.fillMaxWidth())
+        }
+        val star = p.star
+        if (row != null && star != null) TextButton(onClick = { star(row.value); starred() }) {
+            Text(if (p.isFavourite(row.value)) "★" else "☆", style = MaterialTheme.typography.titleMedium)
         }
     }
 }
