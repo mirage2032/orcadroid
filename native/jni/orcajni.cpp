@@ -1971,10 +1971,11 @@ static RayHit ray_hit(const Vec3d &o, const Vec3d &d, std::pair<int, int> skip =
 
 // ---- Orca's painting gizmos (GLGizmoFdmSupports, GLGizmoSeam, GLGizmoFuzzySkin): a TriangleSelector per model part of
 // the object, painted by a circle or sphere cursor and written back to the part's facets when the stroke ends.
-// type: 0 support (enforcer 1 / blocker 2), 1 seam (enforce 1 / block 2), 2 fuzzy skin (1).
+// type: 0 support (enforcer 1 / blocker 2), 1 seam (enforce 1 / block 2), 2 fuzzy skin (1), 3 colour (GLGizmoMmuSegmentation:
+// state = filament number, 0 = the object's filament).
 static FacetsAnnotation &paint_facets(ModelVolume &mv, int type)
 {
-    return type == 1 ? mv.seam_facets : type == 2 ? mv.fuzzy_skin_facets : mv.supported_facets;
+    return type == 1 ? mv.seam_facets : type == 2 ? mv.fuzzy_skin_facets : type == 3 ? mv.mmu_segmentation_facets : mv.supported_facets;
 }
 
 struct PaintStroke {
@@ -2161,10 +2162,19 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_paintOverlay(JNIEnv *env
                     if (p.first == int(vi))
                         sel = p.second.get();
             const Transform3f m = mv.get_matrix().cast<float>();
-            for (int state : {1, 2}) {
+            // Colour painting: every filament's state, opaque in that filament's colour.
+            const auto *fcols = g_bundle ? g_bundle->project_config.option<ConfigOptionStrings>("filament_colour") : nullptr;
+            const int states = type == 3 ? int(fcols != nullptr ? fcols->values.size() : 1) : 2;
+            for (int state = 1; state <= states; ++state) {
                 if (type == 2 && state == 2)
                     continue;
-                const std::array<float, 4> c = type == 2 ? std::array<float, 4>{1.f, 0.55f, 0.f, 0.85f}
+                std::array<float, 4> fc{0.95f, 0.55f, 0.15f, 1.f};
+                if (type == 3) {
+                    unsigned rgb = 0;
+                    if (fcols != nullptr && size_t(state - 1) < fcols->values.size() && sscanf(fcols->values[state - 1].c_str(), "#%6x", &rgb) == 1)
+                        fc = {((rgb >> 16) & 255) / 255.f, ((rgb >> 8) & 255) / 255.f, (rgb & 255) / 255.f, 1.f};
+                }
+                const std::array<float, 4> c = type == 3 ? fc : type == 2 ? std::array<float, 4>{1.f, 0.55f, 0.f, 0.85f}
                     : state == 1 ? (type == 1 ? std::array<float, 4>{0.27f, 0.27f, 1.f, 0.85f} : std::array<float, 4>{0.2f, 0.85f, 0.2f, 0.85f})
                                  : std::array<float, 4>{1.f, 0.2f, 0.2f, 0.85f};
                 const indexed_triangle_set its = sel ? sel->get_facets(EnforcerBlockerType(state))

@@ -102,7 +102,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     /** A brush stroke on the selected object: start (false when the finger is not on it), dabs, end. */
     fun paintStart(px: Float, py: Float): Boolean {
         val i = selected
-        if (i < 0 || !isPaintGizmo(gizmo) || (paintGap && gizmo == GIZMO_SUPPORT) || renderer.pick(px, py) != i) return false
+        if (i < 0 || !isPaintGizmo(gizmo) || (paintGap && (gizmo == GIZMO_SUPPORT || gizmo == GIZMO_COLOR)) || renderer.pick(px, py) != i) return false
         Native.paintBegin(i, gizmo - GIZMO_SUPPORT)
         painting = true
         paintMove(px, py)
@@ -860,7 +860,9 @@ const val GIZMO_LAYERS = 11
 const val GIZMO_SUPPORT = 12
 const val GIZMO_SEAM = 13
 const val GIZMO_FUZZY = 14
-fun isPaintGizmo(g: Int) = g in GIZMO_SUPPORT..GIZMO_FUZZY
+/** Orca's colour painting (GLGizmoMmuSegmentation): brush state = filament number. */
+const val GIZMO_COLOR = 15
+fun isPaintGizmo(g: Int) = g in GIZMO_SUPPORT..GIZMO_COLOR
 
 /** Orca's emboss style as the text tool edits it; defaults are Orca's (10 mm text, 1 mm deep, a part, centred). */
 data class TextSpec(val text: String = "Text", val font: String = defaultFont(), val size: Float = 10f, val depth: Float = 1f,

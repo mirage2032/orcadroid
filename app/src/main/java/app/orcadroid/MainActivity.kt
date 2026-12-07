@@ -645,12 +645,12 @@ class MainActivity : ComponentActivity() {
 
     /** Orca's gizmos (keys M, R, S, F, C, U…), for the selection, with Orca's toolbar icons. */
     private class Tool(val gizmo: Int, val label: String, val icon: String)
-    // In GLGizmosManager::init_gizmos' order (color painting is not ported yet).
+    // In GLGizmosManager::init_gizmos' order.
     private val tools = listOf(Tool(GIZMO_MOVE, "Move", "toolbar_move"), Tool(GIZMO_ROTATE, "Rotate", "toolbar_rotate"),
         Tool(GIZMO_SCALE, "Scale", "toolbar_scale"), Tool(GIZMO_FLATTEN, "Lay on face", "toolbar_flatten"),
         Tool(GIZMO_CUT, "Cut", "toolbar_cut"), Tool(GIZMO_BOOLEAN, "Boolean", "toolbar_meshboolean"),
         Tool(GIZMO_SUPPORT, "Support painting", "toolbar_support"), Tool(GIZMO_SEAM, "Seam painting", "toolbar_seam"),
-        Tool(GIZMO_FUZZY, "Fuzzy skin painting", "toolbar_fuzzy_skin_paint"),
+        Tool(GIZMO_FUZZY, "Fuzzy skin painting", "toolbar_fuzzy_skin_paint"), Tool(GIZMO_COLOR, "Color painting", "mmu_segmentation"),
         Tool(GIZMO_TEXT, "Text", "toolbar_text"), Tool(GIZMO_SVG, "SVG", "svg_part"), Tool(GIZMO_MEASURE, "Measure", "toolbar_measure"),
         Tool(GIZMO_SIMPLIFY, "Simplify", "reduce_triangles"), Tool(GIZMO_BRIM, "Brim ears", "toolbar_brimears"))
     /** The tool card shows its controls; it starts folded on each new selection and opens when a tool is picked. */
@@ -787,7 +787,7 @@ class MainActivity : ComponentActivity() {
         GIZMO_TEXT -> TextPanel(scene)
         GIZMO_SVG -> SvgPanel(scene)
         GIZMO_BRIM -> BrimEarsPanel(scene)
-        GIZMO_SUPPORT, GIZMO_SEAM, GIZMO_FUZZY -> PaintPanel(scene)
+        GIZMO_SUPPORT, GIZMO_SEAM, GIZMO_FUZZY, GIZMO_COLOR -> PaintPanel(scene)
         GIZMO_LAYERS -> LayersPanel(scene)
         GIZMO_FLATTEN -> Column(Modifier.padding(8.dp)) {
             // Redrawn after each change: laying a face moves the others.

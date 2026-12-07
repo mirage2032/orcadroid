@@ -1,6 +1,10 @@
 package app.orcadroid
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.runtime.remember
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,11 +37,12 @@ fun PaintPanel(scene: Scene) {
     // Index in the list -> brush state: last entry erases (0), the others 1 and 2.
     val states = if (actions.size == 3) listOf(1, 2, 0) else listOf(1, 0)
     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        PillTabs(actions, states.indexOf(scene.paintState).coerceAtLeast(0), small = true, fill = true) { scene.paintState = states[it] }
+        if (scene.gizmo == GIZMO_COLOR) ColorChoice(scene)
+        else PillTabs(actions, states.indexOf(scene.paintState).coerceAtLeast(0), small = true, fill = true) { scene.paintState = states[it] }
         // Orca's tools: Circle, Sphere and (support, fuzzy skin) Fill; the seam gizmo has the brushes only.
         // Gap fill is the support gizmo's fourth tool (GLGizmoFdmSupports), not the fuzzy skin one's.
         val fills = scene.gizmo != GIZMO_SEAM
-        val gaps = scene.gizmo == GIZMO_SUPPORT
+        val gaps = scene.gizmo == GIZMO_SUPPORT || scene.gizmo == GIZMO_COLOR // and GLGizmoMmuSegmentation's
         val tool = if (gaps && scene.paintGap) 3 else if (fills && scene.paintFill) 2 else if (scene.paintSphere) 1 else 0
         PillTabs(listOf("Circle", "Sphere") + (if (fills) listOf("Fill") else emptyList()) + (if (gaps) listOf("Gap fill") else emptyList()),
             tool, small = true) {
@@ -73,5 +78,24 @@ fun PaintPanel(scene: Scene) {
         }
         if (scene.gizmo == GIZMO_SUPPORT) Text("Painted supports print when support is on (or set to enforced only), as in Orca.",
             style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+/** GLGizmoMmuSegmentation's filament buttons: the brush paints with the chosen filament; Erase returns to the object's. */
+@Composable
+private fun ColorChoice(scene: Scene) {
+    val filaments = remember(scene.revision) { readFilaments() }
+    if (filaments.size < 2) {
+        Text("Add a second filament (Printer > Filament > + Add) to paint colours.", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error)
+    }
+    if (scene.paintState > filaments.size) scene.paintState = 1
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        filaments.forEachIndexed { k, f ->
+            Box(Modifier.border(if (scene.paintState == k + 1) 3.dp else 0.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp)).padding(3.dp)) {
+                FilamentSwatch(k, f.colour, 34) { scene.paintState = k + 1 }
+            }
+        }
+        PillTabs(listOf("Erase"), if (scene.paintState == 0) 0 else -1, small = true) { scene.paintState = 0 }
     }
 }
