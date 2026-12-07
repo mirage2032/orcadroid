@@ -33,7 +33,7 @@ abstract class ProfilesZip : DefaultTask() {
         // Orca's toolbar icons, as plain assets (drawn by SvgIcons).
         val icons = listOf("toolbar_move", "toolbar_rotate", "toolbar_scale", "toolbar_flatten", "toolbar_cut", "toolbar_measure",
             "reduce_triangles", "toolbar_meshboolean", "toolbar_text", "svg_part", "toolbar_brimears", "toolbar_arrange",
-            "toolbar_orient", "topbar_undo", "topbar_redo")
+            "toolbar_orient", "topbar_undo", "topbar_redo", "cog")
         out.resolve("icons").mkdirs()
         icons.forEach { images.get().asFile.resolve("$it.svg").copyTo(out.resolve("icons/$it.svg")) }
     }
