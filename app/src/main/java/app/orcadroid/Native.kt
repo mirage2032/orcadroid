@@ -163,6 +163,10 @@ object Native {
     @JvmStatic external fun deleteFilament(idx: Int)
     /** Filament [idx]'s preset (idx > 0; filament 1 is selectPreset(FILAMENT)), taking the preset's colour. */
     @JvmStatic external fun setFilament(idx: Int, name: String)
+    /** Orca's filament edit button: the filament settings now show filament [idx]; [transfer] carries unsaved edits. */
+    @JvmStatic external fun editFilament(idx: Int, transfer: Boolean)
+    /** The filament the filament settings show (0-based). */
+    @JvmStatic external fun editedFilament(): Int
     @JvmStatic external fun setFilamentColour(idx: Int, colour: String)
     /** The object's (vol -1) or a part's filament, 1-based; 0 lets a part follow its object. */
     @JvmStatic external fun setExtruder(obj: Int, vol: Int, extruder: Int)

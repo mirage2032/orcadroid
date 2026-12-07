@@ -1412,7 +1412,7 @@ class MainActivity : ComponentActivity() {
 
     /**
      * Orca's sidebar Filament section: one row per filament (colour, preset), "+" adds one and "✕" removes it.
-     * shortcut: only filament 1's settings are editable (Edit); the others use their presets as saved.
+     * Edit opens that filament's settings; edits belong to its preset, so filaments on the same preset share them, as in Orca.
      */
     @Composable
     private fun FilamentList() {
@@ -1420,17 +1420,24 @@ class MainActivity : ComponentActivity() {
             Text("Filament", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
             TextButton(enabled = !busy, onClick = { Native.addFilament(); filamentsChanged() }) { Text("+ Add") }
         }
+        val editing = remember(filaments, presetNames) { Native.editedFilament() }
         filaments.forEachIndexed { i, f ->
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilamentSwatch(i, f.colour) { if (!busy) colourFor = i }
-                val name = if (i == 0) presetNames[Native.FILAMENT].orEmpty() else f.preset
-                Text(if (i == 0 && dirty[Native.FILAMENT] > 0) "$name (modified)" else name,
-                    Modifier.weight(1f).clickable(enabled = !busy) {
-                        if (i == 0) pickPreset(Native.FILAMENT, "Filament 1")
-                        else picker = Picker("Filament ${i + 1}", presetRows(Native.FILAMENT)) { n -> Native.setFilament(i, n); filamentsChanged() }
-                    }.padding(vertical = 8.dp),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.primary)
-                if (i == 0) TextButton(enabled = !busy, onClick = { settingsDialog = Native.FILAMENT }) { Text("Edit") }
+                val edited = f.preset == presetNames[Native.FILAMENT] // shows the tab's edits
+                val name = if (i == editing) presetNames[Native.FILAMENT].orEmpty() else f.preset
+                // The mark is its own text so a long preset name cannot ellipsize it away.
+                Row(Modifier.weight(1f).clickable(enabled = !busy) {
+                    if (i == editing) pickPreset(Native.FILAMENT, "Filament ${i + 1}")
+                    else picker = Picker("Filament ${i + 1}", presetRows(Native.FILAMENT)) { n -> Native.setFilament(i, n); filamentsChanged() }
+                }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.primary)
+                    if (edited && dirty[Native.FILAMENT] > 0) Text(" (modified)", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+                TextButton(enabled = !busy, onClick = {
+                    // Another preset to show: ask about unsaved edits first, as Orca does when the tab switches.
+                    switchPreset(Native.FILAMENT, f.preset) { transfer -> Native.editFilament(i, transfer); settingsDialog = Native.FILAMENT }
+                }) { Text("Edit") }
                 if (filaments.size > 1) TextButton(enabled = !busy, onClick = { Native.deleteFilament(i); filamentsChanged() }) { Text("✕") }
             }
         }
@@ -1463,7 +1470,8 @@ class MainActivity : ComponentActivity() {
             androidx.compose.material3.Surface(Modifier.fillMaxSize()) {
                 Column(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(presetNames[type].orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                        val which = if (type == Native.FILAMENT && filaments.size > 1) "Filament ${Native.editedFilament() + 1}: " else ""
+                        Text(which + presetNames[type].orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (dirty[type] > 0) TextButton(onClick = {
                             Native.revertOption(type, null); settingsRevision++; settingChanged(type)

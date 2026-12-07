@@ -438,13 +438,18 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_canTransfer(JNIEnv *env, jc
     return to != nullptr && can_transfer(type, c, to);
 }
 
-// Filament 1's preset (Orca's first filament combo is the filament collection's selection); the list keeps the others.
+// The filament whose settings the filament tab shows (Orca's edit button next to each filament combo). The filament
+// collection's selection is that filament's preset; Orca's full_fff_config gives every filament on that preset its edits.
+static size_t g_edit_filament = 0;
+
+// The edited filament's preset; the list keeps the others.
 static void set_first_filament(const std::string &name)
 {
     if (g_bundle->filament_presets.empty())
         g_bundle->filament_presets.push_back(name);
-    else
-        g_bundle->filament_presets.front() = name;
+    if (g_edit_filament >= g_bundle->filament_presets.size())
+        g_edit_filament = 0;
+    g_bundle->filament_presets[g_edit_filament] = name;
 }
 
 /*
@@ -473,6 +478,7 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_selectPreset(JNIEnv *env, j
     g_bundle->update_compatible(PresetSelectCompatibleType::Always);
     if (type == 0) {
         reset_wipe_towers(); // PartPlateList::set_default_wipe_tower_pos_for_plate on a printer change
+        g_edit_filament = 0; // the recommended filament goes to filament 1
         // Like Orca's setup wizard: a new printer gets the process and filament its profile recommends.
         const DynamicPrintConfig &pc = g_bundle->printers.get_selected_preset().config;
         auto pick = [](PresetCollection &col, const std::string &want) {
@@ -497,10 +503,43 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_selectPreset(JNIEnv *env, j
         for (std::string &f : g_bundle->filament_presets) {
             const Preset *p = g_bundle->filaments.find_preset(f, false);
             if (p == nullptr || !p->is_compatible)
-                f = g_bundle->filament_presets.front();
+                f = g_bundle->filaments.get_selected_preset_name();
         }
     }
     return JNI_TRUE;
+}
+
+// Orca's filament edit button: the filament tab now shows filament [idx]. Unsaved edits are dropped, or with
+// [transfer] carried to its preset (the caller asks first, as Orca's UnsavedChangesDialog).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_editFilament(JNIEnv *, jclass, jint idx, jboolean transfer)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_bundle || idx < 0 || size_t(idx) >= g_bundle->filament_presets.size())
+        return;
+    PresetCollection &c = g_bundle->filaments;
+    const std::string name = g_bundle->filament_presets[idx];
+    g_edit_filament = size_t(idx);
+    if (name == c.get_selected_preset_name())
+        return; // the same preset: its edits stay
+    const Preset *to = c.find_preset(name, false);
+    if (to == nullptr)
+        return;
+    std::vector<std::string> moved;
+    DynamicPrintConfig edits;
+    if (transfer && can_transfer(1, &c, to)) {
+        moved = c.current_dirty_options();
+        edits = c.get_edited_preset().config;
+    }
+    c.select_preset_by_name(name, true);
+    if (!moved.empty())
+        c.get_edited_preset().config.apply_only(edits, moved);
+}
+
+// The filament the filament tab shows (0-based).
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_editedFilament(JNIEnv *, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return g_bundle && g_edit_filament < g_bundle->filament_presets.size() ? jint(g_edit_filament) : 0;
 }
 
 // Orca's sidebar filament list: each filament as "preset\t#colour".
@@ -539,6 +578,12 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_deleteFilament(JNIEnv *, jclass
         return;
     push_undo();
     g_bundle->update_num_filaments(unsigned(idx));
+    // The tab keeps its filament, one up if one before it went; if that one went, filament 1.
+    if (g_edit_filament == size_t(idx)) {
+        g_edit_filament = 0;
+        g_bundle->filaments.select_preset_by_name(g_bundle->filament_presets.front(), true);
+    } else if (g_edit_filament > size_t(idx))
+        --g_edit_filament;
     auto remap = [idx](ModelConfigObject &config) {
         if (const ConfigOption *opt = config.option("extruder")) {
             const int e = opt->getInt(); // 1-based, 0 = inherit
@@ -566,6 +611,8 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_setFilament(JNIEnv *env, jclass
     if (p == nullptr || idx < 0 || size_t(idx) >= g_bundle->filament_presets.size())
         return;
     g_bundle->set_filament_preset(size_t(idx), name);
+    if (size_t(idx) == g_edit_filament) // the tab follows its filament (edits dropped: the caller asked)
+        g_bundle->filaments.select_preset_by_name(name, true);
     const std::string col = p->config.opt_string("default_filament_colour", 0u);
     auto *colors = g_bundle->project_config.option<ConfigOptionStrings>("filament_colour");
     if (!col.empty() && colors != nullptr && size_t(idx) < colors->values.size())
@@ -937,6 +984,7 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_loadModel(JNIEnv *env, jclass, 
                 g_bundle->load_config_model(file, std::move(full), version);
                 // The towers where the project had them (Orca saves every plate's).
                 g_tower_pos.assign(size_t(project_plates), std::nullopt);
+                g_edit_filament = 0; // the project's filament 1 is the selection
                 const auto *wx = g_bundle->project_config.option<ConfigOptionFloats>("wipe_tower_x");
                 const auto *wy = g_bundle->project_config.option<ConfigOptionFloats>("wipe_tower_y");
                 if (wx && wy)
@@ -4406,7 +4454,12 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_savePreset(JNIEnv *env, jclass,
         return throw_java(env, "A system preset has this name");
     const Preset::Type t = type == 0 ? Preset::TYPE_PRINTER : type == 1 ? Preset::TYPE_FILAMENT : Preset::TYPE_PRINT;
     try {
+        const std::vector<std::string> before = g_bundle->filament_presets;
         g_bundle->save_changes_for_preset(n, t, {});
+        if (type == 1 && g_edit_filament < before.size()) { // it set filament 1: the saved preset is the edited one's
+            g_bundle->filament_presets = before;
+            g_bundle->filament_presets[g_edit_filament] = c->get_selected_preset_name();
+        }
     } catch (const std::exception &e) {
         throw_java(env, e.what());
     }
@@ -4434,7 +4487,9 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_restorableName(JNIEnv *env, 
     PresetCollection *c = collection(type);
     if (c == nullptr)
         return env->NewStringUTF("");
-    const Preset &p = c->get_selected_preset();
+    const Preset *first = type == 1 && g_edit_filament != 0 && !g_bundle->filament_presets.empty()
+                              ? c->find_preset(g_bundle->filament_presets.front(), false) : nullptr;
+    const Preset &p = first != nullptr ? *first : c->get_selected_preset(); // the next start restores filament 1
     if (!p.is_external && !p.is_project_embedded)
         return env->NewStringUTF(p.is_default ? "" : p.name.c_str());
     const Preset *parent = c->get_preset_parent(p);
