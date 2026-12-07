@@ -337,6 +337,8 @@ object Native {
     @JvmStatic external fun deleteAll()
     /** Orca's Import Configs: user presets from .json / .zip / .orca_* files. Returns how many were imported. */
     @JvmStatic external fun importPresets(paths: Array<String>): Int
+    /** Orca's Export Configs: the selected non-system presets as .json files in [dir]; returns their paths. */
+    @JvmStatic external fun exportPresets(dir: String): Array<String>
     /** Orca's Printable toggle, for every instance of the object. */
     @JvmStatic external fun setPrintable(obj: Int, printable: Boolean)
 

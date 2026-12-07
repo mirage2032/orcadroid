@@ -817,6 +817,29 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_importPresets(JNIEnv *env, jcla
     }
 }
 
+// Orca's Export Configs (PresetBundle::export_current_configs): the selected printer, process and filament presets
+// that are not system ones, saved as .json files in [dir] (as edited: unsaved changes included is Orca's "false").
+JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_exportPresets(JNIEnv *env, jclass, jstring dir)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<std::string> files;
+    if (g_bundle) {
+        try {
+            files = g_bundle->export_current_configs(to_string(env, dir), [](const std::string &) { return 3; }, false);
+        } catch (const std::exception &e) {
+            throw_java(env, e.what());
+            return nullptr;
+        }
+    }
+    jobjectArray arr = env->NewObjectArray(jsize(files.size()), env->FindClass("java/lang/String"), nullptr);
+    for (size_t i = 0; i < files.size(); ++i) {
+        jstring s = env->NewStringUTF(files[i].c_str());
+        env->SetObjectArrayElement(arr, jsize(i), s);
+        env->DeleteLocalRef(s);
+    }
+    return arr;
+}
+
 // Orca's Edit > Delete all: every object goes; plates and settings stay.
 JNIEXPORT void JNICALL Java_app_orcadroid_Native_deleteAll(JNIEnv *, jclass)
 {

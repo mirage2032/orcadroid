@@ -30,6 +30,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -75,8 +77,9 @@ fun RoundIconButton(icon: String, label: String, enabled: Boolean = true, size: 
     val context = LocalContext.current
     val vector = remember(icon, ink) { SvgIcons.get(context, icon, ink) }
     Box(Modifier.size(size).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest)
-        .clickable(enabled = enabled, onClick = onClick).alpha(if (enabled) 1f else 0.4f), contentAlignment = Alignment.Center) {
-        Icon(vector, label, Modifier.size(size * 0.48f), tint = Color.Unspecified)
+        .clickable(enabled = enabled, onClick = onClick).semantics { contentDescription = label }.alpha(if (enabled) 1f else 0.4f),
+        contentAlignment = Alignment.Center) {
+        Icon(vector, null, Modifier.size(size * 0.48f), tint = Color.Unspecified)
     }
 }
 
@@ -101,7 +104,8 @@ object LineIcons {
 /** A small round icon button for a [LineIcons] glyph. */
 @Composable
 fun LineIconButton(icon: ImageVector, label: String, onClick: () -> Unit) {
-    Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
-        Icon(icon, label, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onClick).semantics { contentDescription = label },
+        contentAlignment = Alignment.Center) {
+        Icon(icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

@@ -106,6 +106,7 @@ class MainActivity : ComponentActivity() {
     private var openFile: () -> Unit = {}
     private var addFile: () -> Unit = {}
     private var importConfigsFile: () -> Unit = {}
+    private var exportConfigsFile: () -> Unit = {}
     private var saveProjectFile: () -> Unit = {}
     /** Exports every object (-1) or one as STL, through the system's save dialog. */
     private var exportStlFile: (Int) -> Unit = {}
@@ -379,6 +380,26 @@ class MainActivity : ComponentActivity() {
                     " (Only non-system and compatible configs)" +
                     if (count == 0) "\nHint: Make sure you have added the corresponding printer before importing the configs." else ""
             }.onFailure { status = "Import failed: ${it.message}" }
+        }
+    }
+
+    /** Orca's File > Export > Export Configs, as one .zip of .json presets (Import configs reads it back). */
+    private fun exportConfigs(uri: Uri) {
+        lifecycleScope.launch {
+            status = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = File(cacheDir, "export").apply { deleteRecursively(); mkdirs() }
+                    val files = Native.exportPresets(dir.path)
+                    contentResolver.openOutputStream(uri)!!.use { out ->
+                        java.util.zip.ZipOutputStream(out).use { zip ->
+                            files.forEach { f -> zip.putNextEntry(java.util.zip.ZipEntry(File(f).name)); File(f).inputStream().use { it.copyTo(zip) }; zip.closeEntry() }
+                        }
+                    }
+                    dir.deleteRecursively()
+                    // Orca's Export result message.
+                    (if (files.size == 1) "There is 1 config exported." else "There are ${files.size} configs exported.") + " (Only non-system configs)"
+                }.getOrElse { "Export failed: ${it.message}" }
+            }
         }
     }
 
@@ -828,6 +849,10 @@ class MainActivity : ComponentActivity() {
             if (uris.isNotEmpty()) importConfigs(uris)
         }
         importConfigsFile = { configDocuments.launch(arrayOf("*/*")) }
+        val exportConfigsDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+            if (uri != null) exportConfigs(uri)
+        }
+        exportConfigsFile = { exportConfigsDocument.launch("OrcaDroid configs.zip") }
         val saveProjectDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("model/3mf")) { uri ->
             if (uri != null) exportProject(uri)
         }
@@ -1025,6 +1050,8 @@ class MainActivity : ComponentActivity() {
                 DropdownMenuItem(text = { Text("Export all objects as STL…") }, enabled = scene.objectCount > 0, onClick = { open = false; exportStlFile(-1) })
                 DropdownMenuItem(text = { Text("Import configs…") }, enabled = presetNames[Native.PRINTER] != null,
                     onClick = { open = false; importConfigsFile() })
+                DropdownMenuItem(text = { Text("Export configs…") }, enabled = presetNames[Native.PRINTER] != null,
+                    onClick = { open = false; exportConfigsFile() })
                 DropdownMenuItem(text = { Text("Calibration…") }, onClick = { open = false; calibrationDialog = true })
             }
         }
