@@ -127,6 +127,7 @@ class MainActivity : ComponentActivity() {
     private var printerWebUi by mutableStateOf("")
     /** Opens the system file picker; set by the composition (it owns the launcher). */
     private var openFile: () -> Unit = {}
+    private var openProject: () -> Unit = {} // Home's Open project: a project loads as one, without the question
     private var addFile: () -> Unit = {}
     private var saveAllFiles: () -> Unit = {}
     private var importConfigsFile: () -> Unit = {}
@@ -199,6 +200,7 @@ class MainActivity : ComponentActivity() {
             moveAppConnection()
             // The process outlived the screen (Back, rotation…): show the plate the native side still holds.
             if (Native.objectCount() > 0 && scene.objectCount == 0) scene.reload()
+            else if (ok && backupFile.exists() && intent.getStringExtra("model") == null && intent.action != Intent.ACTION_VIEW) restoreQuestion = true
             if (ok && scene.objectCount == 0)
                 status = if (presetNames[Native.PRINTER] == null) "Pick a printer, then open a model." else "Open an STL, OBJ or 3MF file."
             busy = false
@@ -227,6 +229,41 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() { super.onResume(); view.onResume() }
     override fun onPause() { view.onPause(); super.onPause() }
+    // Android may close the app any time it is in the background: back up now, as Orca's timer would.
+    override fun onStop() { super.onStop(); backup() }
+
+    // ---- backup (Orca's "Backup" preference: the project saved every 10 s while it has unsaved changes) ----
+
+    private val backupFile by lazy { File(filesDir, "backup/project.3mf") }
+    private var restoreQuestion by mutableStateOf(false)
+    private var backedUp = "" // the change state last backed up or saved
+
+    /** What the backup would hold: changes to the objects, the settings or the filaments make it differ. */
+    private fun backupState() = "${scene.editRevision}/$settingsRevision/${filaments.hashCode()}/$modelName"
+
+    /**
+     * Orca's backup (export_3mf with SaveStrategy::Backup) when the project changed since. An empty plate writes none and
+     * keeps the last one (the plate is empty at startup, before a restore); New project drops it.
+     */
+    private fun backup() {
+        if (busy || restoreQuestion || !::startup.isInitialized || !startup.isCompleted || scene.objectCount == 0) return
+        val state = backupState()
+        if (state == backedUp) return
+        backedUp = state
+        val name = modelName
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching {
+                backupFile.parentFile!!.mkdirs()
+                val tmp = File(backupFile.parentFile, "project.tmp")
+                Native.saveProject(tmp.path, emptyArray())
+                File(backupFile.parentFile, "name").writeText(name)
+                tmp.renameTo(backupFile) // whole or not at all, if the app dies while writing
+            }
+        }
+    }
+
+    /** A project just opened or saved has nothing to restore. */
+    private fun projectOpened() { backupFile.delete(); backedUp = backupState() }
 
     // ---- presets ----
 
@@ -467,7 +504,7 @@ class MainActivity : ComponentActivity() {
         }
     }.getOrNull()
 
-    private fun load(then: (() -> Unit)? = null, file: () -> File) {
+    private fun load(then: (() -> Unit)? = null, asProject: Boolean = false, file: () -> File) {
         busy = true
         status = "Loading…"
         lifecycleScope.launch {
@@ -482,7 +519,8 @@ class MainActivity : ComponentActivity() {
                     val printer = projectPrinter(model)
                     var geometryOnly = false
                     // Opened to be sliced right away (the "slice" intent extra, tools/parity.sh): no question, as a project.
-                    if (printer != null && then == null && (scene.objectCount > 0 || printer != presetNames[Native.PRINTER])) {
+                    // Orca's Open project and Recent projects load the project without asking (Plater::load_project).
+                    if (printer != null && then == null && !asProject && (scene.objectCount > 0 || printer != presetNames[Native.PRINTER])) {
                         val answer = kotlinx.coroutines.CompletableDeferred<Boolean?>()
                         projectQuestion = ProjectQuestion(model.name, printer, presetNames[Native.PRINTER], answer)
                         geometryOnly = !(answer.await() ?: return@runCatching "Not opened")
@@ -504,6 +542,7 @@ class MainActivity : ComponentActivity() {
             }
             if (project) refreshPresets()
             scene.reload()
+            if (project) projectOpened()
             if (tab == TAB_HOME && scene.objectCount > 0) tab = TAB_PREPARE
             busy = false
             then?.invoke()
@@ -689,7 +728,7 @@ class MainActivity : ComponentActivity() {
 
     /** Opens a recent project; one that was moved or deleted since, or whose permission is gone, leaves the list. */
     private fun openRecent(uri: Uri, name: String) {
-        load { runCatching { copyToCache(uri) }.getOrElse {
+        load(asProject = true) { runCatching { copyToCache(uri) }.getOrElse {
             setRecentProjects(recentProjects().filter { it.first != uri })
             recentRevision++
             throw IllegalStateException("$name is no longer available")
@@ -1225,7 +1264,7 @@ class MainActivity : ComponentActivity() {
                     Native.saveProject(tmp.path, thumbnails)
                     contentResolver.openOutputStream(uri)!!.use { out -> tmp.inputStream().use { it.copyTo(out) } }
                     tmp.delete()
-                    withContext(Dispatchers.Main) { rememberRecent(uri, write = true) }
+                    withContext(Dispatchers.Main) { rememberRecent(uri, write = true); projectOpened() }
                     "Saved project $modelName.3mf"
                 }.getOrElse { "Save failed: ${it.message}" }
             }
@@ -1328,6 +1367,10 @@ class MainActivity : ComponentActivity() {
             if (uri != null) exportGcode(uri)
         }
         openFile = { openDocument.launch(arrayOf("*/*")) }
+        val openProjectDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) { rememberRecent(uri); load(asProject = true) { copyToCache(uri) } }
+        }
+        openProject = { openProjectDocument.launch(arrayOf("*/*")) }
         val saveAllTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             if (uri != null) exportAllGcode(uri)
         }
@@ -1361,6 +1404,18 @@ class MainActivity : ComponentActivity() {
             if (!busy && scene.objectCount > 0) if (drc) drcDocument.launch("$name.drc") else stlDocument.launch("$name.stl")
         }
         val save = { saveDocument.launch(gcodeName) }
+        androidx.compose.runtime.LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(10_000); backup() } }
+        if (restoreQuestion) androidx.compose.material3.AlertDialog(onDismissRequest = {}, title = { Text("Restore") },
+            text = { Text("Previously unsaved items have been detected. Do you want to restore them?") },
+            confirmButton = { TextButton(onClick = {
+                restoreQuestion = false
+                val name = runCatching { File(backupFile.parentFile, "name").readText() }.getOrNull()?.ifBlank { null } ?: "plate"
+                // Under its own name, so the plate keeps it; the backup stays until the project is saved.
+                load(asProject = true, then = { backedUp = "" /* backed up again at the next tick */ }) {
+                    File(cacheDir, "$name.3mf").also { backupFile.copyTo(it, overwrite = true) }
+                }
+            }) { Text("Yes") } },
+            dismissButton = { TextButton(onClick = { restoreQuestion = false; backupFile.delete() }) { Text("No") } })
         val wide = LocalConfiguration.current.screenWidthDp >= 600
         val previewing = tab == TAB_PREVIEW && plateSliced
         // A plate sliced earlier shows its own result again (the preview holds one at a time).
@@ -1561,10 +1616,10 @@ class MainActivity : ComponentActivity() {
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.widthIn(max = 640.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Button(enabled = !busy, onClick = {
-                    if (scene.objectCount > 0) { Native.newProject(); modelName = "plate"; scene.clearMeasure(); scene.reload() }
+                    if (scene.objectCount > 0) { Native.newProject(); modelName = "plate"; scene.clearMeasure(); scene.reload(); projectOpened() }
                     tab = TAB_PREPARE
                 }, modifier = Modifier.weight(1f).height(56.dp)) { Text("New project") }
-                androidx.compose.material3.FilledTonalButton(enabled = !busy, onClick = { openFile() },
+                androidx.compose.material3.FilledTonalButton(enabled = !busy, onClick = { openProject() },
                     modifier = Modifier.weight(1f).height(56.dp)) { Text("Open project") }
             }
             if (scene.objectCount > 0) TextButton(onClick = { tab = TAB_PREPARE }) { Text("Back to $modelName") }
@@ -1606,7 +1661,7 @@ class MainActivity : ComponentActivity() {
             RoundIconButton("menu_open", "File", enabled = !busy) { open = true }
             DropdownMenu(open, onDismissRequest = { open = false }) {
                 DropdownMenuItem(text = { Text("New project") }, enabled = scene.objectCount > 0, onClick = {
-                    open = false; Native.newProject(); modelName = "plate"; scene.clearMeasure(); scene.reload()
+                    open = false; Native.newProject(); modelName = "plate"; scene.clearMeasure(); scene.reload(); projectOpened()
                 })
                 // Orca's Edit > Delete all: the objects go, plates and settings stay (undo brings them back).
                 DropdownMenuItem(text = { Text("Delete all") }, enabled = scene.objectCount > 0, onClick = {
