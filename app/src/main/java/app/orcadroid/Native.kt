@@ -89,7 +89,7 @@ object Native {
      * Loads STL/OBJ/3MF from a local path, replacing the current model; returns the object count, negated when an Orca
      * project's settings replaced the selected presets. Throws RuntimeException on failure.
      */
-    @JvmStatic external fun loadModel(path: String): Int
+    @JvmStatic external fun loadModel(path: String, geometryOnly: Boolean): Int
 
     /** Saves the plate and the edited settings as an Orca project (.3mf). Throws RuntimeException on failure. */
     @JvmStatic external fun saveProject(path: String)

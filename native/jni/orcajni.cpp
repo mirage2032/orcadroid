@@ -557,7 +557,8 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_undoState(JNIEnv *env, jclas
 // replaced the selected presets (the UI then re-reads them).
 // A project keeps its object positions and settings, as Orca's Open project (load_files with model and config);
 // other files are centered on the bed.
-JNIEXPORT jint JNICALL Java_app_orcadroid_Native_loadModel(JNIEnv *env, jclass, jstring path)
+// [geometryOnly]: Orca's "Import geometry only" for a project 3MF: its objects without its settings, centered like an STL.
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_loadModel(JNIEnv *env, jclass, jstring path, jboolean geometryOnly)
 {
     int project_plates = 1;
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -572,7 +573,8 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_loadModel(JNIEnv *env, jclass, 
             PlateDataPtrs plates;
             std::vector<Preset *> project_presets;
             Semver version;
-            loaded = Model::read_from_archive(file, &config, &substitutions, type, LoadStrategy::LoadModel | LoadStrategy::LoadConfig,
+            loaded = Model::read_from_archive(file, &config, &substitutions, type,
+                                              geometryOnly ? LoadStrategy::LoadModel : LoadStrategy::LoadModel | LoadStrategy::LoadConfig,
                                               &plates, &project_presets, &version);
             // Orca stores world positions, so objects land on their plates once the grid has as many plates.
             project_plates = std::max<int>(1, int(plates.size()));
@@ -682,6 +684,8 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
                 throw std::runtime_error("Nothing to slice on this plate");
             print.set_plate_origin(Vec3d(o.x(), o.y(), 0.));
             print.set_calib_params(g_calib);
+            // As BackgroundSlicingProcess::process_fff: Bambu printers skip checks and take Bambu-only G-code paths.
+            print.is_BBL_printer() = g_bundle && g_bundle->is_bbl_vendor();
             print.apply(g_model, config);
         }
         std::string err = print.validate().string;

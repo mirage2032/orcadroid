@@ -294,6 +294,19 @@ class MainActivity : ComponentActivity() {
 
     // ---- model, slicing, output ----
 
+    /** Orca's ProjectDropDialog, waiting for an answer: true = open as project, false = geometry only, null = cancel. */
+    private class ProjectQuestion(val file: String, val printer: String, val current: String?,
+                                  val answer: kotlinx.coroutines.CompletableDeferred<Boolean?>)
+    private var projectQuestion by mutableStateOf<ProjectQuestion?>(null)
+
+    /** The printer preset a project 3MF was set up for (its project_settings.config), or null for plain 3MFs and other files. */
+    private fun projectPrinter(f: File): String? = if (!f.name.endsWith(".3mf", true)) null else runCatching {
+        java.util.zip.ZipFile(f).use { zip ->
+            val entry = zip.getEntry("Metadata/project_settings.config") ?: return null
+            org.json.JSONObject(zip.getInputStream(entry).bufferedReader().readText()).optString("printer_settings_id").ifBlank { null }
+        }
+    }.getOrNull()
+
     private fun load(then: (() -> Unit)? = null, file: () -> File) {
         busy = true
         status = "Loading…"
@@ -304,8 +317,17 @@ class MainActivity : ComponentActivity() {
             status = withContext(Dispatchers.Default) {
                 runCatching {
                     val model = file()
+                    // Orca asks "Open as project / Import geometry only" when the plate is not empty (ask_when_relevant).
+                    // shortcut: also asked when the project is for another printer, which Orca opens silently.
+                    val printer = projectPrinter(model)
+                    var geometryOnly = false
+                    if (printer != null && (scene.objectCount > 0 || printer != presetNames[Native.PRINTER])) {
+                        val answer = kotlinx.coroutines.CompletableDeferred<Boolean?>()
+                        projectQuestion = ProjectQuestion(model.name, printer, presetNames[Native.PRINTER], answer)
+                        geometryOnly = !(answer.await() ?: return@runCatching "Not opened")
+                    }
                     modelName = model.nameWithoutExtension.ifBlank { "plate" }
-                    val n = Native.loadModel(model.path)
+                    val n = Native.loadModel(model.path, geometryOnly)
                     project = n < 0
                     if (project) "${model.name}: project with ${-n} object(s) and its settings" else "${model.name}: $n object(s)"
                 }.getOrElse { "Failed: ${it.message}" }
@@ -781,6 +803,27 @@ class MainActivity : ComponentActivity() {
                 },
                 onTransfer = { unsaved = null; u.select(true); refreshPresets() },
                 onDiscard = { unsaved = null; u.select(false); refreshPresets() })
+        }
+        projectQuestion?.let { q ->
+            val done = { open: Boolean? -> projectQuestion = null; q.answer.complete(open) }
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { done(null) },
+                title = { Text("Open ${q.file}") },
+                text = {
+                    Text("This project was set up for the printer \"${q.printer}\"" +
+                        (if (q.current != null && q.current != q.printer) "; yours is \"${q.current}\"." else ".") +
+                        "\n\nOpen as project: its objects with its settings" +
+                        (if (q.current != q.printer) ", switching to its printer." else ".") +
+                        "\nImport geometry only: its objects with your current settings.")
+                },
+                confirmButton = {
+                    Column(horizontalAlignment = Alignment.End) {
+                        TextButton(onClick = { done(false) }) { Text("Import geometry only") }
+                        TextButton(onClick = { done(true) }) { Text("Open as project") }
+                        TextButton(onClick = { done(null) }) { Text("Cancel") }
+                    }
+                },
+            )
         }
         if (sendDialog) SendDialog("$modelName.gcode", moonrakerUrl, onDismiss = { sendDialog = false },
             onUpload = ::send, onConnection = { connectionDialog = true })
