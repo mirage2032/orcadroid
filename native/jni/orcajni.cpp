@@ -381,6 +381,8 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_filaments(JNIEnv *env, 
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     std::vector<std::string> out;
+    if (!g_bundle) // presets not loaded yet (no printer picked, or still loading)
+        return to_java(env, out);
     const auto *colors = g_bundle->project_config.option<ConfigOptionStrings>("filament_colour");
     for (size_t i = 0; i < g_bundle->filament_presets.size(); ++i)
         out.push_back(g_bundle->filament_presets[i] + "\t" + (colors != nullptr && i < colors->values.size() ? colors->values[i] : ""));
@@ -394,6 +396,8 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_addFilament(JNIEnv *, jclass)
     static const char *palette[] = {"#00C1AE", "#F4E2C1", "#ED1C24", "#00FF7F", "#F26722", "#FFEB31", "#7841CE", "#115877",
                                     "#ED1E79", "#2EBDEF", "#345B2F", "#800080", "#FA8173", "#800000", "#F7B763", "#A4C41E"};
     static int next = 0;
+    if (!g_bundle)
+        return;
     const size_t n = g_bundle->filament_presets.size();
     if (n >= MAXIMUM_EXTRUDER_NUMBER)
         return;
@@ -404,7 +408,7 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_addFilament(JNIEnv *, jclass)
 JNIEXPORT void JNICALL Java_app_orcadroid_Native_deleteFilament(JNIEnv *, jclass, jint idx)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_bundle->filament_presets.size() <= 1 || idx < 0 || size_t(idx) >= g_bundle->filament_presets.size())
+    if (!g_bundle || g_bundle->filament_presets.size() <= 1 || idx < 0 || size_t(idx) >= g_bundle->filament_presets.size())
         return;
     push_undo();
     g_bundle->update_num_filaments(unsigned(idx));
@@ -429,6 +433,8 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_setFilament(JNIEnv *env, jclass
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     const std::string name = to_string(env, jname);
+    if (!g_bundle)
+        return;
     const Preset *p = g_bundle->filaments.find_preset(name, false);
     if (p == nullptr || idx < 0 || size_t(idx) >= g_bundle->filament_presets.size())
         return;
@@ -443,6 +449,8 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_setFilament(JNIEnv *env, jclass
 JNIEXPORT void JNICALL Java_app_orcadroid_Native_setFilamentColour(JNIEnv *env, jclass, jint idx, jstring col)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_bundle)
+        return;
     auto *colors = g_bundle->project_config.option<ConfigOptionStrings>("filament_colour");
     if (colors != nullptr && idx >= 0 && size_t(idx) < colors->values.size())
         colors->values[idx] = to_string(env, col);
@@ -1115,7 +1123,7 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
             sync_plate_settings();
             plate = g_current_plate;
             config.apply(g_plate_configs[g_current_plate]); // BackgroundSlicingProcess::apply: the plate's settings win
-            if (g_bundle->filament_presets.size() > 1)
+            if (g_bundle && g_bundle->filament_presets.size() > 1)
                 default_wipe_tower_pos(config);
             // Orca slices the current plate: instances outside its area are left out, G-code is relative to it.
             const Vec2d o = plate_origin(bed_box(), g_current_plate);
