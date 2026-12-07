@@ -25,6 +25,8 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RangeSlider
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -90,6 +92,9 @@ private fun viewTypes(context: android.content.Context) = viewTypes ?: run {
 }.also { viewTypes = it }
 
 /** Rotates a horizontal control to vertical (swaps the layout axes), for Orca's vertical layer slider. */
+// Where the Material 3 slider's track starts and ends inside it: half its thumb.
+private val SLIDER_INSET = 2.dp
+
 private fun Modifier.vertical() = layout { measurable, constraints ->
     val placeable = measurable.measure(Constraints(minWidth = constraints.minHeight, maxWidth = constraints.maxHeight,
         minHeight = constraints.minWidth, maxHeight = constraints.maxWidth))
@@ -109,6 +114,21 @@ fun formatTime(seconds: Float): String {
 @Composable
 fun PreviewOverlay(stale: Boolean, onTicksChanged: () -> Unit, onCardHeight: (Int) -> Unit, onGl: (() -> Unit) -> Unit) {
     var state by remember { mutableStateOf(PreviewState.read()) }
+    // The plate's layer G-codes as (layer, colour) for the slider's marks, as Orca's IMSlider draws its ticks:
+    // a filament change in its filament's colour, a pause or G-code in the error colour.
+    var ticksRevision by remember { mutableIntStateOf(0) }
+    val tickColour = MaterialTheme.colorScheme.error
+    val ticks = remember(ticksRevision, state.layers) {
+        val zs = Native.previewLayerZs()
+        val colours = Native.filaments().map { it.substringAfter('\t', "") }
+        Native.layerGcodes().mapNotNull { line ->
+            val f = line.split('\t')
+            val z = f.getOrNull(1)?.toFloatOrNull() ?: return@mapNotNull null
+            val layer = zs.indexOfFirst { kotlin.math.abs(it - z) < 1e-3f }.takeIf { it >= 0 } ?: return@mapNotNull null
+            val colour = if (f[0] == "2") runCatching { Color(android.graphics.Color.parseColor(colours[(f.getOrNull(2)?.toIntOrNull() ?: 1) - 1])) }.getOrNull() else null
+            layer to (colour ?: tickColour)
+        }
+    }
     val viewTypes = viewTypes(androidx.compose.ui.platform.LocalContext.current)
     var legend by remember { mutableStateOf(emptyList<List<String>>()) }
     var menu by remember { mutableStateOf(false) }
@@ -144,7 +164,7 @@ fun PreviewOverlay(stale: Boolean, onTicksChanged: () -> Unit, onCardHeight: (In
                 valueRange = state.movesFirst.toFloat()..state.movesLast.toFloat(),
                 modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 72.dp),
             )
-            if (state.layers > 0) PreviewCard(state, !stale, setLayers, onTicksChanged,
+            if (state.layers > 0) PreviewCard(state, !stale, setLayers, { ticksRevision++; onTicksChanged() },
                 Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 8.dp).onSizeChanged { onCardHeight(it.height) })
             else androidx.compose.runtime.SideEffect { onCardHeight(0) }
         }
@@ -217,7 +237,16 @@ fun PreviewOverlay(stale: Boolean, onTicksChanged: () -> Unit, onCardHeight: (In
                 valueRange = 0f..last.toFloat(),
                 // At most 360 dp, shorter when the open card leaves less (its labels and the legend take ~170 dp).
                 modifier = Modifier.vertical().width(with(androidx.compose.ui.platform.LocalDensity.current) {
-                    (boxH - bottomH).toDp() - 170.dp }.coerceIn(120.dp, 360.dp)),
+                    (boxH - bottomH).toDp() - 170.dp }.coerceIn(120.dp, 360.dp)).drawWithContent {
+                    drawContent()
+                    // A short bar across the track at each mark; the track runs between the thumbs' centres.
+                    val inset = SLIDER_INSET.toPx()
+                    for ((layer, colour) in ticks) {
+                        val x = inset + (size.width - 2 * inset) * layer / last
+                        drawLine(colour, androidx.compose.ui.geometry.Offset(x, size.height / 2 - 14.dp.toPx()),
+                            androidx.compose.ui.geometry.Offset(x, size.height / 2 + 14.dp.toPx()), strokeWidth = 3.dp.toPx())
+                    }
+                },
             )
             Text("${state.low + 1}", style = MaterialTheme.typography.labelSmall)
         }
