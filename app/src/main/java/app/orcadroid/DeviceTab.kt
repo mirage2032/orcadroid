@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -33,7 +35,7 @@ fun DeviceTab(url: String?, onSetup: () -> Unit, modifier: Modifier = Modifier) 
                 Text("No printer connected yet.", style = MaterialTheme.typography.titleMedium)
                 Button(onClick = onSetup) { Text("Set up Klipper connection") }
             }
-        } else {
+        } else Box(Modifier.fillMaxSize()) {
             AndroidView(factory = { ctx ->
                 WebView(ctx).apply {
                     settings.javaScriptEnabled = true
@@ -42,6 +44,8 @@ fun DeviceTab(url: String?, onSetup: () -> Unit, modifier: Modifier = Modifier) 
                     loadUrl(url)
                 }
             }, update = { if (it.url?.startsWith(url) != true) it.loadUrl(url) }, modifier = Modifier.fillMaxSize())
+            // The address can change without slicing first (Send > Connection needs a sliced plate).
+            FilledTonalButton(onClick = onSetup, modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp)) { Text("Connection") }
         }
     }
 }
