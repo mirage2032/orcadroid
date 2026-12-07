@@ -257,6 +257,13 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 val start = ((downX - cp[0]) * h[0] + (downY - cp[1]) * h[1]).coerceAtLeast(0.2f * h2)
                 val ratio = (((e.x - cp[0]) * h[0] + (e.y - cp[1]) * h[1]) / start).coerceIn(0.01f, 100f)
                 // A group stretches along the dragged world axis about its centre, as Orca (rotated members skew).
+                if (axis == UNIFORM) { // Orca's corner handles: all three axes together, about the centre
+                    groupStarts?.let { g -> scene.applyGroup(g, GroupXf.scale(c, ratio, ratio, ratio)); return }
+                    val r = ratio.coerceIn(0.001f / minOf(p.sx, p.sy, p.sz), 100f / maxOf(p.sx, p.sy, p.sz))
+                    scene.applyPose(p.copy(sx = p.sx * r, sy = p.sy * r, sz = p.sz * r,
+                        x = c[0] + (p.x - c[0]) * r, y = c[1] + (p.y - c[1]) * r, z = c[2] + (p.z - c[2]) * r))
+                    return
+                }
                 groupStarts?.let { g ->
                     val k = FloatArray(3) { if (it == axis) ratio else 1f }
                     scene.applyGroup(g, GroupXf.scale(c, k[0], k[1], k[2]))

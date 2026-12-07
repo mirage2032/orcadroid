@@ -175,6 +175,12 @@ class ModelRenderer : GLSurfaceView.Renderer {
 
     /** Unit direction of the selected object's own axis k in the world (the scale gizmo's handles follow it). */
     fun localAxis(k: Int): FloatArray = synchronized(lock) {
+        if (k == UNIFORM) { // the corner handle: along the diagonal of the three axes
+            val a = (0..2).map { localAxis(it) }
+            val v = FloatArray(3) { i -> a[0][i] + a[1][i] + a[2][i] }
+            val n = kotlin.math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).coerceAtLeast(1e-9f)
+            return floatArrayOf(v[0] / n, v[1] / n, v[2] / n)
+        }
         if (group.isNotEmpty()) return floatArrayOf(0f, 0f, 0f).also { it[k] = 1f } // a group scales along the world axes
         val s = objs.getOrNull(selected)?.state ?: return floatArrayOf(0f, 0f, 0f).also { it[k] = 1f }
         val v = floatArrayOf(s[4 * k], s[4 * k + 1], s[4 * k + 2])
@@ -189,7 +195,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
         val reach = 0.05f * minOf(width, height) // finger-sized, ~70 px on a phone
         var best = -1
         var bestD = reach
-        for (axis in 0..2) {
+        for (axis in 0..(if (gizmo == GIZMO_SCALE) UNIFORM else 2)) {
             if (gizmo == GIZMO_CUT) { // one handle: the arrow along the plane's normal
                 val p = cutPlane ?: return -1
                 val a0 = project(floatArrayOf(p[0], p[1], p[2]))
@@ -633,7 +639,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
             glDisable(GL_BLEND)
         }
         glClear(GL_DEPTH_BUFFER_BIT)
-        fun color(axis: Int) = (if (axis == activeAxis) floatArrayOf(1f, 0.9f, 0.1f) else AXIS_COLORS[axis]).also { glUniform3f(uColor, it[0], it[1], it[2]) }
+        fun color(axis: Int) = (if (axis == activeAxis) floatArrayOf(1f, 0.9f, 0.1f) else if (axis == UNIFORM) floatArrayOf(0.75f, 0.75f, 0.75f) else AXIS_COLORS[axis]).also { glUniform3f(uColor, it[0], it[1], it[2]) }
         fun attribs() {
             glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
             glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
@@ -755,7 +761,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
             glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
             glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
             val len = arrowLength()
-            for (axis in 0..2) {
+            // Plus Orca's uniform-scale corner handle (grey), on the diagonal of the three axes.
+            for (axis in 0..UNIFORM) {
                 val d = localAxis(axis)
                 color(axis)
                 draw(frame(FloatArray(3) { c[it] + d[it] * len / 2 }, d, len, len * 0.03f), cubeVertices)
@@ -944,3 +951,6 @@ void main() {
 """
     }
 }
+
+/** The scale gizmo's uniform (corner) handle, after the X, Y, Z handles 0..2. */
+const val UNIFORM = 3
