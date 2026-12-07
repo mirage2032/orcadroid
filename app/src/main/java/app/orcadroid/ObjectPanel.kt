@@ -176,3 +176,63 @@ fun NumField(label: String, value: Float, modifier: Modifier, onCommit: (Float) 
         keyboardActions = KeyboardActions(onDone = { text.replace(',', '.').toFloatOrNull()?.let(onCommit); focus.clearFocus() }),
     )
 }
+
+/** Orca's right-click menu on a multi-selection: what acts on all the selected objects at once. */
+@Composable
+fun GroupActions(scene: Scene, enabled: Boolean, onStatus: (String) -> Unit) {
+    val n = scene.group.size
+    Column(Modifier.fillMaxWidth().padding(4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("$n objects selected · hold an object to add or remove it", style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SmallButton("Assemble", Modifier.weight(1f), enabled) { scene.assembleGroup()?.let(onStatus) }
+            SmallButton("Arrange selection", Modifier.weight(1f), enabled) { onStatus(scene.arrangeGroup()) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SmallButton("Orient", Modifier.weight(1f), enabled) { scene.orientGroup() }
+            SmallButton("Clone", Modifier.weight(1f), enabled) { scene.cloneGroup() }
+            SmallButton("Delete", Modifier.weight(1f), enabled) { scene.deleteGroup() }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("X", "Y", "Z").forEachIndexed { axis, name ->
+                SmallButton("Mirror $name", Modifier.weight(1f), enabled) { scene.mirrorGroup(axis) }
+            }
+        }
+    }
+}
+
+/** Orca's Move / Rotate / Scale panels on a multi-selection: values of the group as one. */
+@Composable
+fun GroupTransformPanel(scene: Scene, gizmo: Int) {
+    val c = remember(scene.revision, scene.group) { scene.renderer.gizmoCenter() } ?: return
+    val starts = { scene.group.associateWith { scene.poseAt(it) } }
+    val deg = (180 / PI).toFloat()
+    // Rotation and scale are relative to now, so their fields read 0 / 100 again after each change.
+    androidx.compose.runtime.key(scene.revision) {
+        Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            when (gizmo) {
+                GIZMO_ROTATE -> listOf("Turn X°", "Turn Y°", "Turn Z°").forEachIndexed { axis, label ->
+                    NumField(label, 0f, Modifier.weight(1f)) { a ->
+                        val t = a / deg
+                        scene.applyGroup(starts()) { q ->
+                            val off = Transform.rotateVector(floatArrayOf(q.x - c[0], q.y - c[1], q.z - c[2]), axis, t)
+                            Transform.rotateWorld(q, axis, t).copy(x = c[0] + off[0], y = c[1] + off[1], z = c[2] + off[2])
+                        }
+                    }
+                }
+                GIZMO_SCALE -> NumField("Scale %", 100f, Modifier.weight(1f)) { pct ->
+                    if (pct > 0f) {
+                        val r = pct / 100
+                        scene.applyGroup(starts()) { q ->
+                            q.scaledBy(r).copy(x = c[0] + (q.x - c[0]) * r, y = c[1] + (q.y - c[1]) * r, z = c[2] + (q.z - c[2]) * r)
+                        }
+                    }
+                }
+                else -> {
+                    // The group's centre, as Orca's World coordinates for a multi-selection.
+                    NumField("X mm", c[0], Modifier.weight(1f)) { v -> scene.applyGroup(starts()) { it.copy(x = it.x + v - c[0]) } }
+                    NumField("Y mm", c[1], Modifier.weight(1f)) { v -> scene.applyGroup(starts()) { it.copy(y = it.y + v - c[1]) } }
+                }
+            }
+        }
+    }
+}

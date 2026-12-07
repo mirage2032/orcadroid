@@ -19,6 +19,15 @@ data class Pose(val x: Float, val y: Float, val z: Float, val rx: Float, val ry:
 class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     var selected by mutableIntStateOf(-1)
         private set
+    /**
+     * Orca's multi-selection: every selected object when there are several ([selected], the last one added, among
+     * them), empty with one or none. Long press adds or takes away an object; a plain tap selects one again.
+     */
+    var group by mutableStateOf(emptySet<Int>())
+        private set
+    /** The selected objects: the group, or the one selected object. */
+    val members: Set<Int> get() = group.ifEmpty { if (selected >= 0) setOf(selected) else emptySet() }
+
     /** Pose of the selected object, or null. */
     var pose by mutableStateOf<Pose?>(null)
         private set
@@ -520,7 +529,112 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         redraw()
     }
 
-    fun select(i: Int) {
+    /** Long press: adds [i] to the selection, or takes it away when it is selected. */
+    fun toggleInGroup(i: Int) {
+        if (selected < 0) return select(i)
+        val m = members
+        val next = if (i in m) m - i else m + i
+        when (next.size) {
+            0 -> select(-1)
+            1 -> select(next.first())
+            else -> selectGroup(next, if (i in next) i else next.last())
+        }
+    }
+
+    /** Selects [objs] together, [primary] the one the single-object panels show. */
+    fun selectGroup(objs: Set<Int>, primary: Int = objs.last()) {
+        if (objs.size < 2) return select(objs.firstOrNull() ?: -1)
+        // Only the transform tools work on a group, as Orca greys the others out.
+        if (gizmo != GIZMO_MOVE && gizmo != GIZMO_ROTATE && gizmo != GIZMO_SCALE) showGizmo(GIZMO_MOVE)
+        select(primary, keepGroup = true)
+        group = objs
+        renderer.group = objs
+        redraw()
+    }
+
+    /** Pose of object [i] as the renderer last drew it. */
+    fun poseAt(i: Int) = poseOf(renderer.state(i))
+
+    /**
+     * Applies [f] to the start pose of each group member ([starts]), as one undo step per gesture: Orca's gizmos on a
+     * multi-selection. The native side drops each object onto the bed unless [allowSink].
+     */
+    fun applyGroup(starts: Map<Int, Pose>, allowSink: Boolean = false, f: (Pose) -> Pose) {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastPoseEdit > 500 || lastPoseObject != GROUP_EDIT) Native.snapshot()
+        lastPoseEdit = now
+        lastPoseObject = GROUP_EDIT
+        for ((i, p) in starts) {
+            val q = f(p)
+            val state = Native.setInstance(i, q.x, q.y, q.z, q.rx, q.ry, q.rz, q.sx, q.sy, q.sz, allowSink)
+            renderer.setState(i, state)
+            if (i == selected) pose = q.copy(x = state[22], y = state[23], z = state[24])
+        }
+        changed()
+        redraw()
+    }
+
+    /** Runs [block]'s native edits as one undo step. */
+    private inline fun batch(block: () -> Unit) {
+        Native.batch(true)
+        try { block() } finally { Native.batch(false) }
+    }
+
+    /** Group actions (Orca's right-click menu on a multi-selection). */
+    fun deleteGroup() {
+        val m = members
+        batch { m.sortedDescending().forEach { Native.deleteObject(it) } }
+        reload()
+    }
+
+    fun cloneGroup() {
+        val m = members
+        val first = Native.objectCount()
+        batch { m.forEach { Native.cloneObject(it, 1) } }
+        reload()
+        selectGroup((first until Native.objectCount()).toSet())
+    }
+
+    fun assembleGroup(): String? = runCatching { reload(select = Native.assemble(members.toIntArray())) }.exceptionOrNull()?.message
+
+    fun arrangeGroup(): String {
+        val m = members
+        val misfits = Native.arrangeObjects(m.toIntArray())
+        reload()
+        selectGroup(m)
+        return if (misfits > 0) "$misfits object(s) did not fit on the plate" else "Arranged"
+    }
+
+    fun orientGroup() {
+        val m = members
+        batch { m.forEach { Native.orient(it) } }
+        reload()
+        selectGroup(m)
+    }
+
+    /** Orca mirrors a group about the group's centre: each object mirrored, then moved to its mirrored place. */
+    fun mirrorGroup(axis: Int) {
+        val m = members
+        val c = renderer.gizmoCenter() ?: return
+        batch {
+            for (i in m) {
+                val before = renderer.state(i)
+                val target = c[axis] * 2 - (before[16 + axis] + before[19 + axis]) / 2
+                Native.mirrorObject(i, axis)
+                if (axis == 2) continue // dropped onto the bed anyway
+                val st = Native.getInstance(i)
+                val shift = target - (st[16 + axis] + st[19 + axis]) / 2
+                val p = poseOf(st)
+                Native.setInstance(i, if (axis == 0) p.x + shift else p.x, if (axis == 1) p.y + shift else p.y, p.z,
+                    p.rx, p.ry, p.rz, p.sx, p.sy, p.sz, false)
+            }
+        }
+        reload()
+        selectGroup(m)
+    }
+
+    fun select(i: Int, keepGroup: Boolean = false) {
+        if (!keepGroup && group.isNotEmpty()) { group = emptySet(); renderer.group = emptySet() }
         // Picking an object on another plate makes that plate current, as in Orca.
         if (i >= 0) Native.objectPlate(i).let { p -> if (p >= 0 && p != currentPlate) selectPlate(p, frame = false) }
         if (i != selected) { endSimplifyPreview(); textTarget = -1; svgTarget = -1 }
@@ -638,6 +752,9 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
 
     private fun poseOf(s: FloatArray) = Pose(s[22], s[23], s[24], s[25], s[26], s[27], s[28], s[29], s[30])
 }
+
+/** lastPoseObject of a group gesture. */
+private const val GROUP_EDIT = -2
 
 const val GIZMO_MOVE = 0
 const val GIZMO_ROTATE = 1

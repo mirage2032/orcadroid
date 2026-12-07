@@ -32,6 +32,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
     private val objs = ArrayList<Obj>()
     private val vbosToDelete = ArrayList<Int>()
     @Volatile var selected = -1
+    /** Orca's multi-selection: all selected objects when more than one, else empty. */
+    @Volatile var group: Set<Int> = emptySet()
     private var copiesToDraw = emptyList<Triple<Int, Int, FloatArray>>()
     /** Gizmo axis being dragged (0 = X, 1 = Y, 2 = Z), drawn highlighted; -1 for none. */
     @Volatile var activeAxis = -1
@@ -148,9 +150,13 @@ class ModelRenderer : GLSurfaceView.Renderer {
     }
 
     /** Centre of the selected object's bounding box, where the move gizmo sits; null without selection. */
-    fun gizmoCenter(): FloatArray? = synchronized(lock) {
-        val s = objs.getOrNull(selected)?.state ?: return null
-        floatArrayOf((s[16] + s[19]) / 2, (s[17] + s[20]) / 2, (s[18] + s[21]) / 2)
+    fun gizmoCenter(): FloatArray? = groupBox()?.let { b -> floatArrayOf((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2) }
+
+    /** Bounding box (min xyz, max xyz) of the selection: the group's together, or the selected object's. */
+    fun groupBox(): FloatArray? = synchronized(lock) {
+        val members = group.ifEmpty { setOf(selected) }.mapNotNull { objs.getOrNull(it)?.state }
+        if (members.isEmpty()) return null
+        FloatArray(6) { k -> if (k < 3) members.minOf { it[16 + k] } else members.maxOf { it[16 + k] } }
     }
 
     /** Arrow length in mm: a constant fraction of the view, so the gizmo keeps its on-screen size. */
@@ -169,6 +175,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
 
     /** Unit direction of the selected object's own axis k in the world (the scale gizmo's handles follow it). */
     fun localAxis(k: Int): FloatArray = synchronized(lock) {
+        if (group.isNotEmpty()) return floatArrayOf(0f, 0f, 0f).also { it[k] = 1f } // a group scales along the world axes
         val s = objs.getOrNull(selected)?.state ?: return floatArrayOf(0f, 0f, 0f).also { it[k] = 1f }
         val v = floatArrayOf(s[4 * k], s[4 * k + 1], s[4 * k + 2])
         val n = kotlin.math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).coerceAtLeast(1e-9f)
@@ -497,8 +504,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
             glUniformMatrix4fv(uModel, 1, false, model, 0)
             // Selection is light orange, not green/blue, so it does not read as a gizmo axis.
             when {
-                i in unprintable -> if (i == selected) glUniform3f(uColor, 0.8f, 0.8f, 0.8f) else glUniform3f(uColor, 0.6f, 0.6f, 0.6f)
-                i == selected -> glUniform3f(uColor, 1.0f, 0.78f, 0.45f)
+                i in unprintable -> if (i == selected || i in group) glUniform3f(uColor, 0.8f, 0.8f, 0.8f) else glUniform3f(uColor, 0.6f, 0.6f, 0.6f)
+                i == selected || i in group -> glUniform3f(uColor, 1.0f, 0.78f, 0.45f)
                 else -> glUniform3f(uColor, 0.95f, 0.55f, 0.15f)
             }
             // As Orca's gouraud shader: what lies outside the object's plate volume is drawn a third darker.

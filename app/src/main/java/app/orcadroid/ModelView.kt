@@ -20,7 +20,8 @@ import kotlin.math.sin
  *                                only through the tools' handles and panels
  *  tap                        -> select / deselect (click)
  *  double tap                 -> fit view
- *  long press                 -> select + haptic; the action panel replaces the right-click menu
+ *  long press                 -> add the object to the selection, or take it away (Orca's Ctrl+click), haptic;
+ *                                on empty space Orca's right-click menu
  */
 @SuppressLint("ViewConstructor")
 class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(context) {
@@ -42,6 +43,8 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
     private var axis = -1
     private var startPose: Pose? = null
     private var startCenter: FloatArray? = null
+    /** Group gestures: each member's pose when the finger went down; null with one object selected. */
+    private var groupStarts: Map<Int, Pose>? = null
     private var startSpan = 1f
     private var startDistance = 1f
     private var lastCx = 0f
@@ -58,7 +61,8 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
             if (renderer.gizmo == GIZMO_FLATTEN && scene.selected >= 0) { scene.flattenTap(e.x, e.y); return true }
             if (renderer.axisAt(e.x, e.y) >= 0) return true // a tap on a gizmo arrow keeps the selection
             val hit = renderer.pick(e.x, e.y)
-            scene.select(if (hit == scene.selected) -1 else hit)
+            // A tap selects just that object (a group goes back to one); tapping the lone selected object deselects.
+            scene.select(if (hit == scene.selected && scene.group.isEmpty()) -1 else hit)
             return true
         }
 
@@ -79,7 +83,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
             }
             val hit = renderer.pick(e.x, e.y)
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            if (hit >= 0) scene.select(hit) else onEmptyLongPress?.invoke(e.x, e.y) // Orca's right click on empty space
+            if (hit >= 0) scene.toggleInGroup(hit) else onEmptyLongPress?.invoke(e.x, e.y) // Orca's right click on empty space
         }
     })
 
@@ -111,10 +115,11 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                     axis >= 0 && renderer.gizmo == GIZMO_ROTATE -> Mode.DRAG_ROTATE
                     axis >= 0 && renderer.gizmo == GIZMO_SCALE -> Mode.DRAG_SCALE
                     axis >= 0 -> Mode.DRAG_AXIS
-                    scene.selected >= 0 && renderer.pick(e.x, e.y) == scene.selected -> Mode.DRAG_OBJECT
+                    scene.selected >= 0 && renderer.pick(e.x, e.y) in scene.members -> Mode.DRAG_OBJECT
                     else -> Mode.ORBIT
                 }
                 startPose = scene.pose
+                groupStarts = scene.group.takeIf { it.isNotEmpty() }?.associateWith { scene.poseAt(it) }
                 startCenter = if (renderer.gizmo == GIZMO_CUT) scene.cutCenter?.copyOf() else renderer.gizmoCenter()
                 if (axis >= 0) { renderer.activeAxis = axis; requestRender() }
             }
@@ -179,7 +184,10 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 val mmPerPx = 1f / hypot(s[0], s[1]).coerceAtLeast(1e-3f)
                 val dx = (e.x - downX) * mmPerPx
                 val dy = -(e.y - downY) * mmPerPx
-                scene.applyPose(p.copy(x = p.x + dx * right[0] + dy * away[0], y = p.y + dx * right[1] + dy * away[1]))
+                val mx = dx * right[0] + dy * away[0]
+                val my = dx * right[1] + dy * away[1]
+                groupStarts?.let { g -> scene.applyGroup(g) { it.copy(x = it.x + mx, y = it.y + my) }; return }
+                scene.applyPose(p.copy(x = p.x + mx, y = p.y + my))
             }
             Mode.DRAG_AXIS -> {
                 // Move along one world axis by the finger's travel along that axis's on-screen direction.
@@ -189,6 +197,12 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 val len2 = s[0] * s[0] + s[1] * s[1]
                 if (len2 < 0.01f) return // axis points at the camera: no usable screen direction
                 val t = ((e.x - downX) * s[0] + (e.y - downY) * s[1]) / len2
+                groupStarts?.let { g ->
+                    scene.applyGroup(g, allowSink = axis == 2) { q ->
+                        when (axis) { 0 -> q.copy(x = q.x + t); 1 -> q.copy(y = q.y + t); else -> q.copy(z = q.z + t) }
+                    }
+                    return
+                }
                 scene.applyPose(
                     when (axis) {
                         0 -> p.copy(x = p.x + t)
@@ -219,6 +233,14 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 // that points at the camera.
                 val toEye = renderer.eye()[axis] - c[axis]
                 val theta = if (toEye >= 0) -turned else turned
+                // A group turns as one about its common centre: each member turned, and carried round it.
+                groupStarts?.let { g ->
+                    scene.applyGroup(g) { q ->
+                        val off = Transform.rotateVector(floatArrayOf(q.x - c[0], q.y - c[1], q.z - c[2]), axis, theta)
+                        Transform.rotateWorld(q, axis, theta).copy(x = c[0] + off[0], y = c[1] + off[1], z = c[2] + off[2])
+                    }
+                    return
+                }
                 val r = Transform.rotateWorld(p, axis, theta)
                 // Orca turns about the bounding box centre; the instance origin may be elsewhere.
                 val off = Transform.rotateVector(floatArrayOf(p.x - c[0], p.y - c[1], p.z - c[2]), axis, theta)
@@ -235,6 +257,14 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 if (h2 < 1f) return // the axis points at the camera
                 val start = ((downX - cp[0]) * h[0] + (downY - cp[1]) * h[1]).coerceAtLeast(0.2f * h2)
                 val ratio = (((e.x - cp[0]) * h[0] + (e.y - cp[1]) * h[1]) / start).coerceIn(0.01f, 100f)
+                // shortcut: a group scales uniformly about its centre, whichever handle is dragged (Orca can stretch
+                // a group along one world axis, which skews rotated members; not done here).
+                groupStarts?.let { g ->
+                    scene.applyGroup(g) { q ->
+                        q.scaledBy(ratio).copy(x = c[0] + (q.x - c[0]) * ratio, y = c[1] + (q.y - c[1]) * ratio, z = c[2] + (q.z - c[2]) * ratio)
+                    }
+                    return
+                }
                 val s = floatArrayOf(p.sx, p.sy, p.sz).also { it[axis] = (it[axis] * ratio).coerceIn(0.001f, 100f) }
                 // Stretch about the bounding box centre: move the origin along the axis by the same ratio.
                 val v = floatArrayOf(p.x - c[0], p.y - c[1], p.z - c[2])

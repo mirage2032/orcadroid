@@ -71,8 +71,13 @@ std::deque<Model> g_undo, g_redo;
 // Orca's calibration state (Print::set_calib_params), set by the Calibration menu and cleared by any file load, as
 // Plater::priv::load_files does. Applied to each slice.
 Calib_Params g_calib;
+// While set (Native.batch), edits take no snapshot of their own: a group action is one undo step.
+static bool g_batch = false;
+
 void push_undo()
 {
+    if (g_batch)
+        return;
     g_undo.push_back(g_model);
     if (g_undo.size() > UNDO_LIMIT)
         g_undo.pop_front();
@@ -554,6 +559,18 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_bed(JNIEnv *env, jclass)
     jfloatArray arr = env->NewFloatArray(5);
     env->SetFloatArrayRegion(arr, 0, 5, out);
     return arr;
+}
+
+// Starts (true: one snapshot now) or ends a batch of edits that make one undo step, as Orca's TakeSnapshot over a
+// multi-selection action.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_batch(JNIEnv *, jclass, jboolean on)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (on) {
+        g_batch = false;
+        push_undo();
+    }
+    g_batch = on;
 }
 
 // Snapshot before an edit made from Kotlin (pose changes); the other edits here take their own.
@@ -3037,9 +3054,32 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_layerProfile(JNIEnv *env
 
 // Orca's plate menu "Arrange current plate": the instances on the current plate, arranged on it alone.
 // Returns how many did not fit (left where they were).
+static jint arrange_on_plate(JNIEnv *env, const std::vector<bool> *chosen);
+
 JNIEXPORT jint JNICALL Java_app_orcadroid_Native_arrangePlate(JNIEnv *env, jclass)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
+    return arrange_on_plate(env, nullptr);
+}
+
+// Orca's "Arrange selection" (Shift+A): the given objects arranged on the current plate around what else is on it.
+// Returns how many did not fit.
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_arrangeObjects(JNIEnv *env, jclass, jintArray objs)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<bool> chosen(g_model.objects.size(), false);
+    std::vector<jint> idx(env->GetArrayLength(objs));
+    env->GetIntArrayRegion(objs, 0, jsize(idx.size()), idx.data());
+    for (jint i : idx)
+        if (i >= 0 && size_t(i) < chosen.size())
+            chosen[i] = true;
+    return arrange_on_plate(env, &chosen);
+}
+
+// Arranges on the current plate: every instance on it (chosen == null), or the chosen objects' instances with the
+// plate's other instances as fixed obstacles.
+static jint arrange_on_plate(JNIEnv *env, const std::vector<bool> *chosen)
+{
     try {
         const DynamicPrintConfig config = current_config();
         arrangement::ArrangeParams params = arrange_params(config);
@@ -3047,15 +3087,25 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_arrangePlate(JNIEnv *env, jclas
         const Vec2d origin = plate_origin(bed, g_current_plate);
         arrangement::ArrangePolygons selected, unselected;
         std::vector<ModelInstance *> instances;
-        for (ModelObject *mo : g_model.objects)
-            for (size_t i = 0; i < mo->instances.size(); ++i)
-                if (plate_of(bed, *mo, i) == g_current_plate) {
-                    arrangement::ArrangePolygon ap = get_instance_arrange_poly(mo->instances[i], config);
-                    ap.translation -= scaled<coord_t>(origin);
-                    ap.itemid = int(selected.size());
-                    selected.push_back(std::move(ap));
-                    instances.push_back(mo->instances[i]);
+        for (size_t oi = 0; oi < g_model.objects.size(); ++oi) {
+            ModelObject *mo = g_model.objects[oi];
+            const bool pick = chosen && (*chosen)[oi];
+            for (size_t i = 0; i < mo->instances.size(); ++i) {
+                const bool on_plate = plate_of(bed, *mo, i) == g_current_plate;
+                if (!pick && !on_plate)
+                    continue;
+                arrangement::ArrangePolygon ap = get_instance_arrange_poly(mo->instances[i], config);
+                ap.translation -= scaled<coord_t>(origin);
+                if (chosen && !pick) {
+                    ap.bed_idx = 0; // fixed obstacle
+                    unselected.push_back(std::move(ap));
+                    continue;
                 }
+                ap.itemid = int(selected.size());
+                selected.push_back(std::move(ap));
+                instances.push_back(mo->instances[i]);
+            }
+        }
         if (selected.empty())
             return 0;
         push_undo();

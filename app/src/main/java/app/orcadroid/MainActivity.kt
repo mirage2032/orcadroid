@@ -611,14 +611,17 @@ class MainActivity : ComponentActivity() {
                 RailButton("topbar_redo", "Redo", enabled = !busy && scene.undoSteps.second > 0) { scene.undo(redo = true) }
                 androidx.compose.material3.HorizontalDivider(Modifier.width(34.dp).padding(vertical = 4.dp))
                 // Orca's main toolbar, in GLCanvas3D::_init_main_toolbar's order; selection items greyed without one.
-                val sel = !busy && scene.selected >= 0
+                // A group takes only the transform tools (Orca greys the rest out on a multi-selection).
+                val sel = !busy && scene.selected >= 0 && scene.group.isEmpty()
                 Box {
                     var open by remember { mutableStateOf(false) }
                     RailButton("toolbar_open", "Add", enabled = !busy) { open = true }
                     AddMenu(open) { open = false }
                 }
                 RailButton("toolbar_add_plate", "Add plate", enabled = !busy) { scene.addPlate() }
-                RailButton("toolbar_orient", if (scene.selected >= 0) "Orient" else "Orient all", enabled = !busy && scene.objectCount > 0, onClick = ::orient)
+                RailButton("toolbar_orient", if (scene.selected >= 0) "Orient" else "Orient all", enabled = !busy && scene.objectCount > 0) {
+                    if (scene.group.isNotEmpty()) scene.orientGroup() else orient()
+                }
                 RailButton("toolbar_arrange", "Arrange", enabled = !busy && scene.objectCount > 0, onClick = ::arrange)
                 RailButton("instance_add", "Add instance", enabled = sel) { scene.changeInstances(add = true) }
                 RailButton("instance_remove", "Remove instance", enabled = sel) { scene.changeInstances(add = false) }
@@ -628,7 +631,9 @@ class MainActivity : ComponentActivity() {
                     enabled = sel) { scene.showGizmo(GIZMO_LAYERS); toolCardOpen = true; toolTab = true }
                 androidx.compose.material3.HorizontalDivider(Modifier.width(34.dp).padding(vertical = 4.dp))
                 tools.forEach { t ->
-                    RailButton(t.icon, t.label, selected = scene.selected >= 0 && scene.gizmo == t.gizmo, enabled = scene.selected >= 0) {
+                    val forGroup = t.gizmo == GIZMO_MOVE || t.gizmo == GIZMO_ROTATE || t.gizmo == GIZMO_SCALE
+                    RailButton(t.icon, t.label, selected = scene.selected >= 0 && scene.gizmo == t.gizmo,
+                        enabled = scene.selected >= 0 && (forGroup || scene.group.isEmpty())) {
                         scene.showGizmo(t.gizmo); toolCardOpen = true; toolTab = true
                     }
                 }
@@ -682,7 +687,7 @@ class MainActivity : ComponentActivity() {
                 Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     // Two tabs: the object (left) and the rail's tool (right); tapping one opens the card on it.
                     val toolLabel = if (scene.gizmo == GIZMO_LAYERS) "Layer height" else tools.firstOrNull { it.gizmo == scene.gizmo }?.label ?: "Move"
-                    PillTabs(listOf("Object", toolLabel), if (toolTab) 1 else 0, small = true) { i ->
+                    PillTabs(listOf(if (scene.group.isEmpty()) "Object" else "${scene.group.size} objects", toolLabel), if (toolTab) 1 else 0, small = true) { i ->
                         val tool = i == 1
                         if (tool == toolTab) toolCardOpen = !open else { toolTab = tool; toolCardOpen = true }
                     }
@@ -693,7 +698,9 @@ class MainActivity : ComponentActivity() {
                 // Folded, the panel stays composed at zero height, so its choices (cut options…) survive folding.
                 Column(Modifier.then(if (open) Modifier.heightIn(max = maxHeight) else Modifier.height(0.dp)).clipToBounds()
                     .verticalScroll(rememberScrollState()).padding(start = 8.dp, end = 8.dp, bottom = 8.dp)) {
-                    if (toolTab) ToolPanel(pose) else ObjectActions(scene, !busy, onArrange = ::arrange, onFillBed = ::fillBed) { exportStlFile(scene.selected) }
+                    if (scene.group.isNotEmpty()) {
+                        if (toolTab) GroupTransformPanel(scene, scene.gizmo) else GroupActions(scene, !busy) { status = it }
+                    } else if (toolTab) ToolPanel(pose) else ObjectActions(scene, !busy, onArrange = ::arrange, onFillBed = ::fillBed) { exportStlFile(scene.selected) }
                 }
             }
         }
@@ -887,6 +894,10 @@ class MainActivity : ComponentActivity() {
     // ---- keyboard (Orca's desktop shortcuts, for tablets and Chromebooks) ----
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        // A text field being edited: keys it leaves (Backspace in an empty field, digits it refuses) are not
+        // shortcuts, or Backspace would delete the selected objects.
+        if ((getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).isAcceptingText)
+            return super.onKeyDown(keyCode, event)
         val r = scene.renderer
         val step = if (event.isShiftPressed) 10f else 1f
         val handled = when {
@@ -896,11 +907,14 @@ class MainActivity : ComponentActivity() {
                 KeyEvent.KEYCODE_Z -> { if (!busy) scene.undo(redo = event.isShiftPressed); true }
                 KeyEvent.KEYCODE_Y -> { if (!busy) scene.undo(redo = true); true }
                 KeyEvent.KEYCODE_R -> { slice(); true }
+                // Orca's Select all (Ctrl+A): every object on the current plate.
+                KeyEvent.KEYCODE_A -> { scene.selectGroup((0 until scene.objectCount).filter { Native.objectPlate(it) == scene.currentPlate }.toSet()); true }
                 KeyEvent.KEYCODE_C -> { copied = scene.selected; true }
                 KeyEvent.KEYCODE_V -> { if (copied in 0 until scene.objectCount) scene.reload(select = Native.duplicateObject(copied)); true }
                 else -> false
             }
-            keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL -> { scene.deleteSelected(); true }
+            keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL -> { if (scene.group.isNotEmpty()) scene.deleteGroup() else scene.deleteSelected(); true }
+            keyCode == KeyEvent.KEYCODE_A && event.isShiftPressed && scene.group.isNotEmpty() -> { status = scene.arrangeGroup(); true } // Arrange selection
             keyCode == KeyEvent.KEYCODE_A && !event.isShiftPressed -> { arrange(); true }
             keyCode == KeyEvent.KEYCODE_Q -> { orient(); true }
             keyCode == KeyEvent.KEYCODE_M -> { scene.showGizmo(GIZMO_MOVE); true }
@@ -921,7 +935,8 @@ class MainActivity : ComponentActivity() {
                 if (p != null) {
                     val dx = when (keyCode) { KeyEvent.KEYCODE_DPAD_LEFT -> -step; KeyEvent.KEYCODE_DPAD_RIGHT -> step; else -> 0f }
                     val dy = when (keyCode) { KeyEvent.KEYCODE_DPAD_DOWN -> -step; KeyEvent.KEYCODE_DPAD_UP -> step; else -> 0f }
-                    scene.applyPose(p.copy(x = p.x + dx, y = p.y + dy))
+                    if (scene.group.isNotEmpty()) scene.applyGroup(scene.group.associateWith { scene.poseAt(it) }) { it.copy(x = it.x + dx, y = it.y + dy) }
+                    else scene.applyPose(p.copy(x = p.x + dx, y = p.y + dy))
                 }
                 p != null
             }
