@@ -654,6 +654,28 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_loadModel(JNIEnv *env, jclass, 
                 DynamicPrintConfig full;
                 full.apply(static_cast<const ConfigBase &>(FullPrintConfig::defaults()));
                 full += std::move(config);
+                // Plater::priv::load_files: the per-filament lists padded to the filament count, and projects older
+                // than 2.0 brought to the prime tower and adhesiveness settings that came with it.
+                Preset::normalize(full);
+                if (version < Semver(2, 0, 0)) {
+                    const size_t filaments = full.option<ConfigOptionStrings>("filament_colour", true)->values.size();
+                    if (auto *prime = full.option<ConfigOptionFloats>("filament_prime_volume"); prime && !prime->values.empty() && filaments > 1)
+                        prime->values.resize(filaments, prime->values.front());
+                    full.option<ConfigOptionEnum<WipeTowerWallType>>("wipe_tower_wall_type", true)->value = WipeTowerWallType::wtwRectangle;
+                    full.option<ConfigOptionPercent>("prime_tower_infill_gap", true)->value = 100;
+                    full.option<ConfigOptionInts>("filament_adhesiveness_category", true)->values.assign(filaments, 100);
+                    std::vector<std::string> &diff = full.option<ConfigOptionStrings>("different_settings_to_system", true)->values;
+                    diff.resize(filaments + 2);
+                    auto add_keys = [&diff](size_t i, std::initializer_list<const char *> keys) {
+                        std::vector<std::string> list;
+                        Slic3r::unescape_strings_cstyle(diff[i], list);
+                        list.insert(list.end(), keys.begin(), keys.end());
+                        diff[i] = Slic3r::escape_strings_cstyle(list);
+                    };
+                    add_keys(0, {"wipe_tower_wall_type", "prime_tower_infill_gap"});
+                    for (size_t i = 0; i < filaments; ++i)
+                        add_keys(i + 1, {"filament_adhesiveness_category"});
+                }
                 g_bundle->load_config_model(file, std::move(full), version);
                 // The towers where the project had them (Orca saves every plate's).
                 g_tower_pos.assign(size_t(project_plates), std::nullopt);

@@ -440,6 +440,19 @@ class MainActivity : ComponentActivity() {
                                   val answer: kotlinx.coroutines.CompletableDeferred<Boolean?>)
     private var projectQuestion by mutableStateOf<ProjectQuestion?>(null)
 
+    /**
+     * The maker of the printer a project 3MF was set up for: its printer preset's, else the system printer it is based on
+     * (the last of inherits_group), or null.
+     */
+    private fun projectVendor(f: File): String? = runCatching {
+        java.util.zip.ZipFile(f).use { zip ->
+            val entry = zip.getEntry("Metadata/project_settings.config") ?: return null
+            val json = org.json.JSONObject(zip.getInputStream(entry).bufferedReader().readText())
+            val inherits = json.optJSONArray("inherits_group")?.let { a -> if (a.length() > 0) a.optString(a.length() - 1) else null }
+            listOfNotNull(json.optString("printer_settings_id"), inherits).map { Native.presetVendor(it) }.firstOrNull { it.isNotEmpty() }
+        }
+    }.getOrNull()
+
     /** The printer preset a project 3MF was set up for (its project_settings.config), or null for plain 3MFs and other files. */
     private fun projectPrinter(f: File): String? = if (!f.name.endsWith(".3mf", true)) null else runCatching {
         java.util.zip.ZipFile(f).use { zip ->
@@ -469,7 +482,16 @@ class MainActivity : ComponentActivity() {
                         geometryOnly = !(answer.await() ?: return@runCatching "Not opened")
                     }
                     modelName = model.nameWithoutExtension.ifBlank { "plate" }
-                    val n = Native.loadModel(model.path, geometryOnly)
+                    // A project for another maker's printer: that maker's profiles first, so its printer and filaments
+                    // are system presets (Bambu printers' own G-code paths, the settings' "modified" markers...).
+                    val vendor = if (printer != null && !geometryOnly) projectVendor(model) else null
+                    if (vendor != null && vendor != presets.vendor) Native.loadVendor(vendor)
+                    val n = try { Native.loadModel(model.path, geometryOnly) } catch (e: RuntimeException) {
+                        if (vendor != null && vendor != presets.vendor) presets.restore() // back to the user's maker and presets
+                        throw e
+                    }
+                    if (n < 0 && vendor != null && vendor != presets.vendor)
+                        Native.restorableName(Native.PRINTER).takeIf { it.isNotEmpty() }?.let { presets.rememberPrinter(vendor, it) }
                     project = n < 0
                     if (project) "${model.name}: project with ${-n} object(s) and its settings" else "${model.name}: $n object(s)"
                 }.getOrElse { "Failed: ${it.message}" }

@@ -17,6 +17,8 @@ object Native {
 
     /** Loads one vendor's profiles, replacing the previous vendor; returns its printer names. Takes seconds. */
     @JvmStatic external fun loadVendor(vendor: String): Array<String>
+    /** The maker whose bundled profiles define system preset [name], or "". */
+    @JvmStatic external fun presetVendor(name: String): String
 
     /** Selects a preset of [type] (PRINTER, FILAMENT, PROCESS); false if unknown. A printer change re-picks the others. */
     @JvmStatic external fun selectPreset(type: Int, name: String, transfer: Boolean = false): Boolean

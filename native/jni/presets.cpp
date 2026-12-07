@@ -100,6 +100,15 @@ static std::set<std::string> parent_vendors(const std::vector<PresetFileInfo> &p
     return out;
 }
 
+// The maker whose bundled profiles define the system preset [name] ("" if none): a project for another maker's printer
+// loads that maker first, as Orca has its system presets installed.
+JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_presetVendor(JNIEnv *env, jclass, jstring name)
+{
+    const auto &index = preset_vendors();
+    const auto it = index.find(to_string(env, name));
+    return env->NewStringUTF(it == index.end() || it->second == PresetBundle::ORCA_FILAMENT_LIBRARY ? "" : it->second.c_str());
+}
+
 // The presets saved in Orca's user folder, imported bundles included.
 static std::vector<PresetFileInfo> user_preset_files()
 {
