@@ -321,7 +321,8 @@ class MainActivity : ComponentActivity() {
                     // shortcut: also asked when the project is for another printer, which Orca opens silently.
                     val printer = projectPrinter(model)
                     var geometryOnly = false
-                    if (printer != null && (scene.objectCount > 0 || printer != presetNames[Native.PRINTER])) {
+                    // Opened to be sliced right away (the "slice" intent extra, tools/parity.sh): no question, as a project.
+                    if (printer != null && then == null && (scene.objectCount > 0 || printer != presetNames[Native.PRINTER])) {
                         val answer = kotlinx.coroutines.CompletableDeferred<Boolean?>()
                         projectQuestion = ProjectQuestion(model.name, printer, presetNames[Native.PRINTER], answer)
                         geometryOnly = !(answer.await() ?: return@runCatching "Not opened")

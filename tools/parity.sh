@@ -30,7 +30,10 @@ app=$work/app.gcode
 $adb shell "run-as app.orcadroid cat cache/plate.gcode" >"$app"
 
 # Settings, minus desktop-only bookkeeping keys and the thumbnail list's spacing.
-settings() { grep -E '^; [a-z_0-9]+ = ' "$1" | grep -vE '^; (compatible_(machine|process)_expression_group|different_settings_to_system|inherits_group|thumbnails) = '; }
+# The GUI (and the app) name a project's modified presets "name(file.3mf)" (PresetCollection::load_external_preset); the
+# CLI keeps the bare name.
+settings() { grep -E '^; [a-z_0-9]+ = ' "$1" | grep -vE '^; (compatible_(machine|process)_expression_group|different_settings_to_system|inherits_group|thumbnails) = ' |
+  sed -E 's/^(; [a-z_]+_settings_id = .*)\([^()]*\.3mf\)$/\1/'; }
 val() { grep -E "^; $2 = " "$1" | head -1 | sed 's/.* = //'; }
 fail=0
 if ! diff <(settings "$desk") <(settings "$app") >"$work/settings.diff"; then
