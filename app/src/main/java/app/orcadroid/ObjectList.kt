@@ -27,7 +27,7 @@ import androidx.compose.ui.unit.dp
 
 /** One row of Orca's object list. */
 data class ListedObject(val name: String, val instances: Int, val overrides: Int, val volumes: List<ListedVolume>, val printable: Boolean = true)
-data class ListedVolume(val type: Int, val name: String, val overrides: Int)
+data class ListedVolume(val type: Int, val name: String, val overrides: Int, val emboss: Boolean = false)
 
 /** Orca's ModelVolumeType names, as its object list shows them. */
 private fun volumeKind(type: Int) = when (type) {
@@ -47,7 +47,7 @@ fun readObjectList(): List<ListedObject> {
         if (f[0] == "object") {
             volumes = mutableListOf()
             out += ListedObject(f[1], f[2].toInt(), f[3].toInt(), volumes, f.getOrNull(4) != "0")
-        } else volumes += ListedVolume(f[1].toInt(), f[2], f[3].toInt())
+        } else volumes += ListedVolume(f[1].toInt(), f[2], f[3].toInt(), f.getOrNull(4) == "1")
     }
     return out
 }
@@ -122,6 +122,19 @@ fun ObjectList(scene: Scene, enabled: Boolean) {
                         Text("${volumeKind(v.type)}: ${v.name}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (v.overrides > 0) Text("${v.overrides} setting(s)", style = MaterialTheme.typography.labelSmall)
+                        // Orca's "Change type": Part, Negative Part, Modifier, and the support volumes except for text / SVG.
+                        if (on) Box {
+                            var open by remember { mutableStateOf(false) }
+                            TextButton(enabled = enabled, onClick = { open = true }) { Text("Type ▾") }
+                            DropdownMenu(open, onDismissRequest = { open = false }) {
+                                listOf("Part", "Negative Part", "Modifier", "Support Blocker", "Support Enforcer").forEachIndexed { t, label ->
+                                    if (t < 3 || !v.emboss) DropdownMenuItem(text = { Text(label) }, enabled = t != v.type, onClick = {
+                                        open = false
+                                        error = runCatching { volume = Native.setVolumeType(i, vi, t); scene.reload(select = i) }.exceptionOrNull()?.message
+                                    })
+                                }
+                            }
+                        }
                         if (on) TextButton(enabled = enabled, onClick = {
                             error = runCatching { Native.deleteVolume(i, vi); volume = -1; scene.reload(select = i) }.exceptionOrNull()?.message
                         }) { Text("Delete") }

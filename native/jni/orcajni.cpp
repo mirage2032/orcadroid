@@ -1736,6 +1736,31 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_deleteVolume(JNIEnv *env, jclas
         mo.ensure_on_bed();
 }
 
+// Orca's "Change type" (ObjectList::change_part_type): the volume becomes a ModelVolumeType; the last solid part cannot
+// change, nor text / SVG volumes into support volumes. Volumes are re-sorted by type, as Orca; returns the new index.
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_setVolumeType(JNIEnv *env, jclass, jint obj, jint vol, jint type)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size())
+        return throw_java(env, "Bad object index"), vol;
+    ModelObject &mo = *g_model.objects[obj];
+    if (vol < 0 || size_t(vol) >= mo.volumes.size() || type < 0 || type > int(ModelVolumeType::SUPPORT_ENFORCER))
+        return throw_java(env, "Bad volume or type"), vol;
+    ModelVolume *v = mo.volumes[vol];
+    if (int(v->type()) == type)
+        return vol;
+    if (v->is_model_part() && std::count_if(mo.volumes.begin(), mo.volumes.end(), [](const ModelVolume *m) { return m->is_model_part(); }) == 1)
+        return throw_java(env, "The type of the last solid object part cannot be changed."), vol;
+    if ((v->is_svg() || v->is_text()) && type >= int(ModelVolumeType::SUPPORT_BLOCKER))
+        return throw_java(env, "Text and SVG parts cannot be support blockers or enforcers"), vol;
+    push_undo();
+    v->set_type(ModelVolumeType(type));
+    mo.sort_volumes(true);
+    mo.invalidate_bounding_box();
+    mo.ensure_on_bed();
+    return jint(std::find(mo.volumes.begin(), mo.volumes.end(), v) - mo.volumes.begin());
+}
+
 // Nearest hit of the world ray o + t*d on the printable parts of the objects (Orca picks by mesh, not by bounding box).
 struct RayHit { int obj = -1, vol = -1; size_t face = 0; double t = std::numeric_limits<double>::max(); };
 
@@ -2689,7 +2714,7 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_setInstanceMatrix(JNIEnv
 }
 
 // Orca's object list: per object "object\t<name>\t<instances>\t<setting overrides>", followed by one
-// "volume\t<ModelVolumeType>\t<name>\t<setting overrides>" per part, modifier or negative volume.
+// "volume\t<ModelVolumeType>\t<name>\t<setting overrides>\t<1 if text / SVG>" per part, modifier or negative volume.
 // Setting overrides Orca lists under an object or volume; the filament ("extruder") shows in its own column there.
 static size_t overrides(const ModelConfig &config) { return config.size() - (config.has("extruder") ? 1 : 0); }
 
@@ -2702,7 +2727,8 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_objectList(JNIEnv *env,
         rows.push_back("object\t" + one_line(mo->name) + '\t' + std::to_string(mo->instances.size()) + '\t' + std::to_string(overrides(mo->config)) +
                        '\t' + (printable ? "1" : "0"));
         for (const ModelVolume *mv : mo->volumes)
-            rows.push_back("volume\t" + std::to_string(int(mv->type())) + '\t' + one_line(mv->name) + '\t' + std::to_string(overrides(mv->config)));
+            rows.push_back("volume\t" + std::to_string(int(mv->type())) + '\t' + one_line(mv->name) + '\t' + std::to_string(overrides(mv->config)) +
+                           (mv->is_text() || mv->is_svg() ? "\t1" : "\t0"));
     }
     return to_java(env, rows);
 }
