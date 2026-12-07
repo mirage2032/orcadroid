@@ -41,7 +41,7 @@ private val TICK_NAMES = listOf("Color change", "Pause", "Tool change", "Templat
 /**
  * The preview's card under the 3D view, built like Prepare's tool card: "Layers" types the bottom and top layer of
  * Orca's layer slider (its "Jump to layer"), "Pause" is the slider's "Add Pause" / "Delete Pause" menu at the top layer,
- * with the plate's pauses listed. [setLayers] shows layers low..high (0-based); [onTicksChanged] slices the plate
+ * typed as a layer number, with the plate's pauses listed. [setLayers] shows layers low..high (0-based); [onTicksChanged] slices the plate
  * again, as a changed tick leaves Orca's slice result invalid.
  */
 @Composable
@@ -105,7 +105,8 @@ private fun PausePanel(state: PreviewState, zs: FloatArray, enabled: Boolean, se
     val z = zs.getOrNull(state.high) ?: return
     val here = ticks.firstOrNull { abs(it.second - z) < 1e-3f }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("Layer ${state.high + 1} · ${mm(z)}", style = MaterialTheme.typography.titleSmall)
+        // The layer to pause at, typed or stepped; it becomes the top layer shown, as Orca's slider thumb is.
+        LayerField("Pause at layer", state.high, zs, enabled) { setLayers(state.low.coerceAtMost(it), it.coerceIn(0, zs.size - 1)) }
         if (here == null) SmallButton("Add pause", Modifier.fillMaxWidth(), enabled) { change(z, true) }
         else SmallButton("Delete ${TICK_NAMES.getOrElse(here.first) { "G-code" }.lowercase()}", Modifier.fillMaxWidth(), enabled) { change(z, false) }
         Text("Insert a pause command at the beginning of this layer. The plate is sliced again to apply it.",
