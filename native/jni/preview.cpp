@@ -44,6 +44,8 @@ std::vector<float> g_layer_z; // per layer, refreshed on each load
 
 void throw_java(JNIEnv *env, const std::string &msg) { env->ThrowNew(env->FindClass("java/lang/RuntimeException"), msg.c_str()); }
 
+int g_default_multi = -1; // the default colour scheme last applied: 1 by filament, 0 by line type
+
 // GL thread, g_preview_mutex held.
 void ensure_loaded()
 {
@@ -70,6 +72,13 @@ void ensure_loaded()
         g_viewer->reset();
         g_viewer->load(libvgcode::convert(*g_result, g_colors, g_colors, *g_viewer));
         g_loaded = true;
+        // GCodeViewer::apply_default_view_type with Orca's default preference ("auto"): colour by filament when the
+        // G-code uses more than one, by line type otherwise; only when that changes, so a scheme picked by hand stays.
+        const bool multi = g_viewer->get_used_extruders_count() > 1;
+        if (g_default_multi != int(multi)) {
+            g_default_multi = int(multi);
+            g_viewer->set_view_type(multi ? libvgcode::EViewType::ColorPrint : libvgcode::EViewType::FeatureType);
+        }
         std::vector<float> zs(g_viewer->get_layers_count());
         for (size_t i = 0; i < zs.size(); ++i)
             zs[i] = g_viewer->get_layer_z(i);
