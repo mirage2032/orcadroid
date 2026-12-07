@@ -17,6 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -436,6 +437,8 @@ class MainActivity : ComponentActivity() {
         Tool(GIZMO_SIMPLIFY, "Simplify", "reduce_triangles"), Tool(GIZMO_BRIM, "Brim ears", "toolbar_brimears"))
     /** The tool card shows its controls; it starts folded on each new selection and opens when a tool is picked. */
     private var toolCardOpen by mutableStateOf(false)
+    /** The card's tab: the object's own actions (false) or the tool chosen on the rail (true). */
+    private var toolTab by mutableStateOf(true)
 
     /** One icon of the tool rail; a long press names it. */
     @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -474,7 +477,7 @@ class MainActivity : ComponentActivity() {
                 androidx.compose.material3.HorizontalDivider(Modifier.width(34.dp).padding(vertical = 4.dp))
                 tools.forEach { t ->
                     RailButton(t.icon, t.label, selected = scene.selected >= 0 && scene.gizmo == t.gizmo, enabled = scene.selected >= 0) {
-                        scene.showGizmo(t.gizmo); toolCardOpen = true
+                        scene.showGizmo(t.gizmo); toolCardOpen = true; toolTab = true
                     }
                 }
             }
@@ -527,15 +530,23 @@ class MainActivity : ComponentActivity() {
         Surface(modifier, shape = MaterialTheme.shapes.large, tonalElevation = 2.dp, shadowElevation = 6.dp) {
             Column {
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(tools.firstOrNull { it.gizmo == scene.gizmo }?.label ?: "Object", Modifier.weight(1f).clickable { toolCardOpen = !open }
-                        .padding(vertical = 12.dp), style = MaterialTheme.typography.titleSmall)
+                    // Two tabs: the object (left) and the rail's tool (right); tapping one opens the card on it.
+                    for ((tool, label) in listOf(false to "Object", true to (tools.firstOrNull { it.gizmo == scene.gizmo }?.label ?: "Move"))) {
+                        val on = toolTab == tool
+                        Text(label, Modifier.padding(end = 6.dp).clip(MaterialTheme.shapes.small)
+                            .background(if (on) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                            .clickable { if (on) toolCardOpen = !open else { toolTab = tool; toolCardOpen = true } }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            style = MaterialTheme.typography.titleSmall, color = if (on) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Spacer(Modifier.weight(1f))
                     TextButton(onClick = { toolCardOpen = !open }) { Text(if (open) "▾" else "▴", fontSize = 18.sp) }
                     TextButton(onClick = { scene.select(-1) }) { Text("✕", fontSize = 18.sp) }
                 }
                 // Folded, the panel stays composed at zero height, so its choices (cut options…) survive folding.
                 Column(Modifier.then(if (open) Modifier.heightIn(max = maxHeight) else Modifier.height(0.dp)).clipToBounds()
                     .verticalScroll(rememberScrollState()).padding(start = 8.dp, end = 8.dp, bottom = 8.dp)) {
-                    ToolPanel(pose)
+                    if (toolTab) ToolPanel(pose) else ObjectActions(scene, !busy)
                 }
             }
         }
