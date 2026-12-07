@@ -374,6 +374,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
         glViewport(0, 0, w, h)
     }
 
+    private data class Item(val vbo: Int, val count: Int, val state: FloatArray, val rgb: FloatArray)
+
     /**
      * Orca's G-code thumbnails (GLCanvas3D::render_thumbnail_internal): the current plate's objects seen from Orca's "iso"
      * camera, zoomed to fit, on a transparent background. One RGBA image per (width, height) pair in [sizes], rows bottom
@@ -383,14 +385,15 @@ class ModelRenderer : GLSurfaceView.Renderer {
     fun renderThumbnails(sizes: IntArray, color: FloatArray = floatArrayOf(0.95f, 0.55f, 0.15f), plate: Int = currentPlate): List<ByteArray> {
         val items = synchronized(lock) {
             val b = plates.getOrNull(plate) ?: return emptyList()
-            objs.filter { o ->
+            // Each object in its filament's colour, as the 3D view (objectColors follows objs); [color] when unknown.
+            objs.withIndex().filter { (_, o) ->
                 val cx = (o.state[16] + o.state[19]) / 2; val cy = (o.state[17] + o.state[20]) / 2
                 o.vbo != 0 && cx >= b[0] && cx <= b[2] && cy >= b[1] && cy <= b[3]
-            }.map { Triple(it.vbo, it.vertexCount, it.state.copyOf()) }
+            }.map { (i, o) -> Item(o.vbo, o.vertexCount, o.state.copyOf(), objectColors.getOrNull(i) ?: color) }
         }
         if (items.isEmpty()) return emptyList()
-        val lo = FloatArray(3) { k -> items.minOf { it.third[16 + k] } }
-        val hi = FloatArray(3) { k -> items.maxOf { it.third[19 + k] } }
+        val lo = FloatArray(3) { k -> items.minOf { it.state[16 + k] } }
+        val hi = FloatArray(3) { k -> items.maxOf { it.state[19 + k] } }
         val c = FloatArray(3) { (lo[it] + hi[it]) / 2 }
         val r = 0.5f * kotlin.math.sqrt((0..2).sumOf { ((hi[it] - lo[it]) * (hi[it] - lo[it])).toDouble() }).toFloat().coerceAtLeast(1f)
         // Camera::set_default_orientation: zenith 45°, azimuth 45°, i.e. from (-0.5, -0.5, 0.707).
@@ -408,8 +411,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
         glUniform1f(glGetUniformLocation(program, "uAlpha"), 1f)
         glUniform1f(glGetUniformLocation(program, "uClipOn"), 0f)
         glUniform1f(glGetUniformLocation(program, "uVolOn"), 0f)
-        // The first filament's colour, as Orca. shortcut: multi-material objects are drawn in one colour.
-        glUniform3f(glGetUniformLocation(program, "uColor"), color[0], color[1], color[2])
+        // shortcut: an object's parts on other filaments are drawn in the object's colour.
+        val uColor = glGetUniformLocation(program, "uColor")
         glEnableVertexAttribArray(0); glEnableVertexAttribArray(1); glDisableVertexAttribArray(2)
         for (k in 0 until sizes.size / 2) {
             val w = sizes[2 * k].coerceIn(1, 1024); val h = sizes[2 * k + 1].coerceIn(1, 1024)
@@ -435,7 +438,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
             val fit = floatArrayOf(zoom, 0f, 0f, 0f, 0f, zoom, 0f, 0f, 0f, 0f, 1f, 0f, -zoom * (x0 + x1) / 2, -zoom * (y0 + y1) / 2, 0f, 1f)
             Matrix.multiplyMM(mvp, 0, fit, 0, vp, 0)
             mvp.copyInto(vp)
-            for ((vbo, count, state) in items) {
+            for ((vbo, count, state, rgb) in items) {
+                glUniform3f(uColor, rgb[0], rgb[1], rgb[2])
                 Matrix.multiplyMM(mvp, 0, vp, 0, state, 0)
                 glUniformMatrix4fv(glGetUniformLocation(program, "uMvp"), 1, false, mvp, 0)
                 glUniformMatrix4fv(glGetUniformLocation(program, "uModel"), 1, false, state, 0)
