@@ -10,7 +10,11 @@ Model g_model;
 // painted facets only. shortcut: capped by count; Orca's UndoRedo caps by memory. Revisit with painting (phase H), whose
 // facet data is copied per step.
 constexpr size_t UNDO_LIMIT = 30;
-std::deque<Model> g_undo, g_redo;
+std::deque<Snapshot> g_undo, g_redo;
+// Prime tower position per plate (plate-local mm), once dragged or loaded from a project; unset = Orca's default
+// corner. Orca keeps these as the project's wipe_tower_x/y lists, which is how projects carry them. In the undo
+// snapshots, as Orca's stack records "Move wipe tower".
+static std::vector<std::optional<Vec2d>> g_tower_pos;
 // Orca's calibration state (Print::set_calib_params), set by the Calibration menu and cleared by any file load, as
 // Plater::priv::load_files does. Applied to each slice.
 Calib_Params g_calib;
@@ -21,7 +25,7 @@ void push_undo()
 {
     if (g_batch)
         return;
-    g_undo.push_back(g_model);
+    g_undo.push_back({g_model, g_tower_pos});
     if (g_undo.size() > UNDO_LIMIT)
         g_undo.pop_front();
     g_redo.clear();
@@ -191,9 +195,6 @@ int g_plate_count = 1;
 // plate names, per plate; resized lazily to g_plate_count.
 static std::vector<DynamicPrintConfig> g_plate_configs;
 static std::vector<std::string> g_plate_names;
-// Prime tower position per plate (plate-local mm), once dragged or loaded from a project; unset = Orca's default
-// corner. Orca keeps these as the project's wipe_tower_x/y lists, which is how projects carry them.
-static std::vector<std::optional<Vec2d>> g_tower_pos;
 void reset_wipe_towers() { g_tower_pos.assign(g_tower_pos.size(), std::nullopt); }
 static void sync_plate_settings()
 {
@@ -442,8 +443,10 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_undo(JNIEnv *, jclass, jboo
     auto &to = redo ? g_undo : g_redo;
     if (from.empty())
         return JNI_FALSE;
-    to.push_back(std::move(g_model));
-    g_model = std::move(from.back());
+    to.push_back({std::move(g_model), g_tower_pos});
+    g_model = std::move(from.back().model);
+    g_tower_pos = std::move(from.back().towers);
+    g_tower_pos.resize(std::max(g_tower_pos.size(), size_t(g_plate_count)));
     from.pop_back();
     return JNI_TRUE;
 }
@@ -805,12 +808,13 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_wipeTower(JNIEnv *env, j
 }
 
 // Orca's prime tower drag: puts the current plate's tower at world (x, y) (its front-left corner), kept on the bed.
-// shortcut: not an undo step (Orca records "Move wipe tower").
+// One undo step, as Orca's "Move wipe tower".
 JNIEXPORT void JNICALL Java_app_orcadroid_Native_setWipeTower(JNIEnv *, jclass, jfloat x, jfloat y)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_bundle)
         return;
+    push_undo();
     DynamicPrintConfig config = current_config();
     sync_plate_settings();
     config.apply(g_plate_configs[g_current_plate]);

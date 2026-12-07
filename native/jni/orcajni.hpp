@@ -68,7 +68,9 @@ extern Slic3r::PresetBundle *g_toggle_bundle; // config_toggles.cpp
 // ---- state (orcajni.cpp) ----
 extern std::mutex g_mutex;
 extern Model g_model;
-extern std::deque<Model> g_undo, g_redo;
+// An undo step: the model and the prime towers' places (Orca's stack records "Move wipe tower" too).
+struct Snapshot { Model model; std::vector<std::optional<Vec2d>> towers; };
+extern std::deque<Snapshot> g_undo, g_redo;
 extern Calib_Params g_calib;
 extern bool g_batch;
 extern std::mutex g_progress_mutex;
