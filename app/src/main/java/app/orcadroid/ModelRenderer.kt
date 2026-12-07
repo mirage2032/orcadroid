@@ -97,6 +97,12 @@ class ModelRenderer : GLSurfaceView.Renderer {
     private var bedVbo = 0
     private var bedLineVertices = 0
     private var currentPlateVertices = 0 // the grid VBO starts with the current plate's lines
+    /** The bed's excluded area (Orca's bed_exclude_area) as x,y triangles from the bed's corner, drawn on every plate. */
+    var excludeArea = FloatArray(0)
+        set(v) = synchronized(lock) { field = v; bedDirty = true }
+    private var excludeVbo = 0
+    private var excludeVertices = 0
+    private var currentExcludeVertices = 0
     /** Every plate's area (min x, min y, max x, max y) and the current plate's index. */
     private var plates = listOf(floatArrayOf(0f, 0f, 200f, 200f))
     private var currentPlate = 0
@@ -450,6 +456,12 @@ class ModelRenderer : GLSurfaceView.Renderer {
                 val others = plates.filterIndexed { i, _ -> i != currentPlate }.map { gridLines(it) }
                 currentPlateVertices = cur.size / 3
                 bedVbo = upload((listOf(cur) + others).reduce { a, b -> a + b }.also { bedLineVertices = it.size / 3 })
+                if (excludeVbo != 0) { vbosToDelete += excludeVbo; excludeVbo = 0 }
+                val ex = listOf(currentPlate) + plates.indices.filter { it != currentPlate }
+                val tris = ex.map { excludeTriangles(excludeArea, plates[it]) }
+                currentExcludeVertices = tris.first().size / 3
+                excludeVertices = tris.sumOf { it.size } / 3
+                if (excludeVertices > 0) excludeVbo = upload(tris.reduce { a, b -> a + b })
                 bedDirty = false
             }
             vbosToDelete.forEach { glDeleteBuffers(1, intArrayOf(it), 0) }
@@ -511,6 +523,17 @@ class ModelRenderer : GLSurfaceView.Renderer {
         glDrawArrays(GL_LINES, 0, currentPlateVertices)
         if (dark) glUniform3f(uColor, 0.3f, 0.31f, 0.33f) else glUniform3f(uColor, 0.75f, 0.75f, 0.8f) // other plates: lighter, like Orca's unselected plates
         glDrawArrays(GL_LINES, currentPlateVertices, bedLineVertices - currentPlateVertices)
+        if (excludeVertices > 0) {
+            // PartPlate::render_exclude_area: translucent, without writing depth; Orca's colours.
+            glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); glDepthMask(false)
+            glBindBuffer(GL_ARRAY_BUFFER, excludeVbo)
+            glVertexAttribPointer(0, 3, GL_FLOAT, false, 12, 0)
+            glUniform3f(uColor, 0.9f, 0.86f, 0.82f); glUniform1f(uAlpha, 0.7f)
+            glDrawArrays(GL_TRIANGLES, 0, currentExcludeVertices)
+            glUniform3f(uColor, 0.6f, 0.6f, 0.6f); glUniform1f(uAlpha, 0.3f)
+            glDrawArrays(GL_TRIANGLES, currentExcludeVertices, excludeVertices - currentExcludeVertices)
+            glUniform1f(uAlpha, 1f); glDepthMask(true); glDisable(GL_BLEND)
+        }
 
         if (preview) {
             val (view, proj) = viewAndProj()
@@ -926,6 +949,10 @@ class ModelRenderer : GLSurfaceView.Renderer {
             }
             return out.toFloatArray()
         }
+
+        /** The excluded area's triangles ([area]: x,y from the bed's corner) laid on plate [b], just above the bed. */
+        fun excludeTriangles(area: FloatArray, b: FloatArray) =
+            FloatArray(area.size / 2 * 3) { k -> when (k % 3) { 0 -> b[0] + area[k / 3 * 2]; 1 -> b[1] + area[k / 3 * 2 + 1]; else -> 0.01f } }
 
         /** Bed outline plus a line every 10 mm, as x,y,z line pairs. */
         fun gridLines(b: FloatArray): FloatArray {

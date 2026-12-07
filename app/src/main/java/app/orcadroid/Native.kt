@@ -34,7 +34,7 @@ object Native {
     /** Whether the preset of [type] named [name] is a maker's profile (locked: the first edit makes a user copy). */
     @JvmStatic external fun isSystemPreset(type: Int, name: String): Boolean
 
-    /** Printable area min x, min y, max x, max y, then printable height (mm). */
+    /** Printable area min x, min y, max x, max y, then printable height (mm), then the excluded area as x,y triangles (Orca's plate drawing). */
     @JvmStatic external fun bed(): FloatArray
 
     /** Definitions of settings, fields joined by \u001e (see orcajni.cpp); "" for unknown keys. */

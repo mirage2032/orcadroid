@@ -2,6 +2,7 @@
 // Presets (presets.cpp), the editing tools (tools.cpp) and calibration (calib.cpp) are next to it.
 #include "orcajni.hpp"
 #include "slic3r/Utils/ASCIIFolding.hpp"
+#include "libslic3r/Tesselate.hpp"
 std::mutex g_mutex;
 Model g_model;
 // Undo/redo: whole-model snapshots, like Orca's Ctrl+Z/Ctrl+Y stack. g_mutex held.
@@ -386,10 +387,31 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_bed(JNIEnv *env, jclass)
     std::lock_guard<std::mutex> lock(g_mutex);
     const DynamicPrintConfig config = current_config();
     const BoundingBoxf bb(config.option<ConfigOptionPoints>("printable_area")->values);
-    const float out[5] = {float(bb.min.x()), float(bb.min.y()), float(bb.max.x()), float(bb.max.y()),
-                          float(config.opt_float("printable_height"))};
-    jfloatArray arr = env->NewFloatArray(5);
-    env->SetFloatArrayRegion(arr, 0, 5, out);
+    std::vector<float> out{float(bb.min.x()), float(bb.min.y()), float(bb.max.x()), float(bb.max.y()),
+                           float(config.opt_float("printable_height"))};
+    // PartPlate::generate_exclude_polygon, triangulated as init_model_from_poly: four points are a rectangle with
+    // corners rounded by 1 mm, any other list the outline as given.
+    if (const auto *area = config.option<ConfigOptionPoints>("bed_exclude_area"); area && area->values.size() >= 3) {
+        ExPolygon poly;
+        const Pointfs &pts = area->values;
+        if (pts.size() == 4) {
+            const double r = 1., starts[4] = {1.0 * PI, 1.5 * PI, 0.0, 0.5 * PI};
+            const Vec2d toward[4] = {{r, r}, {-r, r}, {-r, -r}, {r, -r}};
+            for (int i = 0; i < 4; ++i)
+                for (int j = 0; j < 8; ++j) {
+                    const double a = starts[i] + j * (0.5 * PI) / 7;
+                    const Vec2d c = pts[i] + toward[i];
+                    poly.contour.append({scale_(c.x() + std::cos(a) * r), scale_(c.y() + std::sin(a) * r)});
+                }
+        } else
+            for (const Vec2d &p : pts)
+                poly.contour.append({scale_(p.x()), scale_(p.y())});
+        poly.contour.make_counter_clockwise();
+        for (const Vec2f &v : triangulate_expolygon_2f(poly, NORMALS_UP))
+            out.insert(out.end(), {v.x(), v.y()});
+    }
+    jfloatArray arr = env->NewFloatArray(jsize(out.size()));
+    env->SetFloatArrayRegion(arr, 0, jsize(out.size()), out.data());
     return arr;
 }
 
@@ -1711,28 +1733,34 @@ static arrangement::ArrangeParams arrange_params(const DynamicPrintConfig &confi
     return params;
 }
 
-// What arrange keeps clear on the current plate, as fixed items (plate-local): the bed's excluded areas, one box per
-// four points (PartPlateList::preprocess_exclude_areas), and the prime tower (ArrangeJob::prepare_wipe_tower).
+// What arrange keeps clear, as fixed items (plate-local): the bed's excluded areas, one box per four points
+// (PartPlateList::preprocess_exclude_areas), and the prime tower (ArrangeJob::prepare_wipe_tower). Only on the current
+// plate ([all] false), else on every bed as Orca's Arrange all (MAX_NUM_PLATES), with the towers of the plates there are.
 // shortcut: the newer bed_exclude_volume regions and the compacted tower's growth are not added.
-static void add_arrange_obstacles(const DynamicPrintConfig &config, arrangement::ArrangePolygons &unselected)
+static void add_arrange_obstacles(const DynamicPrintConfig &config, arrangement::ArrangePolygons &unselected, bool all = false)
 {
+    int bed_idx = 0;
     auto fixed = [&](const BoundingBoxf &b, const char *name) {
         arrangement::ArrangePolygon ap;
         ap.poly.contour = Polygon({scaled(b.min), {scaled(b.max.x()), scaled(b.min.y())}, scaled(b.max), {scaled(b.min.x()), scaled(b.max.y())}});
         ap.is_virt_object = true;
-        ap.bed_idx = 0;
+        ap.bed_idx = bed_idx;
         ap.height = 1;
         ap.name = name;
         ap.itemid = int(unselected.size());
         unselected.push_back(std::move(ap));
     };
-    if (const auto *area = config.option<ConfigOptionPoints>("bed_exclude_area"))
-        for (size_t i = 0; i + 3 < area->values.size(); i += 4)
-            fixed(BoundingBoxf({area->values[i], area->values[i + 1], area->values[i + 2], area->values[i + 3]}), "ExcludedRegion");
-    if (has_wipe_tower(config)) {
-        const TowerBox t = wipe_tower_box(config, g_current_plate);
-        fixed(BoundingBoxf(Vec2d(t.x, t.y), Vec2d(t.x + t.w, t.y + t.d)), "WipeTower");
-        unselected.back().is_wipe_tower = true;
+    const int beds = all ? 36 : 1; // PartPlateList::MAX_PLATES_COUNT
+    for (bed_idx = 0; bed_idx < beds; ++bed_idx) {
+        const int plate = all ? bed_idx : g_current_plate;
+        if (const auto *area = config.option<ConfigOptionPoints>("bed_exclude_area"))
+            for (size_t i = 0; i + 3 < area->values.size(); i += 4)
+                fixed(BoundingBoxf({area->values[i], area->values[i + 1], area->values[i + 2], area->values[i + 3]}), "ExcludedRegion");
+        if (plate < g_plate_count && has_wipe_tower(config)) {
+            const TowerBox t = wipe_tower_box(config, plate);
+            fixed(BoundingBoxf(Vec2d(t.x, t.y), Vec2d(t.x + t.w, t.y + t.d)), "WipeTower");
+            unselected.back().is_wipe_tower = true;
+        }
     }
 }
 
@@ -2093,6 +2121,7 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_arrange(JNIEnv *env, jclass)
                 selected.push_back(std::move(ap));
                 instances.push_back(mi);
             }
+        add_arrange_obstacles(config, unselected, true);
         arrangement::update_arrange_items(selected, unselected, &config, params);
         const Points bed = get_shrink_bedpts(&config, params);
         arrangement::arrange(selected, unselected, bed, params);
