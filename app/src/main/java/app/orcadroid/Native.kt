@@ -224,8 +224,11 @@ object Native {
     /** "undo count\tredo count". */
     @JvmStatic external fun undoState(): String
 
+    /** The model's change state: every edit makes a new one, undo and redo bring back the earlier one. */
+    @JvmStatic external fun modelGeneration(): Long
+
     /** Orca's object list: "object\tname\tinstances\toverrides" rows, each followed by "volume\ttype\tname\toverrides" rows. */
-    @JvmStatic external fun objectList(): Array<String>
+    @JvmStatic external fun objectList(): String
 
     @JvmStatic external fun renameObject(obj: Int, name: String)
 

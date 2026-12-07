@@ -1,5 +1,6 @@
-// JNI bridge: app.orcadroid.Native <-> libslic3r. The core: model, undo, plates, files, slicing, object edits.
-// Presets (presets.cpp), the editing tools (tools.cpp) and calibration (calib.cpp) are next to it.
+// JNI bridge: app.orcadroid.Native <-> libslic3r. The core: model, undo, files, slicing, object edits.
+// Plates (plates.cpp), arrange and orient (arrange.cpp), presets (presets.cpp), the editing tools (tools.cpp) and
+// calibration (calib.cpp) are next to it.
 #include "orcajni.hpp"
 #include "slic3r/Utils/ASCIIFolding.hpp"
 #include "libslic3r/Tesselate.hpp"
@@ -13,25 +14,21 @@ Model g_model;
 // facet data is copied per step.
 constexpr size_t UNDO_LIMIT = 30;
 std::deque<Snapshot> g_undo, g_redo;
-// Prime tower position per plate (plate-local mm), once dragged or loaded from a project; unset = Orca's default
-// corner. Orca keeps these as the project's wipe_tower_x/y lists, which is how projects carry them. In the undo
-// snapshots, as Orca's stack records "Move wipe tower".
-static std::vector<std::optional<Vec2d>> g_tower_pos;
-// Each plate keeps its Print between slices, as Orca's BackgroundSlicingProcess keeps one per plate: Print::apply then
-// invalidates only the steps a change touches, so a pause or a G-code setting reruns the G-code export alone.
-// Guarded by g_mutex; shared so a slice still running keeps its Print when its plate is deleted.
-static std::map<int, std::shared_ptr<Print>> g_prints;
 // Orca's calibration state (Print::set_calib_params), set by the Calibration menu and cleared by any file load, as
 // Plater::priv::load_files does. Applied to each slice.
 Calib_Params g_calib;
 // While set (Native.batch), edits take no snapshot of their own: a group action is one undo step.
 bool g_batch = false;
+long g_generation = 0;
+static long g_last_generation = 0;
+void touch_model() { g_generation = ++g_last_generation; }
 
 void push_undo()
 {
     if (g_batch)
         return;
-    g_undo.push_back({g_model, g_tower_pos});
+    g_undo.push_back({g_model, tower_positions(), g_generation});
+    touch_model();
     if (g_undo.size() > UNDO_LIMIT)
         g_undo.pop_front();
     g_redo.clear();
@@ -163,8 +160,6 @@ std::string join_clean(const std::vector<std::string> &items)
 
 extern "C" {
 
-static void store_wipe_tower_positions(); // the towers into Orca's project wipe_tower_x/y, before saving
-
 // Must be called once before anything else: Orca writes logs/data and temp files here (Android has no /tmp);
 // resourcesDir holds profiles/ (unpacked from the APK).
 JNIEXPORT void JNICALL Java_app_orcadroid_Native_init(JNIEnv *env, jclass, jstring dataDir, jstring tmpDir,
@@ -193,206 +188,6 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_listVendors(JNIEnv *env
     return to_java(env, out);
 }
 
-// ---- Plates: Orca's PartPlateList layout. Plate i sits in a grid of compute_colum_count(count) columns, a plate
-// width plus a fifth apart (LOGICAL_PART_PLATE_GAP), rows going towards -Y. An instance belongs to the plate under
-// its bounding box centre. shortcut: plate count and the current plate are not in the undo snapshots.
-int g_plate_count = 1;
-// Orca's plate settings (PartPlate::m_config: curr_bed_type, print_sequence, spiral_mode; unset = as the process) and
-// plate names, per plate; resized lazily to g_plate_count.
-static std::vector<DynamicPrintConfig> g_plate_configs;
-static std::vector<std::string> g_plate_names;
-void reset_wipe_towers() { g_tower_pos.assign(g_tower_pos.size(), std::nullopt); }
-static void sync_plate_settings()
-{
-    g_plate_configs.resize(size_t(g_plate_count));
-    g_plate_names.resize(size_t(g_plate_count));
-    g_tower_pos.resize(size_t(g_plate_count));
-}
-int g_current_plate = 0;
-
-static int plate_columns(int count)
-{
-    const float value = std::sqrt(float(count)), round_value = std::round(value);
-    return value > round_value ? int(round_value) + 1 : int(round_value);
-}
-
-BoundingBoxf bed_box() { return BoundingBoxf(current_config().option<ConfigOptionPoints>("printable_area")->values); }
-
-Vec2d plate_origin(const BoundingBoxf &bed, int i, int count)
-{
-    const int cols = plate_columns(count);
-    return Vec2d((i % cols) * bed.size().x() * 1.2, -(i / cols) * bed.size().y() * 1.2);
-}
-
-int plate_of(const BoundingBoxf &bed, const ModelObject &mo, size_t inst)
-{
-    const Vec3d c = mo.instance_bounding_box(inst).center();
-    for (int p = 0; p < g_plate_count; ++p) {
-        const Vec2d o = plate_origin(bed, p);
-        if (c.x() >= bed.min.x() + o.x() && c.x() <= bed.max.x() + o.x() && c.y() >= bed.min.y() + o.y() && c.y() <= bed.max.y() + o.y())
-            return p;
-    }
-    return -1;
-}
-
-// Changes the plate count; objects keep their plate when the grid reflows (PartPlate::set_pos moves them).
-static void set_plate_count(int count)
-{
-    const BoundingBoxf bed = bed_box();
-    std::vector<std::pair<ModelInstance *, int>> on;
-    for (ModelObject *mo : g_model.objects)
-        for (size_t i = 0; i < mo->instances.size(); ++i)
-            on.emplace_back(mo->instances[i], plate_of(bed, *mo, i));
-    const int old = g_plate_count;
-    for (auto &[mi, p] : on)
-        if (p >= 0) {
-            const Vec2d d = plate_origin(bed, p, count) - plate_origin(bed, p, old);
-            mi->set_offset(mi->get_offset() + Vec3d(d.x(), d.y(), 0.));
-            mi->get_object()->invalidate_bounding_box();
-        }
-    g_plate_count = count;
-    g_current_plate = std::min(g_current_plate, count - 1);
-}
-
-// "count, current, then min x, min y, max x, max y of each plate" (mm).
-JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_plates(JNIEnv *env, jclass)
-{
-    std::lock_guard<std::mutex> lock(g_mutex);
-    const BoundingBoxf bed = bed_box();
-    std::vector<float> out{float(g_plate_count), float(g_current_plate)};
-    for (int p = 0; p < g_plate_count; ++p) {
-        const Vec2d o = plate_origin(bed, p);
-        out.insert(out.end(), {float(bed.min.x() + o.x()), float(bed.min.y() + o.y()), float(bed.max.x() + o.x()), float(bed.max.y() + o.y())});
-    }
-    jfloatArray arr = env->NewFloatArray(jsize(out.size()));
-    env->SetFloatArrayRegion(arr, 0, jsize(out.size()), out.data());
-    return arr;
-}
-
-// GLCanvas3D's ObjectClashed check, live in Prepare: names of the objects laid over their plate's boundary or taller
-// than the printer (ModelInstancePVS_Partly_Outside against the plate under them). Objects off every plate are fine.
-JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_clashes(JNIEnv *env, jclass)
-{
-    std::lock_guard<std::mutex> lock(g_mutex);
-    std::vector<std::string> names;
-    const DynamicPrintConfig config = current_config();
-    const BoundingBoxf bed = bed_box();
-    for (int p = 0; p < g_plate_count; ++p) {
-        const Vec2d o = plate_origin(bed, p);
-        Pointfs shape = config.option<ConfigOptionPoints>("printable_area")->values;
-        for (Vec2d &pt : shape)
-            pt += o;
-        g_model.update_print_volume_state(BuildVolume(shape, config.opt_float("printable_height"), {}, {}));
-        for (const ModelObject *mo : g_model.objects)
-            for (size_t i = 0; i < mo->instances.size(); ++i)
-                if (mo->instances[i]->print_volume_state == ModelInstancePVS_Partly_Outside && plate_of(bed, *mo, i) == p &&
-                    std::find(names.begin(), names.end(), mo->name) == names.end())
-                    names.push_back(mo->name);
-    }
-    return to_java(env, names);
-}
-
-// Orca's "Add plate": a new empty plate after the last; it becomes the current one.
-JNIEXPORT void JNICALL Java_app_orcadroid_Native_addPlate(JNIEnv *, jclass)
-{
-    std::lock_guard<std::mutex> lock(g_mutex);
-    set_plate_count(g_plate_count + 1);
-    g_current_plate = g_plate_count - 1;
-}
-
-// Orca's "Delete plate": removes the plate with its objects; later plates move up. The last plate cannot go.
-JNIEXPORT void JNICALL Java_app_orcadroid_Native_deletePlate(JNIEnv *env, jclass, jint plate)
-{
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_plate_count <= 1 || plate < 0 || plate >= g_plate_count)
-        return throw_java(env, "Cannot delete this plate");
-    push_undo();
-    const BoundingBoxf bed = bed_box();
-    // Objects on the plate go; those on later plates take the place of the one before.
-    std::vector<std::pair<ModelObject *, int>> plates_of;
-    for (ModelObject *mo : g_model.objects)
-        plates_of.emplace_back(mo, plate_of(bed, *mo));
-    for (size_t i = g_model.objects.size(); i-- > 0;)
-        if (plates_of[i].second == plate)
-            g_model.delete_object(i);
-    std::vector<std::pair<ModelObject *, Vec2d>> moves;
-    for (auto &[mo, p] : plates_of)
-        if (p > plate)
-            moves.emplace_back(mo, plate_origin(bed, p - 1, g_plate_count - 1) - plate_origin(bed, p));
-    for (auto &[mo, d] : moves)
-        if (std::find(g_model.objects.begin(), g_model.objects.end(), mo) != g_model.objects.end()) {
-            for (ModelInstance *mi : mo->instances)
-                mi->set_offset(mi->get_offset() + Vec3d(d.x(), d.y(), 0.));
-            mo->invalidate_bounding_box();
-        }
-    sync_plate_settings();
-    g_plate_configs.erase(g_plate_configs.begin() + plate);
-    g_plate_names.erase(g_plate_names.begin() + plate);
-    g_tower_pos.erase(g_tower_pos.begin() + plate);
-    std::map<int, std::shared_ptr<Print>> prints; // the plate's slicing data goes; later plates' move up with them
-    for (auto &[p, print] : g_prints)
-        if (p != plate)
-            prints[p > plate ? p - 1 : p] = std::move(print);
-    g_prints = std::move(prints);
-    g_plate_count -= 1;
-    g_current_plate = std::min(g_current_plate, g_plate_count - 1);
-}
-
-// Orca's Plate Settings dialog: name, then bed type, print sequence and spiral vase as config text ("" = same as global).
-JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_plateSettings(JNIEnv *env, jclass, jint plate)
-{
-    std::lock_guard<std::mutex> lock(g_mutex);
-    sync_plate_settings();
-    std::vector<std::string> out(4);
-    if (plate >= 0 && plate < g_plate_count) {
-        const DynamicPrintConfig &c = g_plate_configs[plate];
-        out[0] = g_plate_names[plate];
-        int i = 1;
-        for (const char *k : {"curr_bed_type", "print_sequence", "spiral_mode"})
-            out[i++] = c.has(k) ? c.opt_serialize(k) : std::string();
-    }
-    return to_java(env, out);
-}
-
-JNIEXPORT void JNICALL Java_app_orcadroid_Native_setPlateSettings(JNIEnv *env, jclass, jint plate, jobjectArray values)
-{
-    std::lock_guard<std::mutex> lock(g_mutex);
-    sync_plate_settings();
-    if (plate < 0 || plate >= g_plate_count || env->GetArrayLength(values) < 4)
-        return throw_java(env, "Bad plate");
-    auto get = [&](int i) { auto *j = static_cast<jstring>(env->GetObjectArrayElement(values, i)); std::string v = to_string(env, j); env->DeleteLocalRef(j); return v; };
-    try {
-        DynamicPrintConfig c = g_plate_configs[plate];
-        int i = 1;
-        for (const char *k : {"curr_bed_type", "print_sequence", "spiral_mode"}) {
-            const std::string v = get(i++);
-            if (v.empty())
-                c.erase(k);
-            else
-                c.set_deserialize_strict(k, v);
-        }
-        g_plate_configs[plate] = std::move(c);
-        g_plate_names[plate] = get(0);
-    } catch (const std::exception &e) {
-        throw_java(env, e.what());
-    }
-}
-
-JNIEXPORT void JNICALL Java_app_orcadroid_Native_selectPlate(JNIEnv *, jclass, jint plate)
-{
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (plate >= 0 && plate < g_plate_count)
-        g_current_plate = plate;
-}
-
-// Plate under object obj's first instance, or -1 when it is off every plate.
-JNIEXPORT jint JNICALL Java_app_orcadroid_Native_objectPlate(JNIEnv *, jclass, jint obj)
-{
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (obj < 0 || size_t(obj) >= g_model.objects.size() || g_model.objects[obj]->instances.empty())
-        return -1;
-    return plate_of(bed_box(), *g_model.objects[obj]);
-}
 
 JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_bed(JNIEnv *env, jclass)
 {
@@ -447,8 +242,7 @@ struct TickMode { CustomGCode::Mode mode; int filaments; bool can_change_filamen
 static TickMode tick_mode()
 {
     DynamicPrintConfig config = current_config();
-    sync_plate_settings();
-    config.apply(g_plate_configs[g_current_plate]);
+    config.apply(g_plates[g_current_plate].config);
     const auto *colours = config.option<ConfigOptionStrings>("filament_colour");
     TickMode m{CustomGCode::SingleExtruder, colours ? int(colours->values.size()) : 1, true,
                config.has("print_sequence") && config.opt_enum<PrintSequence>("print_sequence") == PrintSequence::ByObject};
@@ -652,10 +446,12 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_undo(JNIEnv *, jclass, jboo
     auto &to = redo ? g_undo : g_redo;
     if (from.empty())
         return JNI_FALSE;
-    to.push_back({std::move(g_model), g_tower_pos});
+    to.push_back({std::move(g_model), tower_positions(), g_generation});
     g_model = std::move(from.back().model);
-    g_tower_pos = std::move(from.back().towers);
-    g_tower_pos.resize(std::max(g_tower_pos.size(), size_t(g_plate_count)));
+    g_generation = from.back().generation;
+    const auto &towers = from.back().towers;
+    for (size_t p = 0; p < g_plates.size(); ++p)
+        g_plates[p].tower = p < towers.size() ? towers[p] : std::nullopt;
     from.pop_back();
     return JNI_TRUE;
 }
@@ -665,6 +461,13 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_undoState(JNIEnv *env, jclas
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     return env->NewStringUTF((std::to_string(g_undo.size()) + '\t' + std::to_string(g_redo.size())).c_str());
+}
+
+// The model's change state (g_generation): equal to the one read at the last save means no unsaved model changes.
+JNIEXPORT jlong JNICALL Java_app_orcadroid_Native_modelGeneration(JNIEnv *, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return g_generation;
 }
 
 // Loads STL/OBJ/3MF. Returns the object count, negated when the file was an Orca/Bambu project whose settings
@@ -693,11 +496,10 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_loadModel(JNIEnv *env, jclass, 
             // Orca stores world positions, so objects land on their plates once the grid has as many plates.
             project_plates = std::max<int>(1, int(plates.size()));
             if (!geometryOnly) {
-                g_plate_configs.assign(size_t(project_plates), DynamicPrintConfig());
-                g_plate_names.assign(size_t(project_plates), std::string());
+                g_plates.assign(size_t(project_plates), Plate());
                 for (size_t p = 0; p < plates.size(); ++p) {
-                    g_plate_configs[p] = plates[p]->config;
-                    g_plate_names[p] = plates[p]->plate_name;
+                    g_plates[p].config = plates[p]->config;
+                    g_plates[p].name = plates[p]->plate_name;
                 }
             }
             release_PlateData_list(plates);
@@ -733,13 +535,14 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_loadModel(JNIEnv *env, jclass, 
                 }
                 g_bundle->load_config_model(file, std::move(full), version);
                 // The towers where the project had them (Orca saves every plate's).
-                g_tower_pos.assign(size_t(project_plates), std::nullopt);
+                g_plates.resize(size_t(project_plates));
+                reset_wipe_towers();
                 g_edit_filament = 0; // the project's filament 1 is the selection
                 const auto *wx = g_bundle->project_config.option<ConfigOptionFloats>("wipe_tower_x");
                 const auto *wy = g_bundle->project_config.option<ConfigOptionFloats>("wipe_tower_y");
                 if (wx && wy)
-                    for (size_t p = 0; p < g_tower_pos.size() && p < wx->values.size() && p < wy->values.size(); ++p)
-                        g_tower_pos[p] = Vec2d(wx->values[p], wy->values[p]);
+                    for (size_t p = 0; p < g_plates.size() && p < wx->values.size() && p < wy->values.size(); ++p)
+                        g_plates[p].tower = Vec2d(wx->values[p], wy->values[p]);
             }
             for (Preset *p : project_presets)
                 delete p;
@@ -750,10 +553,10 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_loadModel(JNIEnv *env, jclass, 
                 mo->add_instance();
         push_undo();
         g_model = std::move(loaded);
-        g_prints.clear(); // another model: no slicing data to keep
+        drop_slices(); // another model: no slicing data to keep
         g_calib = Calib_Params(); // "SoftFever: ugly fix so we can exist pa calib mode"
         if (project) {
-            g_plate_count = project_plates;
+            g_plates.resize(size_t(project_plates));
             g_current_plate = 0;
         } else {
             const Vec2d o = plate_origin(bed_box(), g_current_plate);
@@ -932,7 +735,7 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_saveProject(JNIEnv *env, jclass
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_bundle)
         return throw_java(env, "Pick a printer first");
-    std::vector<ThumbnailData> thumbnails(std::min<jsize>(env->GetArrayLength(images), g_plate_count));
+    std::vector<ThumbnailData> thumbnails(std::min<jsize>(env->GetArrayLength(images), plate_count()));
     std::vector<ThumbnailData *> thumbnail_ptrs;
     for (jsize k = 0; k < jsize(thumbnails.size()); ++k) {
         auto img = jbyteArray(env->GetObjectArrayElement(images, k));
@@ -948,13 +751,12 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_saveProject(JNIEnv *env, jclass
     PlateDataPtrs plates;
     try {
         const BoundingBoxf bed = bed_box();
-        for (int p = 0; p < g_plate_count; ++p) {
+        for (int p = 0; p < plate_count(); ++p) {
             auto *plate = new PlateData();
             plates.push_back(plate);
             plate->plate_index = p;
-            sync_plate_settings();
-            plate->config.apply(g_plate_configs[p]);
-            plate->plate_name = g_plate_names[p];
+            plate->config.apply(g_plates[p].config);
+            plate->plate_name = g_plates[p].name;
             for (size_t o = 0; o < g_model.objects.size(); ++o)
                 for (size_t i = 0; i < g_model.objects[o]->instances.size(); ++i)
                     if (plate_of(bed, *g_model.objects[o], i) == p)
@@ -980,117 +782,6 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_saveProject(JNIEnv *env, jclass
     }
 }
 
-// Each plate's last slice, for its preview when the plate is shown again (Orca keeps a result per PartPlate).
-static std::map<int, std::pair<std::shared_ptr<GCodeProcessorResult>, std::vector<std::string>>> g_plate_results;
-
-// PartPlateList::set_default_wipe_tower_pos_for_plate (GUI code there): the prime tower at Orca's default corner (back
-// right; back left for i3 printers), pulled inside the bed by the estimated tower and its brim plus 15 mm, until the
-// user drags it (g_tower_pos).
-struct TowerBox { double x = 0., y = 0., w = 0., d = 0., h = 0.; };
-
-// The prime tower of [plate] (plate-local): where it was put, else Orca's default corner; sized as Orca estimates it.
-static TowerBox wipe_tower_box(const DynamicPrintConfig &config, int plate)
-{
-    const BoundingBoxf bed = bed_box();
-    double max_height = 0., layer_height = config.opt_float("layer_height");
-    for (size_t o = 0; o < g_model.objects.size(); ++o) {
-        const ModelObject &mo = *g_model.objects[o];
-        for (size_t i = 0; i < mo.instances.size(); ++i)
-            if (plate_of(bed, mo, i) == plate) {
-                max_height = std::max(max_height, mo.instance_convex_hull_bounding_box(i, true).size().z());
-                if (const ConfigOption *lh = mo.config.option("layer_height"))
-                    layer_height = std::min(layer_height, lh->getFloat());
-            }
-    }
-    // As Orca's init_pos: sized for two filaments.
-    const WipeTowerFootprint fp = estimate_wipe_tower_footprint(config, resolve_wipe_tower_type(config), {0u, 1u}, layer_height, max_height);
-    TowerBox box;
-    box.w = fp.width > 0. ? fp.width : config.opt_float("prime_tower_width");
-    box.d = fp.depth > 0. ? fp.depth : box.w;
-    box.h = max_height;
-    sync_plate_settings();
-    if (plate >= 0 && plate < int(g_tower_pos.size()) && g_tower_pos[plate]) {
-        box.x = g_tower_pos[plate]->x();
-        box.y = g_tower_pos[plate]->y();
-        return box;
-    }
-    const auto *structure = config.option<ConfigOptionEnum<PrinterStructure>>("printer_structure");
-    double x = structure != nullptr && structure->value == PrinterStructure::psI3 ? 0. : 165.;
-    double y = 250.;
-    const double margin = WIPE_TOWER_AUTO_MARGIN + fp.brim_width;
-    const double max_x = bed.size().x(), max_y = bed.size().y();
-    if (x + margin + box.w > max_x) x = max_x - box.w - margin; else if (x < margin) x = margin;
-    if (y + margin + box.d > max_y) y = max_y - box.d - margin; else if (y < margin) y = margin;
-    Polygons shape{Polygon::new_scale(config.option<ConfigOptionPoints>("printable_area")->values)};
-    const Vec2f move = WipeTower::move_box_inside_polygon(BoundingBox(Point::new_scale(x, y), Point::new_scale(x + box.w, y + box.d)),
-                                                          shape, scaled<coord_t>(margin));
-    box.x = x + move.x();
-    box.y = y + move.y();
-    return box;
-}
-
-// Whether the current settings print a prime tower (several filaments and the tower enabled).
-static bool has_wipe_tower(const DynamicPrintConfig &config)
-{
-    return g_bundle && g_bundle->filament_presets.size() > 1 && config.has("enable_prime_tower") && config.opt_bool("enable_prime_tower");
-}
-
-// The current plate's prime tower in world mm: x, y (front-left corner), width, depth, height; empty when none.
-JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_wipeTower(JNIEnv *env, jclass)
-{
-    std::lock_guard<std::mutex> lock(g_mutex);
-    std::vector<float> out;
-    if (g_bundle) {
-        DynamicPrintConfig config = current_config();
-        sync_plate_settings();
-        config.apply(g_plate_configs[g_current_plate]);
-        if (has_wipe_tower(config)) {
-            const TowerBox b = wipe_tower_box(config, g_current_plate);
-            const Vec2d o = plate_origin(bed_box(), g_current_plate);
-            out = {float(b.x + o.x()), float(b.y + o.y()), float(b.w), float(b.d), float(std::max(b.h, 1.))};
-        }
-    }
-    jfloatArray arr = env->NewFloatArray(jsize(out.size()));
-    env->SetFloatArrayRegion(arr, 0, jsize(out.size()), out.data());
-    return arr;
-}
-
-// Orca's prime tower drag: puts the current plate's tower at world (x, y) (its front-left corner), kept on the bed.
-// One undo step, as Orca's "Move wipe tower".
-JNIEXPORT void JNICALL Java_app_orcadroid_Native_setWipeTower(JNIEnv *, jclass, jfloat x, jfloat y)
-{
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (!g_bundle)
-        return;
-    push_undo();
-    DynamicPrintConfig config = current_config();
-    sync_plate_settings();
-    config.apply(g_plate_configs[g_current_plate]);
-    const TowerBox b = wipe_tower_box(config, g_current_plate);
-    const BoundingBoxf bed = bed_box();
-    const Vec2d o = plate_origin(bed, g_current_plate);
-    g_tower_pos[g_current_plate] = Vec2d(std::clamp(double(x) - o.x(), bed.min.x(), std::max(bed.min.x(), bed.max.x() - b.w)),
-                                         std::clamp(double(y) - o.y(), bed.min.y(), std::max(bed.min.y(), bed.max.y() - b.d)));
-}
-
-// Orca's project wipe_tower_x/y lists, one entry per plate, from the towers' current places (for saving and slicing).
-static void store_wipe_tower_positions()
-{
-    if (!g_bundle)
-        return;
-    DynamicPrintConfig config = current_config();
-    std::vector<double> xs, ys;
-    for (int p = 0; p < g_plate_count; ++p) {
-        DynamicPrintConfig plate_config = config;
-        sync_plate_settings();
-        plate_config.apply(g_plate_configs[p]);
-        const TowerBox b = wipe_tower_box(plate_config, p);
-        xs.push_back(b.x);
-        ys.push_back(b.y);
-    }
-    g_bundle->project_config.set_key_value("wipe_tower_x", new ConfigOptionFloats(xs));
-    g_bundle->project_config.set_key_value("wipe_tower_y", new ConfigOptionFloats(ys));
-}
 
 // Slices the loaded model with the selected presets and writes G-code to outPath.
 // Returns "<summary>\t<file name>", then one line per notice ("<E|S|W>\t<object>\t<text>"). The file name is Orca's: the printer's filename_format
@@ -1108,7 +799,7 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         plate = g_current_plate;
-        std::shared_ptr<Print> &kept = g_prints[plate];
+        std::shared_ptr<Print> &kept = g_plates[plate].print;
         if (!kept)
             kept = std::make_shared<Print>();
         slot = kept;
@@ -1126,10 +817,9 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
             config = g_bundle ? g_bundle->full_config(false) : current_config();
             if (g_model.objects.empty())
                 throw std::runtime_error("No model loaded");
-            sync_plate_settings();
             if (plate != g_current_plate)
                 throw std::runtime_error("The plate changed while slicing started");
-            config.apply(g_plate_configs[g_current_plate]); // BackgroundSlicingProcess::apply: the plate's settings win
+            config.apply(g_plates[g_current_plate].config); // BackgroundSlicingProcess::apply: the plate's settings win
             // Orca slices the current plate: instances outside its area are left out, G-code is relative to it.
             const Vec2d o = plate_origin(bed_box(), g_current_plate);
             Pointfs shape = config.option<ConfigOptionPoints>("printable_area")->values;
@@ -1301,7 +991,11 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
         std::vector<std::string> cols = colors != nullptr ? colors->values : std::vector<std::string>{};
         {
             std::lock_guard<std::mutex> lock(g_mutex);
-            g_plate_results[plate] = {result, cols};
+            // Kept only while the plate still holds this Print: deleted or reset since, the result is not its own.
+            if (plate < plate_count() && g_plates[plate].print == slot) {
+                g_plates[plate].result = result;
+                g_plates[plate].result_colours = cols;
+            }
         }
         preview_set_result(result, std::move(cols));
         return env->NewStringUTF(summary.c_str());
@@ -1321,10 +1015,9 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
 JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_showPlateResult(JNIEnv *, jclass, jint plate)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
-    auto it = g_plate_results.find(plate);
-    if (it == g_plate_results.end())
+    if (plate < 0 || plate >= plate_count() || !g_plates[plate].result)
         return JNI_FALSE;
-    preview_set_result(it->second.first, it->second.second);
+    preview_set_result(g_plates[plate].result, g_plates[plate].result_colours);
     return JNI_TRUE;
 }
 
@@ -1572,19 +1265,25 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_setInstanceMatrix(JNIEnv
 // Setting overrides Orca lists under an object or volume; the filament ("extruder") shows in its own column there.
 size_t overrides(const ModelConfig &config) { return config.size() - (config.has("extruder") ? 1 : 0); }
 
-JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_objectList(JNIEnv *env, jclass)
+// The object list as JSON: [{name, instances, overrides, printable, extruder, volumes: [{type, name, overrides, emboss,
+// extruder}]}]; read by name in ObjectList.kt, so a new field does not shift the others.
+JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_objectList(JNIEnv *env, jclass)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
-    std::vector<std::string> rows;
+    nlohmann::json out = nlohmann::json::array();
     for (const ModelObject *mo : g_model.objects) {
-        const bool printable = mo->printable && std::any_of(mo->instances.begin(), mo->instances.end(), [](const ModelInstance *i) { return i->printable; });
-        rows.push_back("object\t" + one_line(mo->name) + '\t' + std::to_string(mo->instances.size()) + '\t' + std::to_string(overrides(mo->config)) +
-                       '\t' + (printable ? "1" : "0") + '\t' + std::to_string(std::max(1, mo->config.has("extruder") ? mo->config.extruder() : 1)));
+        nlohmann::json volumes = nlohmann::json::array();
         for (const ModelVolume *mv : mo->volumes)
-            rows.push_back("volume\t" + std::to_string(int(mv->type())) + '\t' + one_line(mv->name) + '\t' + std::to_string(overrides(mv->config)) +
-                           (mv->is_text() || mv->is_svg() ? "\t1" : "\t0") + '\t' + std::to_string(mv->config.has("extruder") ? mv->config.extruder() : 0));
+            volumes.push_back({{"type", int(mv->type())}, {"name", mv->name}, {"overrides", overrides(mv->config)},
+                               {"emboss", mv->is_text() || mv->is_svg()}, {"extruder", mv->config.has("extruder") ? mv->config.extruder() : 0}});
+        out.push_back({{"name", mo->name},
+                       {"instances", mo->instances.size()},
+                       {"overrides", overrides(mo->config)},
+                       {"printable", mo->printable && std::any_of(mo->instances.begin(), mo->instances.end(), [](const ModelInstance *i) { return i->printable; })},
+                       {"extruder", std::max(1, mo->config.has("extruder") ? mo->config.extruder() : 1)},
+                       {"volumes", std::move(volumes)}});
     }
-    return to_java(env, rows);
+    return env->NewStringUTF(out.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str());
 }
 
 // Orca's object list filament column: the object's (vol -1) or a part's filament, 1-based (0: a part follows the object).
@@ -1874,12 +1573,8 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_newProject(JNIEnv *, jclass)
     g_model.clear_objects();
     g_model.plates_custom_gcodes.clear();
     g_calib = Calib_Params();
-    g_plate_count = 1;
+    g_plates.assign(1, Plate());
     g_current_plate = 0;
-    g_plate_configs.clear();
-    g_plate_names.clear();
-    g_tower_pos.clear();
-    g_prints.clear();
 }
 
 // Orca's File > Export > Export all objects as STL: every instance of every object, merged, as a binary STL.
@@ -2004,158 +1699,6 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_splitToParts(JNIEnv *env, jclas
     return jint(mo.volumes.size());
 }
 
-// Orca's default arrange settings for the current config (init_arrange_params in ArrangeJob.cpp): auto spacing, no rotation.
-static arrangement::ArrangeParams arrange_params(const DynamicPrintConfig &config)
-{
-    Print print;
-    print.apply(g_model, config);
-    const PrintConfig &pc = print.config();
-    auto [skirt_offset, skirt_width] = print.object_skirt_offset();
-    (void)skirt_width;
-
-    arrangement::ArrangeParams params;
-    params.clearance_height_to_rod = pc.extruder_clearance_height_to_rod.value;
-    params.clearance_height_to_lid = pc.extruder_clearance_height_to_lid.value;
-    params.clearance_dist_to_rod   = pc.extruder_clearance_dist_to_rod.value;
-    params.clearance_radius        = pc.extruder_clearance_radius.value + skirt_offset * 2;
-    params.object_skirt_offset     = skirt_offset;
-    params.printable_height        = pc.printable_height.value;
-    params.nozzle_height           = pc.nozzle_height.value;
-    params.align_center            = pc.best_object_pos.value;
-    params.is_seq_print            = pc.print_sequence.value == PrintSequence::ByObject;
-    params.min_obj_distance        = 0; // "0 means auto spacing", Orca's default
-    if (params.is_seq_print)
-        params.bed_shrink_x = params.bed_shrink_y = BED_SHRINK_SEQ_PRINT;
-    params.compacted_tower = !params.is_seq_print && wipe_tower_sparse_layers_skipped(pc);
-    // shortcut: belt printers are not handled.
-
-    return params;
-}
-
-// What arrange keeps clear, as fixed items (plate-local): the bed's excluded areas, one box per four points
-// (PartPlateList::preprocess_exclude_areas), and the prime tower (ArrangeJob::prepare_wipe_tower). Only on the current
-// plate ([all] false), else on every bed as Orca's Arrange all (MAX_NUM_PLATES), with the towers of the plates there are.
-// shortcut: the newer bed_exclude_volume regions and the compacted tower's growth are not added.
-static void add_arrange_obstacles(const DynamicPrintConfig &config, arrangement::ArrangePolygons &unselected, bool all = false)
-{
-    int bed_idx = 0;
-    auto fixed = [&](const BoundingBoxf &b, const char *name) {
-        arrangement::ArrangePolygon ap;
-        ap.poly.contour = Polygon({scaled(b.min), {scaled(b.max.x()), scaled(b.min.y())}, scaled(b.max), {scaled(b.min.x()), scaled(b.max.y())}});
-        ap.is_virt_object = true;
-        ap.bed_idx = bed_idx;
-        ap.height = 1;
-        ap.name = name;
-        ap.itemid = int(unselected.size());
-        unselected.push_back(std::move(ap));
-    };
-    const int beds = all ? 36 : 1; // PartPlateList::MAX_PLATES_COUNT
-    for (bed_idx = 0; bed_idx < beds; ++bed_idx) {
-        const int plate = all ? bed_idx : g_current_plate;
-        if (const auto *area = config.option<ConfigOptionPoints>("bed_exclude_area"))
-            for (size_t i = 0; i + 3 < area->values.size(); i += 4)
-                fixed(BoundingBoxf({area->values[i], area->values[i + 1], area->values[i + 2], area->values[i + 3]}), "ExcludedRegion");
-        if (plate < g_plate_count && has_wipe_tower(config)) {
-            const TowerBox t = wipe_tower_box(config, plate);
-            fixed(BoundingBoxf(Vec2d(t.x, t.y), Vec2d(t.x + t.w, t.y + t.d)), "WipeTower");
-            unselected.back().is_wipe_tower = true;
-        }
-    }
-}
-
-// Orca's "Fill bed with copies" / "Fill bed with instances" (FillBedJob): as many copies of the object as fit around
-// what is already on the current plate. Returns how many were added; one undo step.
-// shortcut: Orca switches to a grid of empty cells above 100 copies; here the arranger always places them.
-JNIEXPORT jint JNICALL Java_app_orcadroid_Native_fillBed(JNIEnv *env, jclass, jint obj, jboolean asInstances)
-{
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (obj < 0 || size_t(obj) >= g_model.objects.size() || g_model.objects[obj]->instances.empty()) {
-        throw_java(env, "Bad object index");
-        return 0;
-    }
-    try {
-        const DynamicPrintConfig config = current_config();
-        arrangement::ArrangeParams params = arrange_params(config);
-        const BoundingBoxf bed = bed_box();
-        const Vec2d origin = plate_origin(bed, g_current_plate);
-        const Point shift = scaled<coord_t>(origin);
-        ModelObject *mo = g_model.objects[obj];
-        // The object's printable instances move freely (priority 1, kept); everything else on the plate stays put.
-        arrangement::ArrangePolygons selected, unselected;
-        std::vector<ModelInstance *> kept;
-        for (ModelObject *o : g_model.objects)
-            for (size_t i = 0; i < o->instances.size(); ++i) {
-                arrangement::ArrangePolygon ap = get_instance_arrange_poly(o->instances[i], config);
-                ap.translation -= shift;
-                if (o == mo && o->instances[i]->printable) {
-                    ++ap.priority;
-                    ap.itemid = int(selected.size());
-                    selected.push_back(std::move(ap));
-                    kept.push_back(o->instances[i]);
-                } else if (plate_of(bed, *o, i) == g_current_plate) {
-                    ap.bed_idx = 0;
-                    ap.itemid = int(unselected.size());
-                    unselected.push_back(std::move(ap));
-                }
-            }
-        if (selected.empty())
-            return 0;
-        add_arrange_obstacles(config, unselected);
-        // The most copies that could fit by area; the arranger keeps those that really do.
-        const double sc = scaled<double>(1.) * scaled<double>(1.);
-        const ExPolygons grown = offset_ex(selected.front().poly, float(params.min_obj_distance / 2));
-        const double item_area = (grown.empty() ? selected.front().poly : grown.front()).area() / sc;
-        double fixed_area = selected.size() * item_area;
-        for (const auto &ap : unselected)
-            fixed_area += ap.poly.area() / sc;
-        arrangement::update_arrange_items(selected, unselected, &config, params);
-        const Points bedpts = get_shrink_bedpts(&config, params);
-        const int candidates = std::max(0, int((Polygon(bedpts).area() / sc - fixed_area) / item_area));
-        const arrangement::ArrangePolygon tmpl = selected.front();
-        for (int i = 0; i < candidates; ++i) {
-            arrangement::ArrangePolygon ap = tmpl;
-            ap.priority = 0;
-            ap.bed_idx = 36; // PartPlateList::MAX_PLATES_COUNT, as FillBedJob: not on any plate yet
-            ap.itemid = -1;
-            selected.push_back(std::move(ap));
-        }
-        bool stop = false;
-        params.stopcondition = [&stop] { return stop; };
-        params.on_packed = [&stop](const arrangement::ArrangePolygon &ap) { stop = ap.bed_idx > 0 && ap.priority == 0; };
-        arrangement::arrange(selected, unselected, bedpts, params);
-
-        int added = 0;
-        for (const auto &ap : selected)
-            added += ap.priority == 0 && ap.bed_idx == 0;
-        if (added == 0)
-            return 0;
-        push_undo();
-        ModelInstance *source = mo->instances.front();
-        const size_t old_objects = g_model.objects.size();
-        for (size_t k = 0; k < selected.size(); ++k) {
-            const arrangement::ArrangePolygon &ap = selected[k];
-            if (ap.bed_idx != 0)
-                continue;
-            const Vec2d t = ap.translation.cast<double>() + scaled<double>(origin);
-            if (k < kept.size()) // the object's own instances come first and keep their order
-                kept[k]->apply_arrange_result(t, ap.rotation);
-            else if (asInstances)
-                mo->add_instance(*source)->apply_arrange_result(t, ap.rotation);
-            else {
-                ModelObject *copy = g_model.add_object(*mo);
-                copy->name = mo->name + " " + std::to_string(g_model.objects.size() - old_objects);
-                copy->clear_instances();
-                copy->add_instance(*source)->apply_arrange_result(t, ap.rotation);
-                copy->invalidate_bounding_box();
-            }
-        }
-        mo->invalidate_bounding_box();
-        return added;
-    } catch (const std::exception &e) {
-        throw_java(env, e.what());
-        return 0;
-    }
-}
 
 // Orca's Variable layer height panel (GLCanvas3D::LayersEditing): action 0 Reset, 1 Adaptive (quality 0..1, Orca's
 // "Quality / Speed"), 2 Smooth (radius 1..10, keep min), -1 only read. Returns the profile as z, height pairs (the
@@ -2197,84 +1740,6 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_layerProfile(JNIEnv *env
     return arr;
 }
 
-// Orca's plate menu "Arrange current plate": the instances on the current plate, arranged on it alone.
-// Returns how many did not fit (left where they were).
-static jint arrange_on_plate(JNIEnv *env, const std::vector<bool> *chosen);
-
-JNIEXPORT jint JNICALL Java_app_orcadroid_Native_arrangePlate(JNIEnv *env, jclass)
-{
-    std::lock_guard<std::mutex> lock(g_mutex);
-    return arrange_on_plate(env, nullptr);
-}
-
-// Orca's "Arrange selection" (Shift+A): the given objects arranged on the current plate around what else is on it.
-// Returns how many did not fit.
-JNIEXPORT jint JNICALL Java_app_orcadroid_Native_arrangeObjects(JNIEnv *env, jclass, jintArray objs)
-{
-    std::lock_guard<std::mutex> lock(g_mutex);
-    std::vector<bool> chosen(g_model.objects.size(), false);
-    std::vector<jint> idx(env->GetArrayLength(objs));
-    env->GetIntArrayRegion(objs, 0, jsize(idx.size()), idx.data());
-    for (jint i : idx)
-        if (i >= 0 && size_t(i) < chosen.size())
-            chosen[i] = true;
-    return arrange_on_plate(env, &chosen);
-}
-
-// Arranges on the current plate: every instance on it (chosen == null), or the chosen objects' instances with the
-// plate's other instances as fixed obstacles.
-static jint arrange_on_plate(JNIEnv *env, const std::vector<bool> *chosen)
-{
-    try {
-        const DynamicPrintConfig config = current_config();
-        arrangement::ArrangeParams params = arrange_params(config);
-        const BoundingBoxf bed = bed_box();
-        const Vec2d origin = plate_origin(bed, g_current_plate);
-        arrangement::ArrangePolygons selected, unselected;
-        std::vector<ModelInstance *> instances;
-        for (size_t oi = 0; oi < g_model.objects.size(); ++oi) {
-            ModelObject *mo = g_model.objects[oi];
-            const bool pick = chosen && (*chosen)[oi];
-            for (size_t i = 0; i < mo->instances.size(); ++i) {
-                const bool on_plate = plate_of(bed, *mo, i) == g_current_plate;
-                if (!pick && !on_plate)
-                    continue;
-                arrangement::ArrangePolygon ap = get_instance_arrange_poly(mo->instances[i], config);
-                ap.translation -= scaled<coord_t>(origin);
-                if (chosen && !pick) {
-                    ap.bed_idx = 0; // fixed obstacle
-                    unselected.push_back(std::move(ap));
-                    continue;
-                }
-                ap.itemid = int(selected.size());
-                selected.push_back(std::move(ap));
-                instances.push_back(mo->instances[i]);
-            }
-        }
-        if (selected.empty())
-            return 0;
-        add_arrange_obstacles(config, unselected);
-        push_undo();
-        arrangement::update_arrange_items(selected, unselected, &config, params);
-        arrangement::arrange(selected, unselected, get_shrink_bedpts(&config, params), params);
-        int misfits = 0;
-        for (size_t i = 0; i < selected.size(); ++i) {
-            const arrangement::ArrangePolygon &ap = selected[i];
-            if (ap.bed_idx != 0) {
-                ++misfits;
-                continue;
-            }
-            instances[i]->apply_arrange_result(ap.translation.cast<double>() + scaled<double>(origin), ap.rotation);
-            instances[i]->get_object()->invalidate_bounding_box();
-        }
-        for (ModelObject *mo : g_model.objects)
-            mo->ensure_on_bed();
-        return misfits;
-    } catch (const std::exception &e) {
-        throw_java(env, e.what());
-        return 0;
-    }
-}
 
 // Orca's plate menu "Delete all objects on the current plate": its instances go; objects left without one go too.
 JNIEXPORT void JNICALL Java_app_orcadroid_Native_deletePlateObjects(JNIEnv *, jclass)
@@ -2401,118 +1866,7 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_mergeParts(JNIEnv *env, jclass,
     mo->invalidate_bounding_box();
 }
 
-// Arranges every object on the bed, as Orca's Arrange (A) with its default settings: auto spacing,
-// no rotation. Mirrors init_arrange_params() and ArrangeJob::process() in slic3r/GUI/Jobs/ArrangeJob.cpp.
-// Returns how many objects could not be placed on any plate.
-JNIEXPORT jint JNICALL Java_app_orcadroid_Native_arrange(JNIEnv *env, jclass)
-{
-    std::lock_guard<std::mutex> lock(g_mutex);
-    push_undo();
-    try {
-        const DynamicPrintConfig config = current_config();
-        arrangement::ArrangeParams params = arrange_params(config);
-        arrangement::ArrangePolygons selected, unselected;
-        ModelInstancePtrs instances;
-        for (ModelObject *mo : g_model.objects)
-            for (ModelInstance *mi : mo->instances) {
-                arrangement::ArrangePolygon ap = get_instance_arrange_poly(mi, config);
-                ap.itemid = int(selected.size());
-                selected.push_back(std::move(ap));
-                instances.push_back(mi);
-            }
-        add_arrange_obstacles(config, unselected, true);
-        arrangement::update_arrange_items(selected, unselected, &config, params);
-        const Points bed = get_shrink_bedpts(&config, params);
-        arrangement::arrange(selected, unselected, bed, params);
 
-        // Orca's Arrange all: bed k of the result is plate k, with plates added as needed.
-        int misfits = 0, beds = 1;
-        for (const arrangement::ArrangePolygon &ap : selected)
-            beds = std::max(beds, ap.bed_idx + 1);
-        if (beds > g_plate_count)
-            set_plate_count(beds);
-        const BoundingBoxf plate_bed = bed_box();
-        for (size_t i = 0; i < selected.size(); ++i) {
-            arrangement::ArrangePolygon &ap = selected[i];
-            if (ap.bed_idx < 0) {
-                ++misfits;
-                continue; // could not be placed at all: leave it where it was
-            }
-            // Arrange works in scaled coordinates, relative to its own bed.
-            const Vec2d t = ap.translation.cast<double>() + scaled<double>(plate_origin(plate_bed, ap.bed_idx));
-            instances[i]->apply_arrange_result(t, ap.rotation);
-            instances[i]->get_object()->invalidate_bounding_box();
-        }
-        for (ModelObject *mo : g_model.objects)
-            mo->ensure_on_bed();
-        return misfits;
-    } catch (const std::exception &e) {
-        throw_java(env, e.what());
-        return 0;
-    }
-}
-
-// Auto-orients one object (obj >= 0), all (-1) or those on the current plate (-2, Orca's "Auto rotate current plate"), as Orca's Orient with its default "minimize support area".
-// Mirrors OrientJob::process() and get_orient_mesh() in slic3r/GUI/Jobs/OrientJob.cpp.
-JNIEXPORT void JNICALL Java_app_orcadroid_Native_orient(JNIEnv *env, jclass, jint obj)
-{
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (obj >= int(g_model.objects.size()))
-        return throw_java(env, "Bad object index");
-    push_undo();
-    try {
-        const DynamicPrintConfig config = current_config();
-        orientation::OrientMeshs selected, unselected;
-        const BoundingBoxf bed = bed_box();
-        for (size_t oi = 0; oi < g_model.objects.size(); ++oi) {
-            ModelObject *mo = g_model.objects[oi];
-            for (size_t ii = 0; ii < mo->instances.size(); ++ii) {
-                ModelInstance *mi = mo->instances[ii];
-                orientation::OrientMesh om;
-                om.name = mo->name;
-                om.mesh = mo->mesh();
-                om.overhang_angle = mo->config.has("support_threshold_angle") ? mo->config.opt_int("support_threshold_angle")
-                                                                              : config.opt_int("support_threshold_angle");
-                if (config.has("fan_direction") && config.has("auxiliary_fan")) {
-                    const FanDirection dir = config.option<ConfigOptionEnum<FanDirection>>("fan_direction")->value;
-                    if (dir == FanDirection::fdUndefine || !config.opt_bool("auxiliary_fan"))
-                        om.cooling_direction = {0, 0, 0};
-                    else {
-                        om.cooling_direction = {dir == FanDirection::fdRight ? 1.f : -1.f, 0, 0};
-                        om.has_cooling_fan = true;
-                    }
-                }
-                om.setter = [mi](const orientation::OrientMesh &p) {
-                    mi->rotate(p.rotation_matrix);
-                    mi->rotate(p.rotation_matrix_vertical);
-                    mi->get_object()->invalidate_bounding_box();
-                    mi->get_object()->ensure_on_bed();
-                };
-                const bool chosen = obj == -1 || int(oi) == obj || (obj == -2 && plate_of(bed, *mo, ii) == g_current_plate);
-                (chosen ? selected : unselected).push_back(std::move(om));
-            }
-        }
-        // setMinimalSupportAreaPrams() in OrientJob.cpp: Orca's default orient settings (min_area = true).
-        orientation::OrientParams params;
-        params.TAR_A = 0.015f; params.TAR_B = 0.177f; params.RELATIVE_F = 20; params.CONTOUR_F = 0.5f;
-        params.BOTTOM_F = 2.5f; params.BOTTOM_HULL_F = 0.1f; params.TAR_C = 0.1f; params.TAR_D = 1;
-        params.TAR_E = 0.0115f; params.FIRST_LAY_H = 0.2f; params.VECTOR_TOL = -0.00083f; params.NEGL_FACE_SIZE = 0.01f;
-        params.ASCENT = -0.5f; params.PLAFOND_ADV = 0.0599f; params.CONTOUR_AMOUNT = 0.0182427f; params.OV_H = 2.574f;
-        params.height_offset = 2.3728f; params.height_log = 0.041375f; params.height_log_k = 1.9325457f;
-        params.LAF_MAX = 0.999f; params.LAF_MIN = 0.97f; params.TAR_LAF = 0.001f; params.TAR_PROJ_AREA = 0.1f;
-        params.BOTTOM_MIN = 0.1f; params.BOTTOM_MAX = 2000; params.height_to_bottom_hull_ratio_MIN = 1;
-        params.BOTTOM_HULL_MAX = 2000; params.APPERANCE_FACE_SUPP = 3; params.overhang_angle = 60.f;
-        params.use_low_angle_face = true; params.min_volume = false; params.parallel = true;
-        // orient() calls both unconditionally, as Orca's job always sets them.
-        params.progressind = [](unsigned, std::string) {};
-        params.stopcondition = [] { return false; };
-        orientation::orient(selected, unselected, params);
-        for (orientation::OrientMesh &om : selected)
-            om.apply();
-    } catch (const std::exception &e) {
-        throw_java(env, e.what());
-    }
-}
 
 
 } // extern "C"

@@ -227,7 +227,7 @@ class MainActivity : ComponentActivity() {
     private fun handleViewIntent(intent: Intent?) {
         val uri = intent?.data?.takeIf { intent.action == Intent.ACTION_VIEW } ?: return
         // Into Recent projects when the sending app lets the permission last (most file managers do not: then skipped).
-        confirmClose { rememberRecent(uri); load { copyToCache(uri) } }
+        confirmClose { recent.remember(uri); load { copyToCache(uri) } }
     }
 
     override fun onResume() { super.onResume(); view.onResume() }
@@ -237,12 +237,16 @@ class MainActivity : ComponentActivity() {
 
     // ---- backup (Orca's "Backup" preference: the project saved every 10 s while it has unsaved changes) ----
 
-    private val backupFile by lazy { File(filesDir, "backup/project.3mf") }
+    private val backupFile by lazy { ProjectBackup(filesDir) }
     private var restoreQuestion by mutableStateOf(false)
     private var backedUp = "" // the change state last backed up or saved
 
-    /** What the backup would hold: changes to the objects, the settings or the filaments make it differ. */
-    private fun backupState() = "${scene.editRevision}/$settingsRevision/${filaments.hashCode()}/$modelName"
+    /**
+     * What the backup would hold: the model's change state from the undo stack (undone back to the saved state, it is
+     * the saved one again, as Orca), the settings and the filaments.
+     * shortcut: settings changes are counted, not compared, so a setting changed and changed back still counts.
+     */
+    private fun backupState() = "${Native.modelGeneration()}/$settingsRevision/${filaments.hashCode()}/$modelName"
 
     /**
      * Orca's backup (export_3mf with SaveStrategy::Backup) when the project changed since. An empty plate writes none and
@@ -254,15 +258,7 @@ class MainActivity : ComponentActivity() {
         if (state == backedUp) return
         backedUp = state
         val name = modelName
-        lifecycleScope.launch(Dispatchers.IO) {
-            runCatching {
-                backupFile.parentFile!!.mkdirs()
-                val tmp = File(backupFile.parentFile, "project.tmp")
-                Native.saveProject(tmp.path, emptyArray())
-                File(backupFile.parentFile, "name").writeText(name)
-                tmp.renameTo(backupFile) // whole or not at all, if the app dies while writing
-            }
-        }
+        lifecycleScope.launch(Dispatchers.IO) { runCatching { backupFile.write(name) } }
     }
 
     /** A project just opened or saved has nothing to restore, and no unsaved changes. */
@@ -727,66 +723,17 @@ class MainActivity : ComponentActivity() {
     private var calibrationDialog by mutableStateOf(false)
     private var recentDialog by mutableStateOf(false)
     private var overwriteQuestion by mutableStateOf<Pair<String, kotlinx.coroutines.CompletableDeferred<Int>>?>(null)
-    private var recentRevision by mutableIntStateOf(0) // the recent list changed: Home reads it again
+    // ---- recent projects (Orca's File > Recent projects; the list itself is RecentProjects) ----
 
-    // ---- recent projects (Orca's File > Recent projects: the last 3MF projects opened or saved) ----
-
-    /** "uri\tname", newest first. */
-    private fun recentProjects(): List<Pair<Uri, String>> =
-        prefs.getString("recent_projects", "").orEmpty().lines().filter { '\t' in it }
-            .map { Uri.parse(it.substringBefore('\t')) to it.substringAfter('\t') }
-
-    private fun setRecentProjects(list: List<Pair<Uri, String>>) =
-        prefs.edit().putString("recent_projects", list.joinToString("\n") { "${it.first}\t${it.second}" }).apply()
+    private val recent by lazy { RecentProjects(this, prefs) }
 
     /** Opens a recent project; one that was moved or deleted since, or whose permission is gone, leaves the list. */
     private fun openRecent(uri: Uri, name: String) {
         load(asProject = true) { runCatching { copyToCache(uri) }.getOrElse {
-            setRecentProjects(recentProjects().filter { it.first != uri })
-            recentRevision++
+            recent.forget(uri)
             throw IllegalStateException("$name is no longer available")
         } }
-        rememberRecent(uri)
-    }
-
-    /**
-     * Orca's recent project picture: the first plate's thumbnail it stores in the 3MF (Metadata/plate_1.png). Taken out
-     * once into the cache (an empty file when the project has none). ZipFile, not ZipInputStream: Orca stores the
-     * pictures uncompressed with a trailing data descriptor, which ZipInputStream refuses, and ZipFile needs a file.
-     */
-    private fun projectThumbnail(uri: Uri): android.graphics.Bitmap? = runCatching {
-        val png = thumbnailCache(uri)
-        if (!png.exists()) {
-            png.parentFile!!.mkdirs()
-            val tmp = File.createTempFile("project", ".3mf", png.parentFile) // the cards load at the same time
-            contentResolver.openInputStream(uri)!!.use { input -> tmp.outputStream().use { input.copyTo(it) } }
-            try {
-                java.util.zip.ZipFile(tmp).use { z ->
-                    val bytes = z.getEntry("Metadata/plate_1.png")?.let { e -> z.getInputStream(e).use { it.readBytes() } }
-                    png.writeBytes(bytes ?: ByteArray(0))
-                }
-            } finally { tmp.delete() }
-        }
-        if (png.length() == 0L) null else android.graphics.BitmapFactory.decodeFile(png.path)
-    }.getOrNull()
-
-    private fun thumbnailCache(uri: Uri) = File(cacheDir, "recent/${uri.toString().hashCode().toUInt()}.png")
-
-    /** Keeps a project document to reopen later: Android's lasting read permission, then first in the list (at most 10). */
-    private fun rememberRecent(uri: Uri, write: Boolean = false) {
-        val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0) else null
-        } ?: return
-        if (!name.endsWith(".3mf", true)) return
-        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or (if (write) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
-        if (runCatching { contentResolver.takePersistableUriPermission(uri, flags) }.isFailure) return
-        thumbnailCache(uri).delete() // opened or saved again: its picture may have changed
-        val list = (listOf(uri to name) + recentProjects().filter { it.first != uri }).take(10)
-        // Documents that fell off the list give their permission back (Android caps how many an app keeps).
-        recentProjects().filter { old -> list.none { it.first == old.first } }
-            .forEach { runCatching { contentResolver.releasePersistableUriPermission(it.first, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
-        setRecentProjects(list)
-        recentRevision++
+        recent.remember(uri)
     }
 
     /** Starts an Orca calibration test: a new project with its model and Orca's settings for it. */
@@ -1278,7 +1225,7 @@ class MainActivity : ComponentActivity() {
                     contentResolver.openOutputStream(uri)!!.use { out -> tmp.inputStream().use { it.copyTo(out) } }
                     tmp.delete()
                     withContext(Dispatchers.Main) {
-                        rememberRecent(uri, write = true); projectOpened()
+                        recent.remember(uri, write = true); projectOpened()
                         afterProjectSave?.let { afterProjectSave = null; it() }
                     }
                     "Saved project $modelName.3mf"
@@ -1377,14 +1324,14 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun AppShell() {
         val openDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null) { rememberRecent(uri); load { copyToCache(uri) } }
+            if (uri != null) { recent.remember(uri); load { copyToCache(uri) } }
         }
         val saveDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/x.gcode")) { uri ->
             if (uri != null) exportGcode(uri)
         }
         openFile = { openDocument.launch(arrayOf("*/*")) }
         val openProjectDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null) { rememberRecent(uri); load(asProject = true) { copyToCache(uri) } }
+            if (uri != null) { recent.remember(uri); load(asProject = true) { copyToCache(uri) } }
         }
         openProject = { openProjectDocument.launch(arrayOf("*/*")) }
         val saveAllTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -1449,11 +1396,11 @@ class MainActivity : ComponentActivity() {
             text = { Text("Previously unsaved items have been detected. Do you want to restore them?") },
             confirmButton = { TextButton(onClick = {
                 restoreQuestion = false
-                val name = runCatching { File(backupFile.parentFile, "name").readText() }.getOrNull()?.ifBlank { null } ?: "plate"
+                val name = backupFile.name()
                 // Under its own name, so the plate keeps it; the backup stays until the project is saved.
                 // Backed up again at the next tick; unsaved until saved.
                 load(asProject = true, then = { backedUp = ""; savedState = "" }) {
-                    File(cacheDir, "$name.3mf").also { backupFile.copyTo(it, overwrite = true) }
+                    File(cacheDir, "$name.3mf").also { backupFile.file.copyTo(it, overwrite = true) }
                 }
             }) { Text("Yes") } },
             dismissButton = { TextButton(onClick = { restoreQuestion = false; backupFile.delete() }) { Text("No") } })
@@ -1652,7 +1599,7 @@ class MainActivity : ComponentActivity() {
     /** Orca's Home page: New project, Open project and the recent projects with their pictures. Shown at launch. */
     @Composable
     private fun HomePage() {
-        val recent = remember(recentRevision) { recentProjects() }
+        val recentList = remember(recent.revision) { recent.list() }
         Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.widthIn(max = 640.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1667,18 +1614,15 @@ class MainActivity : ComponentActivity() {
             if (status.startsWith("Failed") || status.endsWith("no longer available")) Text(status, color = MaterialTheme.colorScheme.error)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Recent projects", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                if (recent.isNotEmpty()) TextButton(onClick = {
-                    recent.forEach { runCatching { contentResolver.releasePersistableUriPermission(it.first, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
-                    setRecentProjects(emptyList()); recentRevision++
-                }) { Text("Clear") }
+                if (recentList.isNotEmpty()) TextButton(onClick = { recent.clear() }) { Text("Clear") }
             }
-            if (recent.isEmpty()) Text("Projects you open or save show here.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (recentList.isEmpty()) Text("Projects you open or save show here.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             androidx.compose.foundation.lazy.grid.LazyVerticalGrid(androidx.compose.foundation.lazy.grid.GridCells.Adaptive(150.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(recent.size) { i ->
-                    val (uri, name) = recent[i]
+                items(recentList.size) { i ->
+                    val (uri, name) = recentList[i]
                     val thumb by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, uri) {
-                        value = withContext(Dispatchers.IO) { projectThumbnail(uri)?.asImageBitmap() }
+                        value = withContext(Dispatchers.IO) { recent.thumbnail(uri)?.asImageBitmap() }
                     }
                     Card(onClick = { if (!busy) confirmClose { openRecent(uri, name) } }) {
                         Box(Modifier.fillMaxWidth().height(150.dp).background(MaterialTheme.colorScheme.surfaceContainerHighest),
@@ -1709,7 +1653,7 @@ class MainActivity : ComponentActivity() {
                     open = false; Native.deleteAll(); scene.clearMeasure(); scene.reload()
                 })
                 DropdownMenuItem(text = { Text("Open…") }, onClick = { open = false; confirmClose { openFile() } })
-                DropdownMenuItem(text = { Text("Recent projects…") }, enabled = recentProjects().isNotEmpty(),
+                DropdownMenuItem(text = { Text("Recent projects…") }, enabled = recent.list().isNotEmpty(),
                     onClick = { open = false; recentDialog = true })
                 DropdownMenuItem(text = { Text("Save project…") }, enabled = scene.objectCount > 0, onClick = { open = false; saveProjectFile() })
                 DropdownMenuItem(text = { Text("Export all objects as STL…") }, enabled = scene.objectCount > 0, onClick = { open = false; exportStlFile(-1, false) })
@@ -1733,7 +1677,7 @@ class MainActivity : ComponentActivity() {
                 } })
         }
         if (recentDialog) {
-            var list by remember { mutableStateOf(recentProjects()) }
+            var list by remember { mutableStateOf(recent.list()) }
             androidx.compose.material3.AlertDialog(onDismissRequest = { recentDialog = false }, title = { Text("Recent projects") },
                 text = {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -1744,8 +1688,7 @@ class MainActivity : ComponentActivity() {
                 },
                 confirmButton = { TextButton(onClick = { recentDialog = false }) { Text("Close") } },
                 dismissButton = { TextButton(onClick = {
-                    list.forEach { runCatching { contentResolver.releasePersistableUriPermission(it.first, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
-                    setRecentProjects(emptyList()); list = emptyList(); recentDialog = false; recentRevision++
+                    recent.clear(); list = emptyList(); recentDialog = false
                 }) { Text("Clear") } })
         }
         if (calibrationDialog) CalibrationDialog(onDismiss = { calibrationDialog = false },

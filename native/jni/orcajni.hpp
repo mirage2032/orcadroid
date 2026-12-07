@@ -69,7 +69,11 @@ extern Slic3r::PresetBundle *g_toggle_bundle; // config_toggles.cpp
 extern std::mutex g_mutex;
 extern Model g_model;
 // An undo step: the model and the prime towers' places (Orca's stack records "Move wipe tower" too).
-struct Snapshot { Model model; std::vector<std::optional<Vec2d>> towers; };
+struct Snapshot { Model model; std::vector<std::optional<Vec2d>> towers; long generation; };
+// The model's change state, as Orca's ProjectDirtyStateManager reads it from the undo stack: every edit takes a new
+// one, undo and redo bring the snapshot's back, so a project undone to where it was saved is clean again.
+extern long g_generation;
+void touch_model(); // a change outside the undo stack (plate count, plate settings, a calibration project)
 extern std::deque<Snapshot> g_undo, g_redo;
 extern Calib_Params g_calib;
 extern bool g_batch;
@@ -78,13 +82,40 @@ extern int g_progress;
 extern std::string g_progress_text;
 extern Print *g_active_print;
 extern std::unique_ptr<PresetBundle> g_bundle;
+// ---- Plates: Orca's PartPlateList. Everything kept per plate is in one Plate, so adding, deleting or resetting plates
+// is one vector operation. Guarded by g_mutex.
+struct Plate {
+    // Orca's plate settings (PartPlate::m_config: curr_bed_type, print_sequence, spiral_mode; unset = as the process).
+    DynamicPrintConfig config;
+    std::string name;
+    // Prime tower position (plate-local mm), once dragged or loaded from a project; unset = Orca's default corner.
+    // Orca keeps these as the project's wipe_tower_x/y lists. In the undo snapshots, as Orca's stack records "Move
+    // wipe tower".
+    std::optional<Vec2d> tower;
+    // The Print kept between slices, as Orca's BackgroundSlicingProcess keeps one per plate: Print::apply then
+    // invalidates only the steps a change touches. Shared so a slice still running keeps it when the plate is deleted.
+    std::shared_ptr<Print> print;
+    // The last slice, for the preview when the plate is shown again (Orca keeps a result per PartPlate).
+    std::shared_ptr<GCodeProcessorResult> result;
+    std::vector<std::string> result_colours;
+};
+// The prime tower's place and size on a plate (plate-local mm).
+struct TowerBox { double x = 0., y = 0., w = 0., d = 0., h = 0.; };
 // Defined inside the files' extern "C" blocks, so C linkage.
 extern "C" {
-extern int g_plate_count;
+// ---- plates.cpp
+extern std::vector<Plate> g_plates;
+std::vector<std::optional<Vec2d>> tower_positions(); // for the undo snapshots
+void drop_slices(); // every plate's slicing data, for another model or a new project
+void set_plate_count(int count);
+TowerBox wipe_tower_box(const DynamicPrintConfig &config, int plate);
+bool has_wipe_tower(const DynamicPrintConfig &config);
+void store_wipe_tower_positions(); // the towers into Orca's project wipe_tower_x/y, before saving and slicing
+int plate_count();
 extern int g_current_plate;
 extern size_t g_edit_filament; // presets.cpp: the filament slot whose preset the settings edit
 BoundingBoxf bed_box();
-Vec2d plate_origin(const BoundingBoxf &bed, int i, int count = g_plate_count);
+Vec2d plate_origin(const BoundingBoxf &bed, int i, int count = plate_count());
 int plate_of(const BoundingBoxf &bed, const ModelObject &mo, size_t inst = 0);
 void reset_wipe_towers();
 size_t overrides(const ModelConfig &config);

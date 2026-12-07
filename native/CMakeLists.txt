@@ -70,7 +70,7 @@ add_subdirectory(OrcaSlicer/src/libvgcode "${CMAKE_CURRENT_BINARY_DIR}/libvgcode
 target_compile_definitions(libvgcode PRIVATE GLAD_GLES2_USE_SYSTEM_EGL=1)
 
 # The app's JNI library (System.loadLibrary("orcadroid")).
-add_library(orcadroid SHARED jni/orcajni.cpp jni/presets.cpp jni/tools.cpp jni/calib.cpp jni/config_toggles.cpp jni/preview.cpp
+add_library(orcadroid SHARED jni/orcajni.cpp jni/plates.cpp jni/arrange.cpp jni/presets.cpp jni/tools.cpp jni/calib.cpp jni/config_toggles.cpp jni/preview.cpp
     OrcaSlicer/src/slic3r/GUI/LibVGCode/LibVGCodeWrapper.cpp
     OrcaSlicer/src/slic3r/Utils/ASCIIFolding.cpp) # fold_utf8_to_ascii for G-code names, as Plater
 target_include_directories(orcadroid BEFORE PRIVATE jni/shim) # wx-free stand-ins win over Orca's GUI headers
@@ -84,7 +84,3 @@ target_link_libraries(orcadroid PRIVATE libvgcode EGL GLESv3)
 target_link_libraries(orcadroid PRIVATE orca_glue log)
 # 16 KB page-size devices (and Play) require it; NDK r27 still defaults to 4 KB.
 target_link_options(orcadroid PRIVATE "-Wl,-z,max-page-size=16384")
-
-# Device smoke test: load a model, slice with default config, write G-code.
-add_executable(orca_smoke smoke/smoke.cpp)
-target_link_libraries(orca_smoke PRIVATE orca_glue)

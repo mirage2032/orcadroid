@@ -413,6 +413,7 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_cutObject(JNIEnv *env, jclass, 
     } catch (const std::exception &e) {
         // The connectors were already added to the object: put back the model as it was before the cut.
         g_model = std::move(g_undo.back().model);
+        g_generation = g_undo.back().generation;
         g_undo.pop_back();
         throw_java(env, e.what());
         return 0;

@@ -20,6 +20,7 @@ static ModelObject *calib_load(const std::string &file)
             mo->add_instance();
     g_undo.clear();
     g_redo.clear();
+    touch_model();
     g_model = std::move(loaded);
     g_calib = Calib_Params();
     g_model.center_instances_around_point(bed_center() + plate_origin(bed_box(), g_current_plate));

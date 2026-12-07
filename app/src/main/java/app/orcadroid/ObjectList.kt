@@ -41,16 +41,15 @@ private fun volumeKind(type: Int) = when (type) {
 }
 
 fun readObjectList(): List<ListedObject> {
-    val out = mutableListOf<ListedObject>()
-    var volumes = mutableListOf<ListedVolume>()
-    for (row in Native.objectList()) {
-        val f = row.split('\t')
-        if (f[0] == "object") {
-            volumes = mutableListOf()
-            out += ListedObject(f[1], f[2].toInt(), f[3].toInt(), volumes, f.getOrNull(4) != "0", f.getOrNull(5)?.toIntOrNull() ?: 1)
-        } else volumes += ListedVolume(f[1].toInt(), f[2], f[3].toInt(), f.getOrNull(4) == "1", f.getOrNull(5)?.toIntOrNull() ?: 0)
+    val objects = org.json.JSONArray(Native.objectList())
+    return List(objects.length()) { i ->
+        val o = objects.getJSONObject(i)
+        val v = o.getJSONArray("volumes")
+        ListedObject(o.getString("name"), o.getInt("instances"), o.getInt("overrides"), List(v.length()) { j ->
+            val p = v.getJSONObject(j)
+            ListedVolume(p.getInt("type"), p.getString("name"), p.getInt("overrides"), p.getBoolean("emboss"), p.getInt("extruder"))
+        }, o.getBoolean("printable"), o.getInt("extruder"))
     }
-    return out
 }
 
 /**
