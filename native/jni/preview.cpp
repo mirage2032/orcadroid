@@ -64,6 +64,9 @@ void ensure_loaded()
     }
     if (g_pending && g_result) {
         g_pending = false;
+        // A slice again of the same print (after adding a pause...) keeps the layers shown, as Orca's slider does.
+        const size_t old_count = g_loaded ? g_viewer->get_layers_count() : 0;
+        const auto old_range = g_loaded ? g_viewer->get_layers_view_range() : libvgcode::Interval{0, 0};
         g_viewer->reset();
         g_viewer->load(libvgcode::convert(*g_result, g_colors, g_colors, *g_viewer));
         g_loaded = true;
@@ -73,7 +76,10 @@ void ensure_loaded()
         std::lock_guard<std::mutex> cache(g_cache_mutex);
         g_layer_z = std::move(zs);
         // Orca opens the preview on the whole print with every move of the top layer shown.
-        g_viewer->set_layers_view_range(0, uint32_t(g_viewer->get_layers_count() - 1));
+        if (old_count > 0 && old_count == g_viewer->get_layers_count())
+            g_viewer->set_layers_view_range(old_range[0], old_range[1]);
+        else
+            g_viewer->set_layers_view_range(0, uint32_t(g_viewer->get_layers_count() - 1));
     }
 }
 
@@ -200,6 +206,15 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewSetViewType(JNIEnv *, jc
     std::lock_guard<std::mutex> lock(g_preview_mutex);
     if (g_viewer && type >= 0 && type < int(libvgcode::EViewType::COUNT))
         g_viewer->set_view_type(libvgcode::EViewType(type));
+}
+
+// Every layer's height in mm, bottom first (empty until a slice is shown).
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_previewLayerZs(JNIEnv *env, jclass)
+{
+    std::lock_guard<std::mutex> cache(g_cache_mutex);
+    jfloatArray arr = env->NewFloatArray(jsize(g_layer_z.size()));
+    env->SetFloatArrayRegion(arr, 0, jsize(g_layer_z.size()), g_layer_z.data());
+    return arr;
 }
 
 // Height of layer i in mm.

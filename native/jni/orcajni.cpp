@@ -418,6 +418,44 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_bed(JNIEnv *env, jclass)
     return arr;
 }
 
+// Orca's layer slider ticks on the current plate (Model::plates_custom_gcodes): one "type\tprint_z" per item, type
+// a CustomGCode::Type (0 colour change, 1 pause, 2 tool change, 3 template, 4 custom), by height.
+JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_layerGcodes(JNIEnv *env, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<std::string> out;
+    if (auto it = g_model.plates_custom_gcodes.find(g_current_plate); it != g_model.plates_custom_gcodes.end())
+        for (const CustomGCode::Item &item : it->second.gcodes)
+            out.push_back(std::to_string(int(item.type)) + '\t' + float_to_string_decimal_point(item.print_z, 3));
+    return to_java(env, out);
+}
+
+// IMSlider's "Add Pause" (on) at the layer printed at print_z, or deleting the tick there (off, any type), on the
+// current plate. One undo step. False when nothing changed: adding where a tick already is, as Orca.
+JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_setLayerPause(JNIEnv *, jclass, jfloat z, jboolean on)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<CustomGCode::Item> &items = g_model.plates_custom_gcodes[g_current_plate].gcodes;
+    auto at = std::find_if(items.begin(), items.end(), [z](const CustomGCode::Item &i) { return std::abs(i.print_z - z) < 1e-4; });
+    if (on == (at != items.end()))
+        return JNI_FALSE;
+    push_undo(); // copies the model: items stays g_model's
+    if (on) {
+        // TickCodeInfo::add_tick: no message (BBS), the first extruder (add_code_as_tick on one extruder).
+        items.push_back(CustomGCode::Item{double(z), CustomGCode::PausePrint, 1, "", ""});
+        std::sort(items.begin(), items.end());
+    } else
+        items.erase(at);
+    return JNI_TRUE;
+}
+
+// The printer's pause G-code (machine_pause_gcode), which a pause inserts; empty, the printer does not stop.
+JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_pauseGcode(JNIEnv *env, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return env->NewStringUTF(g_bundle ? current_config().opt_string("machine_pause_gcode").c_str() : "");
+}
+
 // The plate's texture file (a maker's logo), as Plater::set_bed_shape picks it: the printer's bed_custom_texture, else
 // its model's bed_texture; "" for none or a file update_logo_texture_filename would refuse. Orca's own printers show
 // bed type textures instead (render_bedtype_logo). shortcut: those are not drawn.
@@ -940,6 +978,7 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
                 throw std::runtime_error("Nothing to slice on this plate");
             print.set_plate_origin(Vec3d(o.x(), o.y(), 0.));
             print.set_plate_index(g_current_plate); // Orca's messages name the plate ("Plate %d: ...")
+            g_model.curr_plate_index = g_current_plate; // whose layer G-codes (pauses...) the print takes, as Orca's
             print.set_calib_params(g_calib);
             pa_pattern_gcode(config);
             // As BackgroundSlicingProcess::process_fff: Bambu printers skip checks and take Bambu-only G-code paths.

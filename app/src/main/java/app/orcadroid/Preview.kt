@@ -39,6 +39,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -105,7 +107,7 @@ fun formatTime(seconds: Float): String {
  * show the new value at once and the polling below picks up what the viewer made of it.
  */
 @Composable
-fun PreviewOverlay(stale: Boolean, onGl: (() -> Unit) -> Unit) {
+fun PreviewOverlay(stale: Boolean, onTicksChanged: () -> Unit, onCardHeight: (Int) -> Unit, onGl: (() -> Unit) -> Unit) {
     var state by remember { mutableStateOf(PreviewState.read()) }
     val viewTypes = viewTypes(androidx.compose.ui.platform.LocalContext.current)
     var legend by remember { mutableStateOf(emptyList<List<String>>()) }
@@ -130,7 +132,22 @@ fun PreviewOverlay(stale: Boolean, onGl: (() -> Unit) -> Unit) {
             delay(150)
         }
     }
-    Box(Modifier.fillMaxSize()) {
+    var boxH by remember { mutableStateOf(0) }
+    Box(Modifier.fillMaxSize().onSizeChanged { boxH = it.height }) {
+        // Bottom: the moves of the top layer, then the card (kept while the plate slices again, so it stays open).
+        val setLayers = { lo: Int, hi: Int -> state = state.copy(low = lo, high = hi); onGl { Native.previewSetLayers(lo, hi) } }
+        var bottomH by remember { mutableStateOf(0) }
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().zIndex(1f).onSizeChanged { bottomH = it.height }) {
+            if (!stale && state.movesLast > state.movesFirst) Slider(
+                value = state.moveShown.toFloat().coerceIn(state.movesFirst.toFloat(), state.movesLast.toFloat()),
+                onValueChange = { v -> state = state.copy(moveShown = v.toInt()); onGl { Native.previewSetMove(v.toInt()) } },
+                valueRange = state.movesFirst.toFloat()..state.movesLast.toFloat(),
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 72.dp),
+            )
+            if (state.layers > 0) PreviewCard(state, !stale, setLayers, onTicksChanged,
+                Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 8.dp).onSizeChanged { onCardHeight(it.height) })
+            else androidx.compose.runtime.SideEffect { onCardHeight(0) }
+        }
         if (stale || state.layers == 0) {
             Surface(Modifier.align(Alignment.Center), shape = RoundedCornerShape(8.dp), tonalElevation = 2.dp) {
                 Text(when {
@@ -188,28 +205,21 @@ fun PreviewOverlay(stale: Boolean, onGl: (() -> Unit) -> Unit) {
         }
         // Layer range (right), labelled with the top layer and its height like Orca's slider.
         val last = (state.layers - 1).coerceAtLeast(1)
-        Column(Modifier.align(Alignment.CenterEnd).padding(end = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        // Centred in the space the moves slider and the card leave above them.
+        val bottomDp = with(androidx.compose.ui.platform.LocalDensity.current) { bottomH.toDp() }
+        Column(Modifier.align(Alignment.CenterEnd).padding(end = 4.dp, bottom = bottomDp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text("${state.high + 1}\n${String.format(Locale.US, "%.2f", Native.previewLayerZ(state.high))}",
                 style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), RoundedCornerShape(4.dp)).padding(4.dp))
             RangeSlider(
                 value = state.low.toFloat()..state.high.toFloat(),
-                onValueChange = { r ->
-                    val lo = r.start.toInt(); val hi = r.endInclusive.toInt()
-                    state = state.copy(low = lo, high = hi)
-                    onGl { Native.previewSetLayers(lo, hi) }
-                },
+                onValueChange = { r -> setLayers(r.start.toInt(), r.endInclusive.toInt()) },
                 valueRange = 0f..last.toFloat(),
-                modifier = Modifier.vertical().width(360.dp),
+                // At most 360 dp, shorter when the open card leaves less (its labels and the legend take ~170 dp).
+                modifier = Modifier.vertical().width(with(androidx.compose.ui.platform.LocalDensity.current) {
+                    (boxH - bottomH).toDp() - 170.dp }.coerceIn(120.dp, 360.dp)),
             )
             Text("${state.low + 1}", style = MaterialTheme.typography.labelSmall)
         }
-        // Moves within the top layer (bottom).
-        if (state.movesLast > state.movesFirst) Slider(
-            value = state.moveShown.toFloat().coerceIn(state.movesFirst.toFloat(), state.movesLast.toFloat()),
-            onValueChange = { v -> state = state.copy(moveShown = v.toInt()); onGl { Native.previewSetMove(v.toInt()) } },
-            valueRange = state.movesFirst.toFloat()..state.movesLast.toFloat(),
-            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 16.dp, end = 72.dp, bottom = 8.dp),
-        )
     }
 }

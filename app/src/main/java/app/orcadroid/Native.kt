@@ -78,6 +78,14 @@ object Native {
 
     /** "layers\tlow\thigh\tmoves first\tmoves last\tmove shown\tview type\tseconds\terror"; layers 0 before data loads. */
     @JvmStatic external fun previewState(): String
+    /** Every layer's height (mm) in the preview, bottom first. */
+    @JvmStatic external fun previewLayerZs(): FloatArray
+    /** The current plate's layer G-codes (Orca's slider ticks): "type\tprint_z", type 0 colour change, 1 pause, 2 tool change, 3 template, 4 custom. */
+    @JvmStatic external fun layerGcodes(): Array<String>
+    /** Adds a pause at the layer printed at [z] ([on]) or deletes the layer G-code there; false when nothing changed. */
+    @JvmStatic external fun setLayerPause(z: Float, on: Boolean): Boolean
+    /** The printer's pause G-code; empty means a pause does not stop the printer. */
+    @JvmStatic external fun pauseGcode(): String
 
     @JvmStatic external fun previewSetLayers(low: Int, high: Int)
 

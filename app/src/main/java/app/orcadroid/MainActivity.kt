@@ -1275,6 +1275,7 @@ class MainActivity : ComponentActivity() {
             // The camera centres on the part of the view the rail and the tool card leave free.
             var railW by remember { mutableIntStateOf(0) }
             var cardH by remember { mutableIntStateOf(0) }
+            var previewCardH by remember { mutableIntStateOf(0) }
             val density = androidx.compose.ui.platform.LocalDensity.current
             val pad = with(density) { 8.dp.toPx() }
             val prepare = tab == TAB_PREPARE
@@ -1284,7 +1285,7 @@ class MainActivity : ComponentActivity() {
             val right by androidx.compose.animation.core.animateFloatAsState(
                 if (prepare) railW + pad else if (previewing) sliders else 0f, label = "insetRight")
             val bottom by androidx.compose.animation.core.animateFloatAsState(
-                if (prepare && scene.pose != null) cardH + pad else if (previewing) sliders else 0f, label = "insetBottom")
+                if (prepare && scene.pose != null) cardH + pad else if (previewing) sliders + previewCardH else 0f, label = "insetBottom")
             val insets = right to bottom
             val dark = androidx.compose.foundation.isSystemInDarkTheme()
             androidx.compose.runtime.SideEffect {
@@ -1294,7 +1295,8 @@ class MainActivity : ComponentActivity() {
             }
             Box(Modifier.fillMaxSize()) {
                 viewport()
-                if (tab == TAB_PREVIEW) PreviewOverlay(!previewing) { action -> view.queueEvent { action(); view.requestRender() } }
+                if (tab == TAB_PREVIEW) PreviewOverlay(!previewing, onTicksChanged = { scene.changed(); slice() }, onCardHeight = { previewCardH = it }) { action ->
+                    view.queueEvent { action(); view.requestRender() } }
                 if (tab == TAB_PREPARE && (scene.objectCount > 0 || scene.undoSteps.first > 0)) PlateBar()
                 emptyMenuAt?.let { at ->
                     Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(at.x.toInt(), at.y.toInt()) }.size(1.dp)) {
@@ -1307,7 +1309,7 @@ class MainActivity : ComponentActivity() {
                     .onSizeChanged { railW = it.width })
                 // Left of the rail, so the two never overlap.
                 Column(Modifier.align(Alignment.BottomStart).widthIn(max = 560.dp).padding(start = 8.dp, top = 8.dp, bottom = 8.dp,
-                    end = if (tab == TAB_PREPARE) with(LocalDensity.current) { railW.toDp() } + 12.dp else 8.dp).padding(bottom = if (tab == TAB_PREVIEW) 56.dp else 0.dp), // above the moves slider
+                    end = if (tab == TAB_PREPARE) with(LocalDensity.current) { railW.toDp() } + 12.dp else 8.dp).padding(bottom = if (tab == TAB_PREVIEW) 56.dp + with(LocalDensity.current) { previewCardH.toDp() } else 0.dp), // above the moves slider and card
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Notices()
                     if (!wide) StatusBubble(Modifier)
