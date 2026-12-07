@@ -1,5 +1,6 @@
 package app.orcadroid
 
+import androidx.compose.ui.graphics.asImageBitmap
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.net.Uri
@@ -137,7 +138,7 @@ class MainActivity : ComponentActivity() {
     private var stlObject = -1
     private var copied = -1 // object index remembered by Ctrl+C
     /** Prepare, Preview or Device (Orca's top tabs). */
-    private var tab by mutableIntStateOf(TAB_PREPARE)
+    private var tab by mutableIntStateOf(TAB_HOME) // Orca opens on its Home page
     // Orca's Collapse sidebar (Shift+Tab, or the button at the sidebar's edge): the 3D view takes the whole width.
     // Kept across runs, as Orca's app config keeps the collapsed sidebar.
     private var sidebarOpen by mutableStateOf(true)
@@ -501,6 +502,7 @@ class MainActivity : ComponentActivity() {
             }
             if (project) refreshPresets()
             scene.reload()
+            if (tab == TAB_HOME && scene.objectCount > 0) tab = TAB_PREPARE
             busy = false
             then?.invoke()
         }
@@ -656,6 +658,7 @@ class MainActivity : ComponentActivity() {
 
     private var calibrationDialog by mutableStateOf(false)
     private var recentDialog by mutableStateOf(false)
+    private var recentRevision by mutableIntStateOf(0) // the recent list changed: Home reads it again
 
     // ---- recent projects (Orca's File > Recent projects: the last 3MF projects opened or saved) ----
 
@@ -667,6 +670,39 @@ class MainActivity : ComponentActivity() {
     private fun setRecentProjects(list: List<Pair<Uri, String>>) =
         prefs.edit().putString("recent_projects", list.joinToString("\n") { "${it.first}\t${it.second}" }).apply()
 
+    /** Opens a recent project; one that was moved or deleted since, or whose permission is gone, leaves the list. */
+    private fun openRecent(uri: Uri, name: String) {
+        load { runCatching { copyToCache(uri) }.getOrElse {
+            setRecentProjects(recentProjects().filter { it.first != uri })
+            recentRevision++
+            throw IllegalStateException("$name is no longer available")
+        } }
+        rememberRecent(uri)
+    }
+
+    /**
+     * Orca's recent project picture: the first plate's thumbnail it stores in the 3MF (Metadata/plate_1.png). Taken out
+     * once into the cache (an empty file when the project has none). ZipFile, not ZipInputStream: Orca stores the
+     * pictures uncompressed with a trailing data descriptor, which ZipInputStream refuses, and ZipFile needs a file.
+     */
+    private fun projectThumbnail(uri: Uri): android.graphics.Bitmap? = runCatching {
+        val png = thumbnailCache(uri)
+        if (!png.exists()) {
+            png.parentFile!!.mkdirs()
+            val tmp = File.createTempFile("project", ".3mf", png.parentFile) // the cards load at the same time
+            contentResolver.openInputStream(uri)!!.use { input -> tmp.outputStream().use { input.copyTo(it) } }
+            try {
+                java.util.zip.ZipFile(tmp).use { z ->
+                    val bytes = z.getEntry("Metadata/plate_1.png")?.let { e -> z.getInputStream(e).use { it.readBytes() } }
+                    png.writeBytes(bytes ?: ByteArray(0))
+                }
+            } finally { tmp.delete() }
+        }
+        if (png.length() == 0L) null else android.graphics.BitmapFactory.decodeFile(png.path)
+    }.getOrNull()
+
+    private fun thumbnailCache(uri: Uri) = File(cacheDir, "recent/${uri.toString().hashCode().toUInt()}.png")
+
     /** Keeps a project document to reopen later: Android's lasting read permission, then first in the list (at most 10). */
     private fun rememberRecent(uri: Uri, write: Boolean = false) {
         val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
@@ -675,11 +711,13 @@ class MainActivity : ComponentActivity() {
         if (!name.endsWith(".3mf", true)) return
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or (if (write) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
         if (runCatching { contentResolver.takePersistableUriPermission(uri, flags) }.isFailure) return
+        thumbnailCache(uri).delete() // opened or saved again: its picture may have changed
         val list = (listOf(uri to name) + recentProjects().filter { it.first != uri }).take(10)
         // Documents that fell off the list give their permission back (Android caps how many an app keeps).
         recentProjects().filter { old -> list.none { it.first == old.first } }
             .forEach { runCatching { contentResolver.releasePersistableUriPermission(it.first, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
         setRecentProjects(list)
+        recentRevision++
     }
 
     /** Starts an Orca calibration test: a new project with its model and Orca's settings for it. */
@@ -1008,16 +1046,32 @@ class MainActivity : ComponentActivity() {
      */
     private suspend fun renderThumbnails() {
         val sizes = runCatching { Native.thumbnailSizes() }.getOrDefault(IntArray(0))
-        val images = if (sizes.isEmpty()) emptyList() else {
-            val done = kotlinx.coroutines.CompletableDeferred<List<ByteArray>>()
-            val hex = runCatching { Native.filamentColour() }.getOrDefault("")
-            val rgb = Regex("#([0-9A-Fa-f]{6})").find(hex)?.groupValues?.get(1)?.toInt(16)
-            val color = rgb?.let { v -> floatArrayOf((v shr 16 and 255) / 255f, (v shr 8 and 255) / 255f, (v and 255) / 255f) }
-                ?: floatArrayOf(0.95f, 0.55f, 0.15f)
-            view.queueEvent { done.complete(runCatching { scene.renderer.renderThumbnails(sizes, color) }.getOrDefault(emptyList())) }
-            kotlinx.coroutines.withTimeoutOrNull(5000) { done.await() } ?: emptyList()
-        }
+        val images = if (sizes.isEmpty()) emptyList() else onGlThread { scene.renderer.renderThumbnails(sizes, thumbnailColour()) } ?: emptyList()
         Native.setThumbnails(sizes, images.toTypedArray())
+    }
+
+    /** Orca's project pictures (THUMBNAIL_SIZE_3MF): each plate at 512x512; an empty array for a plate with no object. */
+    private suspend fun plateThumbnails(): Array<ByteArray> {
+        val colour = thumbnailColour()
+        val plates = scene.plateCount
+        return (onGlThread { (0 until plates).map { scene.renderer.renderThumbnails(intArrayOf(512, 512), colour, it).firstOrNull() ?: ByteArray(0) } }
+            ?: emptyList()).toTypedArray()
+    }
+    private var projectThumbnails = emptyArray<ByteArray>() // rendered when Save project is chosen
+
+    /** The first filament's colour, which thumbnails are drawn in. */
+    private fun thumbnailColour(): FloatArray {
+        val hex = runCatching { Native.filamentColour() }.getOrDefault("")
+        val rgb = Regex("#([0-9A-Fa-f]{6})").find(hex)?.groupValues?.get(1)?.toInt(16)
+        return rgb?.let { v -> floatArrayOf((v shr 16 and 255) / 255f, (v shr 8 and 255) / 255f, (v and 255) / 255f) }
+            ?: floatArrayOf(0.95f, 0.55f, 0.15f)
+    }
+
+    /** Runs [block] on the GL thread; null when it fails or no GL thread answers within 5 s. */
+    private suspend fun <T> onGlThread(block: () -> T): T? {
+        val done = kotlinx.coroutines.CompletableDeferred<T?>()
+        view.queueEvent { done.complete(runCatching(block).getOrNull()) }
+        return kotlinx.coroutines.withTimeoutOrNull(5000) { done.await() }
     }
 
     /** Orca's Slice plate, or Slice all ([all]): every plate in turn, the current one last so the preview shows it. */
@@ -1147,10 +1201,11 @@ class MainActivity : ComponentActivity() {
     private fun exportProject(uri: Uri) {
         busy = true
         lifecycleScope.launch {
+            val thumbnails = projectThumbnails
             status = withContext(Dispatchers.IO) {
                 runCatching {
                     val tmp = File(cacheDir, "project.3mf")
-                    Native.saveProject(tmp.path)
+                    Native.saveProject(tmp.path, thumbnails)
                     contentResolver.openOutputStream(uri)!!.use { out -> tmp.inputStream().use { it.copyTo(out) } }
                     tmp.delete()
                     withContext(Dispatchers.Main) { rememberRecent(uri, write = true) }
@@ -1275,7 +1330,8 @@ class MainActivity : ComponentActivity() {
         val saveProjectDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("model/3mf")) { uri ->
             if (uri != null) exportProject(uri)
         }
-        saveProjectFile = { if (!busy && scene.objectCount > 0) saveProjectDocument.launch("$modelName.3mf") }
+        // The plate pictures are rendered before the picker opens: behind it the GL context may be lost (the emulator's is).
+        saveProjectFile = { if (!busy && scene.objectCount > 0) lifecycleScope.launch { projectThumbnails = plateThumbnails(); saveProjectDocument.launch("$modelName.3mf") } }
         val stlDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("model/stl")) { uri ->
             if (uri != null) exportStl(uri, stlObject, false)
         }
@@ -1367,7 +1423,7 @@ class MainActivity : ComponentActivity() {
                     end = if (tab == TAB_PREPARE) with(LocalDensity.current) { railW.toDp() } + 12.dp else 8.dp).padding(bottom = if (tab == TAB_PREVIEW) 56.dp + with(LocalDensity.current) { previewCardH.toDp() } else 0.dp), // above the moves slider and card
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Notices()
-                    if (!wide) StatusBubble(Modifier)
+                    if (!wide && tab != TAB_HOME) StatusBubble(Modifier)
                     if (tab == TAB_PREPARE) ToolCard(Modifier.fillMaxWidth().onSizeChanged { cardH = it.height })
                 }
             }
@@ -1377,12 +1433,13 @@ class MainActivity : ComponentActivity() {
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 // Tabs take the leftover width on phones; File keeps its one line.
-                if (wide && tab != TAB_DEVICE) LineIconButton(if (sidebarOpen) LineIcons.ChevronLeft else LineIcons.ChevronRight,
+                if (wide && tab != TAB_DEVICE && tab != TAB_HOME) LineIconButton(if (sidebarOpen) LineIcons.ChevronLeft else LineIcons.ChevronRight,
                     if (sidebarOpen) "Collapse sidebar" else "Expand sidebar") { toggleSidebar() }
-                PillTabs(listOf("Prepare", "Preview", "Device"), tab, if (wide) Modifier else Modifier.weight(1f), fill = !wide) { tab = it }
+                RoundIconButton("tab_home_active", "Home", selected = tab == TAB_HOME) { tab = TAB_HOME }
+                PillTabs(listOf("Prepare", "Preview", "Device"), if (tab == TAB_HOME) -1 else tab, if (wide) Modifier else Modifier.weight(1f), fill = !wide) { tab = it }
                 if (wide) Spacer(Modifier.weight(1f))
                 FileMenu()
-                if (wide) OutputActions(save, wide = true) // tablets: no bottom strip, the sidebar has settings and objects
+                if (wide && tab != TAB_HOME) OutputActions(save, wide = true) // tablets: no bottom strip, the sidebar has settings and objects
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (wide) Row(Modifier.fillMaxSize()) {
@@ -1397,8 +1454,9 @@ class MainActivity : ComponentActivity() {
                     Box(Modifier.weight(1f).fillMaxHeight()) { canvas() }
                 } else canvas()
                 if (tab == TAB_DEVICE) DeviceTab(printerWebUi.ifBlank { null }?.let(::deviceWebUi) ?: deviceUrl(moonrakerUrl), onSetup = { connectionDialog = true })
+                if (tab == TAB_HOME) HomePage()
             }
-            if (tab != TAB_DEVICE && !wide) BottomBar(save, wide)
+            if (tab != TAB_DEVICE && tab != TAB_HOME && !wide) BottomBar(save, wide)
         }
 
         // Phones: settings and the object list only when asked for, as a sheet the model shows above.
@@ -1478,6 +1536,51 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Orca's Home page: New project, Open project and the recent projects with their pictures. Shown at launch. */
+    @Composable
+    private fun HomePage() {
+        val recent = remember(recentRevision) { recentProjects() }
+        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.widthIn(max = 640.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(enabled = !busy, onClick = {
+                    if (scene.objectCount > 0) { Native.newProject(); modelName = "plate"; scene.clearMeasure(); scene.reload() }
+                    tab = TAB_PREPARE
+                }, modifier = Modifier.weight(1f).height(56.dp)) { Text("New project") }
+                androidx.compose.material3.FilledTonalButton(enabled = !busy, onClick = { openFile() },
+                    modifier = Modifier.weight(1f).height(56.dp)) { Text("Open project") }
+            }
+            if (scene.objectCount > 0) TextButton(onClick = { tab = TAB_PREPARE }) { Text("Back to $modelName") }
+            if (status.startsWith("Failed") || status.endsWith("no longer available")) Text(status, color = MaterialTheme.colorScheme.error)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Recent projects", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                if (recent.isNotEmpty()) TextButton(onClick = {
+                    recent.forEach { runCatching { contentResolver.releasePersistableUriPermission(it.first, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
+                    setRecentProjects(emptyList()); recentRevision++
+                }) { Text("Clear") }
+            }
+            if (recent.isEmpty()) Text("Projects you open or save show here.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            androidx.compose.foundation.lazy.grid.LazyVerticalGrid(androidx.compose.foundation.lazy.grid.GridCells.Adaptive(150.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(recent.size) { i ->
+                    val (uri, name) = recent[i]
+                    val thumb by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, uri) {
+                        value = withContext(Dispatchers.IO) { projectThumbnail(uri)?.asImageBitmap() }
+                    }
+                    Card(onClick = { if (!busy) openRecent(uri, name) }) {
+                        Box(Modifier.fillMaxWidth().height(150.dp).background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                            contentAlignment = Alignment.Center) {
+                            thumb?.let { androidx.compose.foundation.Image(it, null, Modifier.fillMaxSize()) }
+                                ?: Text("3MF", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text(name.removeSuffix(".3mf"), Modifier.padding(8.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
+    }
+
     /** Orca's File menu, the parts that apply here: open a model or project, save the project. */
     @Composable
     private fun FileMenu() {
@@ -1511,22 +1614,14 @@ class MainActivity : ComponentActivity() {
                 text = {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
                         list.forEach { (uri, name) ->
-                            TextButton(onClick = {
-                                recentDialog = false
-                                // A document moved or deleted since, or its permission gone: it leaves the list.
-                                load { runCatching { copyToCache(uri) }.getOrElse {
-                                    setRecentProjects(recentProjects().filter { it.first != uri })
-                                    throw IllegalStateException("$name is no longer available")
-                                } }
-                                rememberRecent(uri)
-                            }, modifier = Modifier.fillMaxWidth()) { Text(name, Modifier.fillMaxWidth(), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            TextButton(onClick = { recentDialog = false; openRecent(uri, name) }, modifier = Modifier.fillMaxWidth()) { Text(name, Modifier.fillMaxWidth(), maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         }
                     }
                 },
                 confirmButton = { TextButton(onClick = { recentDialog = false }) { Text("Close") } },
                 dismissButton = { TextButton(onClick = {
                     list.forEach { runCatching { contentResolver.releasePersistableUriPermission(it.first, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
-                    setRecentProjects(emptyList()); list = emptyList(); recentDialog = false
+                    setRecentProjects(emptyList()); list = emptyList(); recentDialog = false; recentRevision++
                 }) { Text("Clear") } })
         }
         if (calibrationDialog) CalibrationDialog(onDismiss = { calibrationDialog = false },
@@ -1698,6 +1793,7 @@ class MainActivity : ComponentActivity() {
 private const val TAB_PREPARE = 0
 private const val TAB_PREVIEW = 1
 private const val TAB_DEVICE = 2
+private const val TAB_HOME = 3
 private const val SHEET_NONE = 0
 private const val SHEET_SETTINGS = 1
 private const val SHEET_OBJECTS = 2

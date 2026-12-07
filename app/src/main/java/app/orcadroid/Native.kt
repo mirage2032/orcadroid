@@ -125,8 +125,11 @@ object Native {
     /** Orca's toolbar Add: appends the file's objects to the current plate (geometry only), each in a free spot. */
     @JvmStatic external fun addModel(path: String): Int
 
-    /** Saves the plate and the edited settings as an Orca project (.3mf). Throws RuntimeException on failure. */
-    @JvmStatic external fun saveProject(path: String)
+    /**
+     * Saves the plates and the edited settings as an Orca project (.3mf), with each plate's picture: [thumbnails] holds a
+     * 512x512 RGBA image per plate (empty for none), stored as Metadata/plate_N.png. Throws RuntimeException on failure.
+     */
+    @JvmStatic external fun saveProject(path: String, thumbnails: Array<ByteArray>)
 
     /** slice()'s messages the app acts on (orcajni.cpp throws exactly these): stop "Slice all"; skip an empty plate. */
     const val CANCELED = "Canceled"

@@ -378,10 +378,11 @@ class ModelRenderer : GLSurfaceView.Renderer {
      * Orca's G-code thumbnails (GLCanvas3D::render_thumbnail_internal): the current plate's objects seen from Orca's "iso"
      * camera, zoomed to fit, on a transparent background. One RGBA image per (width, height) pair in [sizes], rows bottom
      * first as glReadPixels gives them (what Orca's encoders expect). GL thread only. Empty when the plate has no object.
+     * [plate] defaults to the current one; project saving renders every plate.
      */
-    fun renderThumbnails(sizes: IntArray, color: FloatArray = floatArrayOf(0.95f, 0.55f, 0.15f)): List<ByteArray> {
+    fun renderThumbnails(sizes: IntArray, color: FloatArray = floatArrayOf(0.95f, 0.55f, 0.15f), plate: Int = currentPlate): List<ByteArray> {
         val items = synchronized(lock) {
-            val b = plates.getOrNull(currentPlate) ?: return emptyList()
+            val b = plates.getOrNull(plate) ?: return emptyList()
             objs.filter { o ->
                 val cx = (o.state[16] + o.state[19]) / 2; val cy = (o.state[17] + o.state[20]) / 2
                 o.vbo != 0 && cx >= b[0] && cx <= b[2] && cy >= b[1] && cy <= b[3]

@@ -77,11 +77,11 @@ fun RowScope.BarItem(icon: String, label: String, enabled: Boolean = true, onCli
 
 /** An Orca icon in a round tonal button (File). */
 @Composable
-fun RoundIconButton(icon: String, label: String, enabled: Boolean = true, size: Dp = 44.dp, onClick: () -> Unit) {
-    val ink = MaterialTheme.colorScheme.onSurface
+fun RoundIconButton(icon: String, label: String, enabled: Boolean = true, size: Dp = 44.dp, selected: Boolean = false, onClick: () -> Unit) {
+    val ink = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
     val context = LocalContext.current
     val vector = remember(icon, ink) { SvgIcons.get(context, icon, ink) }
-    Box(Modifier.size(size).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest)
+    Box(Modifier.size(size).clip(CircleShape).background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest)
         .clickable(enabled = enabled, onClick = onClick).semantics { contentDescription = label }.alpha(if (enabled) 1f else 0.4f),
         contentAlignment = Alignment.Center) {
         Icon(vector, null, Modifier.size(size * 0.48f), tint = Color.Unspecified)

@@ -920,12 +920,27 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_deleteAll(JNIEnv *, jclass)
 }
 
 // Saves the plate as an Orca project, as File > Save project (Plater::export_3mf with SplitModel | ShareMesh):
-// one plate with every object, the edited settings and the user presets they use. No thumbnails yet.
-JNIEXPORT void JNICALL Java_app_orcadroid_Native_saveProject(JNIEnv *env, jclass, jstring path)
+// every plate with its objects, the edited settings and the user presets they use, and each plate's picture
+// (Metadata/plate_N.png, rendered by the app at Orca's THUMBNAIL_SIZE_3MF, 512x512). shortcut: no no-light, top or pick
+// pictures (Bambu's device page uses those).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_saveProject(JNIEnv *env, jclass, jstring path, jobjectArray images)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_bundle)
         return throw_java(env, "Pick a printer first");
+    std::vector<ThumbnailData> thumbnails(std::min<jsize>(env->GetArrayLength(images), g_plate_count));
+    std::vector<ThumbnailData *> thumbnail_ptrs;
+    for (jsize k = 0; k < jsize(thumbnails.size()); ++k) {
+        auto img = jbyteArray(env->GetObjectArrayElement(images, k));
+        ThumbnailData &t = thumbnails[k];
+        t.set(512, 512);
+        if (env->GetArrayLength(img) == jsize(t.pixels.size()))
+            env->GetByteArrayRegion(img, 0, jsize(t.pixels.size()), reinterpret_cast<jbyte *>(t.pixels.data()));
+        else
+            t.reset(); // no picture for this plate
+        env->DeleteLocalRef(img);
+        thumbnail_ptrs.push_back(&t);
+    }
     PlateDataPtrs plates;
     try {
         const BoundingBoxf bed = bed_box();
@@ -947,6 +962,7 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_saveProject(JNIEnv *env, jclass
         params.path = to_string(env, path);
         params.model = &g_model;
         params.plate_data_list = plates;
+        params.thumbnail_data = thumbnail_ptrs;
         params.project_presets = g_bundle->get_current_project_embedded_presets();
         params.config = &config;
         params.strategy = SaveStrategy::SplitModel | SaveStrategy::ShareMesh | SaveStrategy::Silence | SaveStrategy::Zip64;
