@@ -3123,6 +3123,88 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_instancesToObjects(JNIEnv *env,
     return count;
 }
 
+// Orca's "Assemble" (ObjectList::merge(true)): the given objects become one "Assembly" object with all their parts,
+// each instance counting as an object of its own as Orca does when all instances are selected. Returns its index.
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_assemble(JNIEnv *env, jclass, jintArray objs)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<jint> idx(env->GetArrayLength(objs));
+    env->GetIntArrayRegion(objs, 0, jsize(idx.size()), idx.data());
+    std::sort(idx.begin(), idx.end());
+    idx.erase(std::unique(idx.begin(), idx.end()), idx.end());
+    if (idx.size() < 2 || idx.front() < 0 || size_t(idx.back()) >= g_model.objects.size()) {
+        throw_java(env, "Select at least two objects");
+        return -1;
+    }
+    push_undo();
+    ModelObject *assembly = g_model.add_object();
+    assembly->name = "Assembly";
+    assembly->add_instance();
+    for (jint oi : idx) {
+        const ModelObject *object = g_model.objects[oi];
+        for (const ModelInstance *inst : object->instances) {
+            const Transform3d &m = inst->get_transformation().get_matrix();
+            for (const ModelVolume *volume : object->volumes) {
+                ModelVolume *v = assembly->add_volume(*volume);
+                v->set_transformation(m * volume->get_matrix());
+                if (object->volumes.size() > 1)
+                    v->config.assign_config(volume->config);
+                if (!v->config.option("extruder"))
+                    if (const ConfigOption *opt = object->config.option("extruder"))
+                        v->config.set_key_value("extruder", new ConfigOptionInt(opt->getInt()));
+            }
+            if (!inst->printable)
+                assembly->printable = assembly->instances[0]->printable = false;
+        }
+        // Object settings: the first object that sets a key wins.
+        for (const std::string &key : object->config.keys())
+            if (!assembly->config.has(key))
+                assembly->config.set_key_value(key, object->config.option(key)->clone());
+        if (!object->auto_drop)
+            assembly->auto_drop = false;
+        for (const auto &range : object->layer_config_ranges)
+            assembly->layer_config_ranges.emplace(range);
+    }
+    assembly->sort_volumes(true);
+    assembly->ensure_on_bed();
+    assembly->center_around_origin();
+    assembly->translate_instances(-assembly->origin_translation);
+    assembly->origin_translation = Vec3d::Zero();
+    assembly->instances[0]->set_assemble_transformation(assembly->instances[0]->get_transformation());
+    for (auto it = idx.rbegin(); it != idx.rend(); ++it)
+        g_model.delete_object(size_t(*it));
+    return jint(g_model.objects.size() - 1);
+}
+
+// Orca's other "Assemble" (ObjectList::merge(false)): an object's parts become one part; part settings are lost.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_mergeParts(JNIEnv *env, jclass, jint obj)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size())
+        return throw_java(env, "Bad object index");
+    ModelObject *mo = g_model.objects[obj];
+    // shortcut: not ModelObject::merge(), which drops each part's own transform (moved parts collapse onto each
+    // other) and folds modifiers in too; here the model parts merge with their transforms, other volumes stay.
+    TriangleMesh mesh;
+    std::vector<size_t> parts;
+    for (size_t i = 0; i < mo->volumes.size(); ++i)
+        if (mo->volumes[i]->is_model_part()) {
+            TriangleMesh m = mo->volumes[i]->mesh();
+            m.transform(mo->volumes[i]->get_matrix());
+            mesh.merge(m);
+            parts.push_back(i);
+        }
+    if (parts.size() < 2)
+        return;
+    push_undo();
+    ModelVolume *merged = mo->add_volume(std::move(mesh));
+    merged->name = mo->name;
+    for (auto it = parts.rbegin(); it != parts.rend(); ++it)
+        mo->delete_volume(*it);
+    mo->sort_volumes(true);
+    mo->invalidate_bounding_box();
+}
+
 // Arranges every object on the bed, as Orca's Arrange (A) with its default settings: auto spacing,
 // no rotation. Mirrors init_arrange_params() and ArrangeJob::process() in slic3r/GUI/Jobs/ArrangeJob.cpp.
 // Returns how many objects could not be placed on any plate.

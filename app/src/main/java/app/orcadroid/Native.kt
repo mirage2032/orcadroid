@@ -335,6 +335,10 @@ object Native {
     @JvmStatic external fun setInstances(obj: Int, count: Int): Int
     /** Orca's Edit > Delete all: the objects go, plates and settings stay. */
     @JvmStatic external fun deleteAll()
+    /** Orca's Assemble: the objects become one multi-part "Assembly" object; returns its index. */
+    @JvmStatic external fun assemble(objs: IntArray): Int
+    /** Orca's Assemble into a single part: the object's parts merge into one. */
+    @JvmStatic external fun mergeParts(obj: Int)
     /** Orca's plate menu: Arrange current plate; returns how many did not fit. */
     @JvmStatic external fun arrangePlate(): Int
     /** Orca's plate menu: Delete all objects on the current plate. */

@@ -65,10 +65,25 @@ fun ObjectList(scene: Scene, enabled: Boolean) {
     // Selected part/modifier of the selected object (Orca selects volumes in its list), -1 for the object itself.
     var volume by remember(scene.selected) { mutableIntStateOf(-1) }
     var error by remember { mutableStateOf<String?>(null) }
+    // Orca's multi-selection (Ctrl+click there): a picking mode with check boxes, for Assemble.
+    var picking by remember { mutableStateOf(false) }
+    var picked by remember(scene.revision, scene.objectCount) { mutableStateOf(emptySet<Int>()) }
     if (objects.isEmpty()) return
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(vertical = 8.dp)) {
-            Text("Objects", Modifier.padding(horizontal = 12.dp, vertical = 4.dp), style = MaterialTheme.typography.titleSmall)
+            Row(Modifier.padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Objects", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                if (picking) {
+                    TextButton(enabled = enabled, onClick = { picked = objects.indices.toSet() }) { Text("Select all") }
+                    TextButton(enabled = enabled && picked.size > 1, onClick = {
+                        error = runCatching { val a = Native.assemble(picked.toIntArray()); picking = false; scene.reload(select = a) }
+                            .exceptionOrNull()?.message
+                    }) { Text("Assemble") }
+                }
+                if (objects.size > 1) TextButton(enabled = enabled, onClick = { picking = !picking; picked = emptySet() }) {
+                    Text(if (picking) "Done" else "Select")
+                }
+            }
             error?.let { Text(it, Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             objects.forEachIndexed { i, o ->
                 val selected = scene.selected == i
@@ -76,15 +91,19 @@ fun ObjectList(scene: Scene, enabled: Boolean) {
                     Modifier.fillMaxWidth()
                         .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = 0f),
                             RoundedCornerShape(6.dp))
-                        .clickable(enabled = enabled) { scene.select(if (selected) -1 else i) }
+                        .clickable(enabled = enabled) {
+                            if (picking) picked = if (i in picked) picked - i else picked + i
+                            else scene.select(if (selected) -1 else i)
+                        }
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (picking) androidx.compose.material3.Checkbox(i in picked, null)
                     Text(o.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (o.instances > 1) Text("×${o.instances}", style = MaterialTheme.typography.labelMedium)
                     if (o.overrides > 0) Text("  ${o.overrides} setting(s)", style = MaterialTheme.typography.labelMedium)
                     if (!o.printable) Text("  not printable", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
-                    if (selected) {
+                    if (selected && !picking) {
                         TextButton(enabled = enabled, onClick = { renaming = i }) { Text("Rename") }
                         AddVolumeMenu(enabled) { type, shape ->
                             error = runCatching { volume = Native.addVolume(i, type, shape); scene.reload(select = i) }.exceptionOrNull()?.message
@@ -109,7 +128,12 @@ fun ObjectList(scene: Scene, enabled: Boolean) {
                         }) { Text("Delete") }
                     }
                 }
-                if (selected) Column(Modifier.padding(start = 24.dp, end = 4.dp)) {
+                // Orca's Assemble for one object's parts: they merge into a single part.
+                if (selected && !picking && o.volumes.count { it.type == 0 } > 1)
+                    TextButton(enabled = enabled, modifier = Modifier.padding(start = 24.dp), onClick = {
+                        error = runCatching { Native.mergeParts(i); volume = -1; scene.reload(select = i) }.exceptionOrNull()?.message
+                    }) { Text("Assemble into a single part") }
+                if (selected && !picking) Column(Modifier.padding(start = 24.dp, end = 4.dp)) {
                     // Parts and modifiers take settings; negative parts and support volumes have none in Orca.
                     val vt = o.volumes.getOrNull(volume)?.type
                     if (vt != null) {
