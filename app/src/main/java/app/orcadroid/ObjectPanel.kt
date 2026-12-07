@@ -68,6 +68,11 @@ fun ObjectPanel(scene: Scene, pose: Pose, modifier: Modifier = Modifier) {
                 SmallButton("From inch", Modifier.weight(1f)) { scene.convertSelected(fromMeter = false) }
                 SmallButton("From meter", Modifier.weight(1f)) { scene.convertSelected(fromMeter = true) }
             }
+            // Orca's + / - on the toolbar: one more or one fewer instance of the object.
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SmallButton("Add instance", Modifier.weight(1f)) { scene.changeInstances(add = true) }
+                SmallButton("Remove instance", Modifier.weight(1f)) { scene.changeInstances(add = false) }
+            }
             note?.let { Text(it, style = androidx.compose.material3.MaterialTheme.typography.bodySmall) }
         }
     }

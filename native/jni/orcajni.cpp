@@ -2246,6 +2246,45 @@ static jfloatArray instance_state(JNIEnv *env, ModelObject &mo)
     return arr;
 }
 
+// Orca's + / - (Plater::increase_instances, decrease_instances): one more instance, offset from the last by 5% of the
+// bed's larger side in X and Y; or the last one removed (never the first). Returns the instance count.
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_changeInstances(JNIEnv *env, jclass, jint obj, jboolean add)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size()) {
+        throw_java(env, "Bad object index");
+        return 0;
+    }
+    ModelObject &mo = *g_model.objects[obj];
+    if (!add && mo.instances.size() < 2)
+        return jint(mo.instances.size());
+    push_undo();
+    if (add) {
+        const ModelInstance &last = *mo.instances.back();
+        const double offset = 0.05 * bed_box().size().maxCoeff();
+        mo.add_instance(last.get_offset() + Vec3d(offset, offset, 0.), last.get_scaling_factor(), last.get_rotation(), last.get_mirror());
+    } else
+        mo.delete_last_instance();
+    mo.invalidate_bounding_box();
+    return jint(mo.instances.size());
+}
+
+// The object's other instances (Orca's copies, "×N" in the object list): their matrices, 16 floats each, column-major.
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_instanceCopies(JNIEnv *env, jclass, jint obj)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<float> out;
+    if (obj >= 0 && size_t(obj) < g_model.objects.size())
+        for (size_t i = 1; i < g_model.objects[obj]->instances.size(); ++i) {
+            const Transform3d &m = g_model.objects[obj]->instances[i]->get_matrix();
+            for (int k = 0; k < 16; ++k)
+                out.push_back(float(m.data()[k]));
+        }
+    jfloatArray arr = env->NewFloatArray(jsize(out.size()));
+    env->SetFloatArrayRegion(arr, 0, jsize(out.size()), out.data());
+    return arr;
+}
+
 // Orca's "Scale to fit" (Selection::scale_to_fit_print_volume): uniform scale so the object fills the build volume
 // of the current plate, centred on it and on the bed. Returns the instance state, like setInstance.
 JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_scaleToFit(JNIEnv *env, jclass, jint obj)

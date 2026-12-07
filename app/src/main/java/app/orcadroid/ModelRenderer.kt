@@ -20,7 +20,8 @@ import kotlin.math.sin
  */
 class ModelRenderer : GLSurfaceView.Renderer {
     /** [pending]: part triangles (6 floats/vertex); [pendingOverlay]: modifiers etc., 10 floats/vertex with RGBA. */
-    private class Obj(var pending: FloatArray?, var pendingOverlay: FloatArray?, val state: FloatArray) {
+    /** [copies]: the object's other instances, drawn but not editable here (16-float matrices). */
+    private class Obj(var pending: FloatArray?, var pendingOverlay: FloatArray?, val state: FloatArray, val copies: FloatArray = FloatArray(0)) {
         var vbo = 0
         var vertexCount = 0
         var overlayVbo = 0
@@ -31,6 +32,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
     private val objs = ArrayList<Obj>()
     private val vbosToDelete = ArrayList<Int>()
     @Volatile var selected = -1
+    private var copiesToDraw = emptyList<Triple<Int, Int, FloatArray>>()
     /** Gizmo axis being dragged (0 = X, 1 = Y, 2 = Z), drawn highlighted; -1 for none. */
     @Volatile var activeAxis = -1
     /** Which of Orca's gizmos the selection shows: GIZMO_MOVE, GIZMO_ROTATE or GIZMO_SCALE. */
@@ -116,7 +118,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
     /** Camera direction in degrees: yaw 0 looks from +X, -90 from the front (-Y); pitch 89 from the top. */
     fun setView(yawDeg: Float, pitchDeg: Float) = synchronized(lock) { yaw = yawDeg; pitch = pitchDeg }
 
-    fun add(mesh: FloatArray, overlay: FloatArray, state: FloatArray) = synchronized(lock) { objs += Obj(mesh, overlay, state.copyOf()) }
+    fun add(mesh: FloatArray, overlay: FloatArray, state: FloatArray, copies: FloatArray = FloatArray(0)) =
+        synchronized(lock) { objs += Obj(mesh, overlay, state.copyOf(), copies) }
 
     /** Replaces object i's displayed mesh (6 floats per vertex), e.g. with a simplify preview. */
     fun setMesh(i: Int, mesh: FloatArray) = synchronized(lock) {
@@ -435,6 +438,9 @@ class ModelRenderer : GLSurfaceView.Renderer {
                 val cx = (o.state[16] + o.state[19]) / 2; val cy = (o.state[17] + o.state[20]) / 2
                 plates.firstOrNull { cx >= it[0] && cx <= it[2] && cy >= it[1] && cy <= it[3] }
             }
+            copiesToDraw = objs.filter { it.copies.isNotEmpty() && it.vbo != 0 }.flatMap { o ->
+                (0 until o.copies.size / 16).map { k -> Triple(o.vbo, o.vertexCount, o.copies.copyOfRange(16 * k, 16 * k + 16)) }
+            }
             objs.map { it.vbo to it.vertexCount to it.state.copyOf(16) }
         }
         val vp = viewProj()
@@ -533,6 +539,17 @@ class ModelRenderer : GLSurfaceView.Renderer {
         }
         glUniform1f(uClipOn, 0f)
         glUniform1f(glGetUniformLocation(program, "uVolOn"), 0f)
+        // The objects' other instances, in the object colour (they are edited as copies in Orca; here only shown).
+        glUniform3f(uColor, 0.95f, 0.55f, 0.15f)
+        for ((vbo, count, model) in copiesToDraw) {
+            Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+            glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
+            glUniformMatrix4fv(uModel, 1, false, model, 0)
+            glBindBuffer(GL_ARRAY_BUFFER, vbo)
+            glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
+            glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
+            glDrawArrays(GL_TRIANGLES, 0, count)
+        }
 
         // Modifiers, negative parts and support volumes: translucent in Orca's colours, over the solid parts.
         glEnable(GL_BLEND)

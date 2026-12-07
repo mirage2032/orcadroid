@@ -465,7 +465,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     fun reload(select: Int = -1) {
         renderer.clear()
         val n = Native.objectCount()
-        for (i in 0 until n) renderer.add(Native.getMesh(i), Native.getVolumeOverlay(i), Native.getInstance(i))
+        for (i in 0 until n) renderer.add(Native.getMesh(i), Native.getVolumeOverlay(i), Native.getInstance(i), Native.instanceCopies(i))
         objectCount = n
         refreshBed() // loads and arrange may change the plates
         changed()
@@ -590,6 +590,12 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         if (n <= 1) return "The selected object couldn't be split."
         reload(select = if (toParts) selected else -1)
         return null
+    }
+
+    fun changeInstances(add: Boolean) {
+        if (selected < 0) return
+        Native.changeInstances(selected, add)
+        reload(select = selected)
     }
 
     fun centerSelected() {

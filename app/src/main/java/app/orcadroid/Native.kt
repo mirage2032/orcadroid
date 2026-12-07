@@ -327,6 +327,11 @@ object Native {
     /** Every object as one binary STL (Orca's Export all objects as STL). */
     @JvmStatic external fun exportStl(path: String)
 
+    /** Orca's instance + / -; returns the instance count. */
+    @JvmStatic external fun changeInstances(obj: Int, add: Boolean): Int
+    /** Matrices of the object's instances after the first (16 floats each). */
+    @JvmStatic external fun instanceCopies(obj: Int): FloatArray
+
     /** Returns the index of the copy. */
     @JvmStatic external fun duplicateObject(obj: Int): Int
 }

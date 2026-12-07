@@ -625,7 +625,7 @@ class MainActivity : ComponentActivity() {
                     // First line: the summary; then one line per warning (Orca's slicing notifications).
                     runCatching {
                         val lines = Native.slice(gcodeFile.path).split('\n')
-                        sliceWarnings = lines.drop(1)
+                        sliceWarnings = lines.drop(1).distinct() // Orca shows a repeated message once
                         "Sliced: ${lines[0]}, ${gcodeFile.length() / 1024} KB"
                     }
                 }
