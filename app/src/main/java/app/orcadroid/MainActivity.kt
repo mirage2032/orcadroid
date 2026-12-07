@@ -1226,6 +1226,8 @@ class MainActivity : ComponentActivity() {
         }
         if (calibrationDialog) CalibrationDialog(onDismiss = { calibrationDialog = false },
             onFlow = { type, pattern -> calibrationDialog = false; calibrate(Calibration.FLOW_RATE) { Native.calibrateFlow(type, pattern) } },
+            onMotion = { test, model, start, end, fx0, fx1, fy0, fy1, shaper -> calibrationDialog = false
+                calibrate(test) { Native.calibrateMotion(test.mode, model, start, end, fx0, fx1, fy0, fy1, shaper) } },
         ) { test, mode, start, end, step, resize, accels, speeds ->
             calibrationDialog = false
             calibrate(test) { Native.calibrate(mode, start, end, step, resize, accels, speeds) }

@@ -4269,6 +4269,183 @@ static void pa_pattern_gcode(const DynamicPrintConfig &config)
             pcgc.gcodes[i].extra += mgc[k].gcodes[i].extra;
 }
 
+// Plater.cpp's zero_pressure_advance_where_disabled: PA 0 where it is off, so a stored value cannot skew the test.
+static void zero_pressure_advance_where_disabled(DynamicPrintConfig *filament_config)
+{
+    auto enable_pa = filament_config->option<ConfigOptionBools>("enable_pressure_advance");
+    auto pa = filament_config->option<ConfigOptionFloats>("pressure_advance");
+    auto adaptive_pa = filament_config->option<ConfigOptionBools>("adaptive_pressure_advance");
+    if (!enable_pa || !pa || !adaptive_pa || pa->empty() || adaptive_pa->empty())
+        return;
+    if (pa->size() < enable_pa->size())
+        pa->resize(enable_pa->size());
+    if (adaptive_pa->size() < enable_pa->size())
+        adaptive_pa->resize(enable_pa->size());
+    for (size_t v = 0; v < enable_pa->size(); ++v)
+        if (!enable_pa->get_at(v)) {
+            enable_pa->values[v] = true;
+            pa->values[v] = 0.0;
+            adaptive_pa->values[v] = false;
+        }
+}
+
+// Plater::calib_input_shaping_freq / calib_input_shaping_damp / Calib_Cornering: one of the ringing towers (or SCV-V2), a
+// fast single-wall spiral at the machine's limits; the G-code steps the shaper or the jerk / junction deviation per layer.
+static void calib_motion(const Calib_Params &params)
+{
+    const bool cornering = params.mode == CalibMode::Calib_Cornering;
+    calib_load(resources_dir() + (params.test_model == 0 ? "/calib/input_shaping/ringing_tower.drc"
+                                  : params.test_model == 1 ? "/calib/input_shaping/fast_tower_test.drc"
+                                                           : "/calib/cornering/SCV-V2.drc"));
+    auto *print_config = &g_bundle->prints.get_edited_preset().config;
+    auto *filament_config = &g_bundle->filaments.get_edited_preset().config;
+    auto *printer_config = &g_bundle->printers.get_edited_preset().config;
+    const auto *flavor = printer_config->option<ConfigOptionEnum<GCodeFlavor>>("gcode_flavor");
+    if (has_junction_deviation(printer_config)) {
+        const double jd = cornering ? params.end : std::max(printer_config->option<ConfigOptionFloats>("machine_max_junction_deviation")->values.front(), 0.25);
+        printer_config->set_key_value("machine_max_junction_deviation", new ConfigOptionFloats{jd});
+        set_config_values<double, ConfigOptionFloatsNullable>(print_config, "default_junction_deviation", 0);
+    } else {
+        const double jerk = flavor && flavor->value == GCodeFlavor::gcfKlipper ? 5.0 : 10.0;
+        for (const char *k : {"machine_max_jerk_x", "machine_max_jerk_y"})
+            printer_config->set_key_value(k, new ConfigOptionFloats{cornering ? params.end : std::max(printer_config->option<ConfigOptionFloats>(k)->values.front(), jerk)});
+        set_config_values<double, ConfigOptionFloatsNullable>(print_config, "default_jerk", 0);
+    }
+    zero_pressure_advance_where_disabled(filament_config);
+    printer_config->set_key_value("resonance_avoidance", new ConfigOptionBool{false});
+    printer_config->set_key_value("input_shaping_emit", new ConfigOptionBool{cornering});
+    if (cornering) {
+        printer_config->set_key_value("input_shaping_type", new ConfigOptionEnum<InputShaperType>(InputShaperType::Disable));
+        const double mvs = filament_config->option<ConfigOptionFloats>("filament_max_volumetric_speed")->get_at(0);
+        filament_config->set_key_value("filament_max_volumetric_speed", new ConfigOptionFloats{std::max(mvs, 200.0)});
+    }
+    filament_config->set_key_value("slow_down_layer_time", new ConfigOptionFloats{0.0});
+    filament_config->set_key_value("slow_down_min_speed", new ConfigOptionFloats{0.0});
+    filament_config->set_key_value("slow_down_for_layer_cooling", new ConfigOptionBools{false});
+    if (params.mode == CalibMode::Calib_Input_shaping_freq)
+        print_config->set_key_value("layer_height", new ConfigOptionFloat(0.2));
+    set_config_values<bool, ConfigOptionBools>(print_config, "enable_overhang_speed", false);
+    if (!cornering) {
+        // A 100% factor sends Klipper MINIMUM_CRUISE_RATIO=0 with every acceleration change, for the whole test.
+        print_config->set_key_value("accel_to_decel_enable", new ConfigOptionBool(true));
+        print_config->set_key_value("accel_to_decel_factor", new ConfigOptionPercent(100));
+    }
+    print_config->set_key_value("timelapse_type", new ConfigOptionEnum<TimelapseType>(tlTraditional));
+    print_config->set_key_value("wall_loops", new ConfigOptionInt(1));
+    print_config->set_key_value("top_shell_layers", new ConfigOptionInt(0));
+    print_config->set_key_value("bottom_shell_layers", new ConfigOptionInt(1));
+    print_config->set_key_value("sparse_infill_density", new ConfigOptionPercent(0));
+    print_config->set_key_value("detect_thin_wall", new ConfigOptionBool(false));
+    print_config->set_key_value("spiral_mode", new ConfigOptionBool(true));
+    print_config->set_key_value("spiral_mode_smooth", new ConfigOptionBool(false));
+    print_config->set_key_value("bottom_surface_pattern", new ConfigOptionEnum<InfillPattern>(ipRectilinear));
+    const double max_speed = std::min(printer_config->option<ConfigOptionFloats>("machine_max_speed_x")->get_at(0),
+                                      printer_config->option<ConfigOptionFloats>("machine_max_speed_y")->get_at(0));
+    const double max_accel = printer_config->option<ConfigOptionFloats>("machine_max_acceleration_extruding")->get_at(0);
+    set_config_values<double, ConfigOptionFloatsNullable>(print_config, "outer_wall_speed", max_speed);
+    set_config_values<double, ConfigOptionFloatsNullable>(print_config, "default_acceleration", max_accel);
+    set_config_values<double, ConfigOptionFloatsNullable>(print_config, "outer_wall_acceleration", max_accel);
+    print_config->set_key_value("precise_z_height", new ConfigOptionBool(false));
+    ModelConfig &obj = g_model.objects[0]->config;
+    obj.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btOuterOnly));
+    obj.set_key_value("brim_width", new ConfigOptionFloat(3.0));
+    obj.set_key_value("brim_object_gap", new ConfigOptionFloat(0.0));
+    g_calib = params;
+}
+
+// What Orca's motion test dialogs adapt to: "jd" or "jerk" (cornering units), "rrf" when one frequency range serves both
+// axes, then the shaper types the firmware takes (Tab.cpp's input_shaper_types_for_flavor, without Disable).
+JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_motionCalibInfo(JNIEnv *env, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<std::string> out{"jerk", ""};
+    if (!g_bundle)
+        return to_java(env, out);
+    const DynamicPrintConfig *printer_config = &g_bundle->printers.get_edited_preset().config;
+    const auto *flavor = printer_config->option<ConfigOptionEnum<GCodeFlavor>>("gcode_flavor");
+    const GCodeFlavor f = flavor ? flavor->value : gcfMarlinLegacy;
+    if (has_junction_deviation(printer_config))
+        out[0] = "jd";
+    if (f == gcfRepRapFirmware)
+        out[1] = "rrf";
+    using T = InputShaperType;
+    const std::vector<T> types = f == gcfKlipper ? std::vector<T>{T::Default, T::ZV, T::MZV, T::ZVD, T::EI, T::TwoHumpEI, T::ThreeHumpEI}
+        : f == gcfRepRapFirmware ? std::vector<T>{T::Default, T::MZV, T::ZVD, T::ZVDD, T::ZVDDD, T::EI2, T::EI3, T::DAA}
+        : f == gcfMarlinFirmware ? std::vector<T>{T::ZV} : std::vector<T>{T::Default};
+    const ConfigOptionDef *def = print_config_def.get("input_shaping_type");
+    for (T t : types)
+        out.push_back(def->enum_values[size_t(t)]);
+    return to_java(env, out);
+}
+
+/*
+ * Orca's Input shaping Frequency (mode 10), Damping (11) and Cornering (12) tests, checked as their dialogs do: model 0
+ * Ringing Tower, 1 Fast Tower, 2 SCV-V2 (cornering); start/end the damping or cornering range (frequency: start is the
+ * damping); fx0/fx1 and fy0/fy1 the frequency ranges (damping test: fx0, fy0). Returns the object count.
+ */
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_calibrateMotion(JNIEnv *env, jclass, jint mode, jint model, jdouble start, jdouble end,
+                                                                 jdouble fx0, jdouble fx1, jdouble fy0, jdouble fy1, jstring shaper)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_bundle)
+        return throw_java(env, "No printer selected"), 0;
+    Calib_Params params;
+    params.mode = CalibMode(mode);
+    params.test_model = model;
+    params.start = start;
+    params.end = end;
+    params.freqStartX = fx0;
+    params.freqEndX = fx1;
+    params.freqStartY = fy0;
+    params.freqEndY = fy1;
+    params.shaper_type = shaper ? to_string(env, shaper) : std::string();
+    const DynamicPrintConfig *printer_config = &g_bundle->printers.get_edited_preset().config;
+    const auto *flavor = printer_config->option<ConfigOptionEnum<GCodeFlavor>>("gcode_flavor");
+    const bool rrf = flavor && flavor->value == gcfRepRapFirmware;
+    try {
+        for (double v : {start, end, fx0, fx1, fy0, fy1})
+            if (!std::isfinite(v))
+                throw std::runtime_error("Please input valid values");
+        switch (params.mode) {
+        case CalibMode::Calib_Input_shaping_freq:
+            if (rrf) {
+                params.freqStartY = fx0;
+                params.freqEndY = fx1;
+            }
+            if (fx0 < 0 || fx1 > 500 || params.freqStartY < 0 || params.freqEndY > 500 || fx0 >= fx1 || params.freqStartY >= params.freqEndY)
+                throw std::runtime_error("Please input valid values:\n(0 < FreqStart < FreqEnd < 500)");
+            if (start < 0 || start >= 1)
+                throw std::runtime_error("Please input a valid damping factor (0 < Damping/zeta factor <= 1)");
+            params.test_model = model == 0 ? 0 : 1;
+            break;
+        case CalibMode::Calib_Input_shaping_damp:
+            if (rrf)
+                params.freqStartY = fx0;
+            if (fx0 < 0 || fx0 > 500 || params.freqStartY < 0 || params.freqStartY > 500)
+                throw std::runtime_error("Please input valid values:\n(0 < Freq < 500)");
+            if (start < 0 || end > 1 || start >= end)
+                throw std::runtime_error("Please input a valid damping factor (0 <= DampingStart < DampingEnd <= 1)");
+            params.test_model = model == 0 ? 0 : 1;
+            break;
+        case CalibMode::Calib_Cornering: {
+            const double max_end = has_junction_deviation(printer_config) ? 0.3 : 100.0;
+            if (start < 0 || end > max_end || start >= end) {
+                char buf[96];
+                snprintf(buf, sizeof buf, "Please input valid values:\n(0 <= Cornering <= %.3f)", max_end);
+                throw std::runtime_error(buf);
+            }
+            break;
+        }
+        default: throw std::runtime_error("Not a motion test");
+        }
+        calib_motion(params);
+        return jint(g_model.objects.size());
+    } catch (const std::exception &e) {
+        throw_java(env, e.what());
+        return 0;
+    }
+}
+
 /*
  * Orca's flow rate test (FlowRateCalibrationDialog): type 0 Pass 1, 1 Pass 2, 2 YOLO, 3 YOLO perfectionist; pattern 0
  * Archimedean chords, 1 monotonic. Returns the object count.

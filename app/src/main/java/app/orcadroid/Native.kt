@@ -206,6 +206,11 @@ object Native {
 
     /** Orca's flow rate test: [type] 0 Pass 1, 1 Pass 2, 2 YOLO, 3 YOLO perfectionist; [pattern] 0 Archimedean chords, 1 monotonic. */
     @JvmStatic external fun calibrateFlow(type: Int, pattern: Int): Int
+    /** Orca's motion tests' printer facts: "jd"/"jerk", "rrf" or "", then the firmware's input shaper types. */
+    @JvmStatic external fun motionCalibInfo(): Array<String>
+    /** Input shaping frequency (10) / damping (11) or cornering (12); see orcajni.cpp for the arguments. */
+    @JvmStatic external fun calibrateMotion(mode: Int, model: Int, start: Double, end: Double, fx0: Double, fx1: Double,
+                                            fy0: Double, fy1: Double, shaper: String?): Int
 
     /** Where the world ray meets the cut plane, if inside [obj]'s cross-section there; empty otherwise. */
     @JvmStatic external fun cutPlanePoint(obj: Int, cx: Float, cy: Float, cz: Float, rx: Float, ry: Float,
