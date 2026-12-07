@@ -688,13 +688,24 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
             print.is_BBL_printer() = g_bundle && g_bundle->is_bbl_vendor();
             print.apply(g_model, config);
         }
-        std::string err = print.validate().string;
+        // Warnings Orca shows as notifications after slicing: validate()'s, then the steps' (support necessity, ...).
+        std::vector<StringObjectException> checks;
+        std::string err = print.validate(&checks).string;
         if (!err.empty())
             throw std::runtime_error(err);
-        print.set_status_callback([](const PrintBase::SlicingStatus &st) {
-            if (st.percent < 0)
-                return; // warning-only updates
+        auto warnings = std::make_shared<std::vector<std::string>>();
+        for (const StringObjectException &w : checks)
+            if (!w.string.empty())
+                warnings->push_back(w.string);
+        print.set_status_callback([warnings](const PrintBase::SlicingStatus &st) {
             std::lock_guard<std::mutex> l(g_progress_mutex);
+            if (st.flags & (PrintBase::SlicingStatus::UPDATE_PRINT_STEP_WARNINGS | PrintBase::SlicingStatus::UPDATE_PRINT_OBJECT_STEP_WARNINGS)) {
+                if (!st.text.empty() && std::find(warnings->begin(), warnings->end(), st.text) == warnings->end())
+                    warnings->push_back(st.text);
+                return;
+            }
+            if (st.percent < 0)
+                return;
             g_progress = st.percent;
             g_progress_text = st.text;
         });
@@ -708,6 +719,11 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
         const auto &mode = result->print_statistics.modes[size_t(PrintEstimatedStatistics::ETimeMode::Normal)];
         std::string summary = "layers=" + std::to_string(print.objects().front()->layer_count()) +
                               " seconds=" + std::to_string(int(mode.time));
+        {
+            std::lock_guard<std::mutex> l(g_progress_mutex); // the callback may still be writing from a worker
+            for (const std::string &w : *warnings)
+                summary += "\n" + w;
+        }
         const auto *colors = config.option<ConfigOptionStrings>("filament_colour");
         preview_set_result(result, colors != nullptr ? colors->values : std::vector<std::string>{});
         return env->NewStringUTF(summary.c_str());

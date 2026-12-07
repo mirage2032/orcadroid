@@ -516,6 +516,23 @@ class MainActivity : ComponentActivity() {
         else -> ObjectPanel(scene, pose)
     }
 
+    /** Warnings of the last slice (Orca's notifications: missing supports, ...); they stay until closed. */
+    private var sliceWarnings by mutableStateOf<List<String>>(emptyList())
+
+    @Composable
+    private fun SliceWarnings() {
+        if (sliceWarnings.isEmpty()) return
+        Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.tertiaryContainer, shadowElevation = 4.dp) {
+            Row(Modifier.padding(start = 12.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f).heightIn(max = 160.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    sliceWarnings.forEach { Text("⚠ $it", style = MaterialTheme.typography.bodyMedium) }
+                }
+                TextButton(onClick = { sliceWarnings = emptyList() }) { Text("✕") }
+            }
+        }
+    }
+
     /** Status or slicing progress, a small bubble over the 3D view (tap to dismiss a message). */
     @Composable
     private fun StatusBubble(modifier: Modifier) {
@@ -537,6 +554,7 @@ class MainActivity : ComponentActivity() {
         if (!canSlice) return
         busy = true
         status = ""
+        sliceWarnings = emptyList()
         progress = 0 to "Starting"
         val revision = scene.revision
         // The slice notification needs this on Android 13+; asked once, slicing works either way.
@@ -557,7 +575,12 @@ class MainActivity : ComponentActivity() {
             }
             val result = try {
                 withContext(Dispatchers.Default) {
-                    runCatching { "Sliced: ${Native.slice(gcodeFile.path)}, ${gcodeFile.length() / 1024} KB" }
+                    // First line: the summary; then one line per warning (Orca's slicing notifications).
+                    runCatching {
+                        val lines = Native.slice(gcodeFile.path).split('\n')
+                        sliceWarnings = lines.drop(1)
+                        "Sliced: ${lines[0]}, ${gcodeFile.length() / 1024} KB"
+                    }
                 }
             } finally {
                 SliceService.stop(this@MainActivity) // also when the activity goes away mid-slice
@@ -729,6 +752,7 @@ class MainActivity : ComponentActivity() {
                 Column(Modifier.align(Alignment.BottomStart).widthIn(max = 560.dp).padding(start = 8.dp, top = 8.dp, bottom = 8.dp,
                     end = if (tab == TAB_PREPARE) 66.dp else 8.dp).padding(bottom = if (tab == TAB_PREVIEW) 56.dp else 0.dp), // above the moves slider
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SliceWarnings()
                     if (!wide) StatusBubble(Modifier)
                     if (tab == TAB_PREPARE) ToolCard(Modifier.fillMaxWidth().onSizeChanged { cardH = it.height })
                 }
