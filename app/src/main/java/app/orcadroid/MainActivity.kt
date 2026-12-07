@@ -551,9 +551,11 @@ class MainActivity : ComponentActivity() {
     /** Orca's plate bar, over the top of the 3D view: pick the plate to slice, add one, delete the current one. */
     @Composable
     private fun PlateBar() {
+        if (plateSettingsOpen) PlateSettingsDialog()
         Row(Modifier.padding(horizontal = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            PillTabs(List(scene.plateCount) { "Plate ${it + 1}" }, scene.currentPlate, small = true, enabled = !busy) { scene.selectPlate(it) }
+            val names = remember(scene.plateCount, scene.revision, plateSettingsRev) { List(scene.plateCount) { Native.plateSettings(it)[0] } }
+            PillTabs(List(scene.plateCount) { names.getOrNull(it).orEmpty().ifEmpty { "Plate ${it + 1}" } }, scene.currentPlate, small = true, enabled = !busy) { scene.selectPlate(it) }
             RoundIconButton("toolbar_add_plate", "Add plate", enabled = !busy, size = 38.dp) { scene.addPlate() }
             // Orca's plate menu (right click on a plate's name there).
             Box {
@@ -566,8 +568,52 @@ class MainActivity : ComponentActivity() {
                         modelJob("Orienting…") { Native.orient(-2); "Oriented" } })
                     DropdownMenuItem(text = { Text("Delete all objects on the current plate") }, onClick = { open = false
                         Native.deletePlateObjects(); scene.clearMeasure(); scene.reload() })
+                    DropdownMenuItem(text = { Text("Plate settings…") }, onClick = { open = false; plateSettingsOpen = true })
                     if (scene.plateCount > 1) DropdownMenuItem(text = { Text("Remove the selected plate") },
                         onClick = { open = false; scene.deletePlate(scene.currentPlate) })
+                }
+            }
+        }
+    }
+
+    private var plateSettingsOpen by mutableStateOf(false)
+    private var plateSettingsRev by mutableIntStateOf(0)
+
+    /** Orca's PlateSettingsDialog for the current plate: name, bed type, print sequence, spiral vase; "Same as global" unsets. */
+    @Composable
+    private fun PlateSettingsDialog() {
+        val plate = scene.currentPlate
+        val v = remember(plate) { Native.plateSettings(plate).toMutableList().let { androidx.compose.runtime.mutableStateListOf(*it.toTypedArray()) } }
+        androidx.compose.material3.AlertDialog(onDismissRequest = { plateSettingsOpen = false },
+            title = { Text("Plate settings") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    androidx.compose.material3.OutlinedTextField(v[0], { v[0] = it }, label = { Text("Plate name") }, singleLine = true)
+                    PlateChoice("Bed type", "curr_bed_type", "Same as Global Plate Type", v[1]) { v[1] = it }
+                    PlateChoice("Print sequence", "print_sequence", "Same as Global Print Sequence", v[2]) { v[2] = it }
+                    PlateChoice("Spiral vase", "spiral_mode", "Same as Global", v[3]) { v[3] = it }
+                }
+            },
+            confirmButton = { TextButton(onClick = {
+                status = runCatching { Native.setPlateSettings(plate, v.toTypedArray()); scene.changed() }.exceptionOrNull()?.message ?: status
+                plateSettingsRev++; plateSettingsOpen = false
+            }) { Text("OK") } },
+            dismissButton = { TextButton(onClick = { plateSettingsOpen = false }) { Text("Cancel") } })
+    }
+
+    /** One of the dialog's choices: "same as global" ("") or one of the option's values (Enable/Disable for spiral vase). */
+    @Composable
+    private fun PlateChoice(label: String, key: String, global: String, value: String, onPick: (String) -> Unit) {
+        val def = SettingsLayout.def(key)
+        val choices = listOf("" to global) + if (key == "spiral_mode") listOf("1" to "Enable", "0" to "Disable")
+            else def?.enumValues.orEmpty().mapIndexed { i, e -> e to (def?.enumLabels?.getOrNull(i) ?: e) }
+        var open by remember { mutableStateOf(false) }
+        Column {
+            Text(label, style = MaterialTheme.typography.labelLarge)
+            Box {
+                TextButton(onClick = { open = true }) { Text((choices.firstOrNull { it.first == value }?.second ?: value) + " ▾") }
+                DropdownMenu(open, onDismissRequest = { open = false }) {
+                    choices.forEach { (k, l) -> DropdownMenuItem(text = { Text(l) }, onClick = { open = false; onPick(k) }) }
                 }
             }
         }

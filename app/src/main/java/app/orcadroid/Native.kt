@@ -337,6 +337,9 @@ object Native {
     @JvmStatic external fun setInstances(obj: Int, count: Int): Int
     /** Orca's Edit > Delete all: the objects go, plates and settings stay. */
     @JvmStatic external fun deleteAll()
+    /** Orca's Plate Settings: name, curr_bed_type, print_sequence, spiral_mode as config text ("" = same as global). */
+    @JvmStatic external fun plateSettings(plate: Int): Array<String>
+    @JvmStatic external fun setPlateSettings(plate: Int, values: Array<String>)
     /** Orca's Height Range Modifier: the object's ranges as min, max Z pairs (mm). Their settings: vol = -2 - index. */
     @JvmStatic external fun layerRanges(obj: Int): FloatArray
     /** Adds a range (the first at 0-2 mm when [after] < 0); false when there is no room. */

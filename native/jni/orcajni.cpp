@@ -412,6 +412,15 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_presetRows(JNIEnv *env,
 // width plus a fifth apart (LOGICAL_PART_PLATE_GAP), rows going towards -Y. An instance belongs to the plate under
 // its bounding box centre. shortcut: plate count and the current plate are not in the undo snapshots.
 static int g_plate_count = 1;
+// Orca's plate settings (PartPlate::m_config: curr_bed_type, print_sequence, spiral_mode; unset = as the process) and
+// plate names, per plate; resized lazily to g_plate_count.
+static std::vector<DynamicPrintConfig> g_plate_configs;
+static std::vector<std::string> g_plate_names;
+static void sync_plate_settings()
+{
+    g_plate_configs.resize(size_t(g_plate_count));
+    g_plate_names.resize(size_t(g_plate_count));
+}
 static int g_current_plate = 0;
 
 static int plate_columns(int count)
@@ -529,8 +538,51 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_deletePlate(JNIEnv *env, jclass
                 mi->set_offset(mi->get_offset() + Vec3d(d.x(), d.y(), 0.));
             mo->invalidate_bounding_box();
         }
+    sync_plate_settings();
+    g_plate_configs.erase(g_plate_configs.begin() + plate);
+    g_plate_names.erase(g_plate_names.begin() + plate);
     g_plate_count -= 1;
     g_current_plate = std::min(g_current_plate, g_plate_count - 1);
+}
+
+// Orca's Plate Settings dialog: name, then bed type, print sequence and spiral vase as config text ("" = same as global).
+JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_plateSettings(JNIEnv *env, jclass, jint plate)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    sync_plate_settings();
+    std::vector<std::string> out(4);
+    if (plate >= 0 && plate < g_plate_count) {
+        const DynamicPrintConfig &c = g_plate_configs[plate];
+        out[0] = g_plate_names[plate];
+        int i = 1;
+        for (const char *k : {"curr_bed_type", "print_sequence", "spiral_mode"})
+            out[i++] = c.has(k) ? c.opt_serialize(k) : std::string();
+    }
+    return to_java(env, out);
+}
+
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_setPlateSettings(JNIEnv *env, jclass, jint plate, jobjectArray values)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    sync_plate_settings();
+    if (plate < 0 || plate >= g_plate_count || env->GetArrayLength(values) < 4)
+        return throw_java(env, "Bad plate");
+    auto get = [&](int i) { auto *j = static_cast<jstring>(env->GetObjectArrayElement(values, i)); std::string v = to_string(env, j); env->DeleteLocalRef(j); return v; };
+    try {
+        DynamicPrintConfig c = g_plate_configs[plate];
+        int i = 1;
+        for (const char *k : {"curr_bed_type", "print_sequence", "spiral_mode"}) {
+            const std::string v = get(i++);
+            if (v.empty())
+                c.erase(k);
+            else
+                c.set_deserialize_strict(k, v);
+        }
+        g_plate_configs[plate] = std::move(c);
+        g_plate_names[plate] = get(0);
+    } catch (const std::exception &e) {
+        throw_java(env, e.what());
+    }
 }
 
 JNIEXPORT void JNICALL Java_app_orcadroid_Native_selectPlate(JNIEnv *, jclass, jint plate)
@@ -626,6 +678,14 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_loadModel(JNIEnv *env, jclass, 
                                               &plates, &project_presets, &version);
             // Orca stores world positions, so objects land on their plates once the grid has as many plates.
             project_plates = std::max<int>(1, int(plates.size()));
+            if (!geometryOnly) {
+                g_plate_configs.assign(size_t(project_plates), DynamicPrintConfig());
+                g_plate_names.assign(size_t(project_plates), std::string());
+                for (size_t p = 0; p < plates.size(); ++p) {
+                    g_plate_configs[p] = plates[p]->config;
+                    g_plate_names[p] = plates[p]->plate_name;
+                }
+            }
             release_PlateData_list(plates);
             project = g_bundle && type != En3mfType::From_Prusa && !config.empty();
             if (project) {
@@ -882,6 +942,9 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_saveProject(JNIEnv *env, jclass
             auto *plate = new PlateData();
             plates.push_back(plate);
             plate->plate_index = p;
+            sync_plate_settings();
+            plate->config.apply(g_plate_configs[p]);
+            plate->plate_name = g_plate_names[p];
             for (size_t o = 0; o < g_model.objects.size(); ++o)
                 for (size_t i = 0; i < g_model.objects[o]->instances.size(); ++i)
                     if (plate_of(bed, *g_model.objects[o], i) == p)
@@ -918,6 +981,8 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
             config = current_config();
             if (g_model.objects.empty())
                 throw std::runtime_error("No model loaded");
+            sync_plate_settings();
+            config.apply(g_plate_configs[g_current_plate]); // BackgroundSlicingProcess::apply: the plate's settings win
             // Orca slices the current plate: instances outside its area are left out, G-code is relative to it.
             const Vec2d o = plate_origin(bed_box(), g_current_plate);
             Pointfs shape = config.option<ConfigOptionPoints>("printable_area")->values;
@@ -2918,6 +2983,8 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_newProject(JNIEnv *, jclass)
     g_calib = Calib_Params();
     g_plate_count = 1;
     g_current_plate = 0;
+    g_plate_configs.clear();
+    g_plate_names.clear();
 }
 
 // Orca's File > Export > Export all objects as STL: every instance of every object, merged, as a binary STL.
