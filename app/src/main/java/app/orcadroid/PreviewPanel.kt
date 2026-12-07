@@ -55,7 +55,7 @@ fun PreviewCard(state: PreviewState, enabled: Boolean, setLayers: (Int, Int) -> 
     var revision by remember { mutableIntStateOf(0) }
     val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.3f).dp
     val zs = remember(state.layers) { Native.previewLayerZs() }
-    // "filaments, can change filament, object by object", and the filaments' colours, re-read after each change.
+    // "filaments, can change filament, object by object, has a template", and the filaments' colours, re-read after each change.
     val mode = remember(revision, state.layers) { Native.layerGcodeState().split('\t') }
     val colours = remember(revision, state.layers) { Native.filaments().map { it.substringAfter('\t', "") } }
     val tabs = if ((mode.getOrNull(0)?.toIntOrNull() ?: 1) > 1) listOf("Layers", "Pause", "Filament", "G-code") else listOf("Layers", "Pause", "G-code")
@@ -89,7 +89,8 @@ fun PreviewCard(state: PreviewState, enabled: Boolean, setLayers: (Int, Int) -> 
                     val here = ticks.firstOrNull { abs(it.z - z) < 1e-3f }
                     if (mode.getOrNull(2) == "1") Note("Not while printing object by object, as in Orca.", error = true)
                     else if (name == "Pause") PauseControls(here, enabled) { type -> change(z, type, 1) }
-                    else if (name == "G-code") CustomGcodeControls(z, here, enabled) { text ->
+                    else if (name == "G-code") CustomGcodeControls(z, here, enabled, template = mode.getOrNull(3) == "1",
+                        onTemplate = { type -> change(z, type, 1) }) { text ->
                         if (Native.setLayerCustomGcode(z, text)) { revision++; onTicksChanged() }
                     }
                     else FilamentControls(here, colours, mode.getOrNull(1) == "1", enabled) { type, e -> change(z, type, e) }
@@ -119,9 +120,17 @@ private fun PauseControls(here: Tick?, enabled: Boolean, onChange: (Int) -> Unit
 
 /**
  * Orca's Add / Edit Custom G-code: the text written at the beginning of this layer, as typed. Saving it empty deletes it.
+ * With the printer's Template Custom G-code set, also Orca's Add Custom Template ([onTemplate] 3 adds, -1 deletes).
  */
 @Composable
-private fun CustomGcodeControls(z: Float, here: Tick?, enabled: Boolean, onSave: (String) -> Unit) {
+private fun CustomGcodeControls(z: Float, here: Tick?, enabled: Boolean, template: Boolean, onTemplate: (Int) -> Unit, onSave: (String) -> Unit) {
+    if (here?.type == 3) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Note("This layer has the printer's Template Custom G-code (Printer settings › Machine G-code).")
+            SmallButton("Delete custom template", Modifier.fillMaxWidth(), enabled) { onTemplate(-1) }
+        }
+        return
+    }
     if (here != null && here.type != 4) {
         Note("This layer has a ${TICK_NAMES.getOrElse(here.type) { "G-code" }.lowercase()}; delete it to add G-code here.")
         return
@@ -137,6 +146,7 @@ private fun CustomGcodeControls(z: Float, here: Tick?, enabled: Boolean, onSave:
             if (here != null) SmallButton("Delete", Modifier.weight(1f), enabled) { onSave("") }
         }
         Note("Inserted at the beginning of this layer. The plate is sliced again to apply it.")
+        if (here == null && template) SmallButton("Add custom template", Modifier.fillMaxWidth(), enabled) { onTemplate(3) }
     }
 }
 

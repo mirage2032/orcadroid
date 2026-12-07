@@ -220,6 +220,8 @@ class MainActivity : ComponentActivity() {
     /** "Open with OrcaDroid" from a file manager, browser download or chat app. */
     private fun handleViewIntent(intent: Intent?) {
         val uri = intent?.data?.takeIf { intent.action == Intent.ACTION_VIEW } ?: return
+        // Into Recent projects when the sending app lets the permission last (most file managers do not: then skipped).
+        rememberRecent(uri)
         load { copyToCache(uri) }
     }
 

@@ -477,15 +477,17 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_layerGcodeState(JNIEnv *env,
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_bundle)
-        return env->NewStringUTF("1\t0\t0");
+        return env->NewStringUTF("1\t0\t0\t0");
     const TickMode m = tick_mode();
+    // IMSlider offers "Add Custom Template" only when the printer's Template Custom G-code is set.
+    const bool tmpl = !current_config().opt_string("template_custom_gcode").empty();
     return env->NewStringUTF((std::to_string(m.filaments) + '\t' + (m.can_change_filament ? '1' : '0') + '\t' +
-                              (m.sequential ? '1' : '0')).c_str());
+                              (m.sequential ? '1' : '0') + '\t' + (tmpl ? '1' : '0')).c_str());
 }
 
 // The layer slider's menu at the layer printed at print_z, on the current plate (IMSlider::add_code_as_tick and
 // delete_tick): type 1 adds a pause, 2 changes to filament [extruder] (1-based; on a filament change already there it
-// switches the filament), -1 deletes what is there. The plate's mode is stamped as GetTicksValues does. One undo step;
+// switches the filament), 3 adds the printer's Template Custom G-code (written at export), -1 deletes what is there. The plate's mode is stamped as GetTicksValues does. One undo step;
 // false when nothing changed (adding where another kind of G-code is, as Orca).
 JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_setLayerGcode(JNIEnv *, jclass, jfloat z, jint type, jint extruder)
 {
@@ -505,11 +507,13 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_setLayerGcode(JNIEnv *, jcl
         push_undo(); // copies the model: items stays g_model's
         items.erase(at);
     } else if (at == items.end()) {
-        if (m.sequential || (type == CustomGCode::ToolChange && !m.can_change_filament))
+        if (m.sequential || (type == CustomGCode::ToolChange && !m.can_change_filament) ||
+            (type == CustomGCode::Template && current_config().opt_string("template_custom_gcode").empty()))
             return JNI_FALSE;
         push_undo();
-        // TickCodeInfo::add_tick: a pause has no message (BBS) and the first extruder.
+        // TickCodeInfo::add_tick: a pause has no message (BBS) and the first extruder; a template has no text of its own.
         items.push_back(type == CustomGCode::ToolChange ? CustomGCode::Item{double(z), CustomGCode::ToolChange, extruder, colour, ""}
+                        : type == CustomGCode::Template ? CustomGCode::Item{double(z), CustomGCode::Template, 1, "", ""}
                                                          : CustomGCode::Item{double(z), CustomGCode::PausePrint, 1, "", ""});
         std::sort(items.begin(), items.end());
     } else if (type == CustomGCode::ToolChange && (at->type == CustomGCode::ToolChange || at->type == CustomGCode::ColorChange) &&
