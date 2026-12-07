@@ -516,6 +516,19 @@ class MainActivity : ComponentActivity() {
         else -> ObjectPanel(scene, pose)
     }
 
+    /** Objects over their plate's edge or too tall: slicing would refuse them (GLCanvas3D's object_clashed_text). */
+    private var clashes by mutableStateOf<List<String>>(emptyList())
+
+    @Composable
+    private fun ClashWarning() {
+        if (clashes.isEmpty() || tab != TAB_PREPARE) return
+        Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.errorContainer, shadowElevation = 4.dp) {
+            Text("⚠ ${clashes.joinToString { "\"$it\"" }}: laid over the boundary of the plate or exceeds the height limit (the darker part). " +
+                "Move it totally on or off the plate, or tap it and use Scale to fit.",
+                Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+
     /** Warnings of the last slice (Orca's notifications: missing supports, ...); they stay until closed. */
     private var sliceWarnings by mutableStateOf<List<String>>(emptyList())
 
@@ -710,6 +723,11 @@ class MainActivity : ComponentActivity() {
             }
         }
         androidx.compose.runtime.LaunchedEffect(scene.selected, scene.toolEnded) { toolCardOpen = false }
+        // Orca's ObjectClashed warning, live: rechecked a moment after each edit or printer change.
+        androidx.compose.runtime.LaunchedEffect(scene.revision, settingsRevision, scene.objectCount) {
+            delay(300)
+            clashes = if (scene.objectCount == 0) emptyList() else withContext(Dispatchers.Default) { runCatching { Native.clashes().toList() }.getOrDefault(emptyList()) }
+        }
         androidx.compose.runtime.LaunchedEffect(scene.notice) { if (scene.notice.isNotEmpty()) { status = scene.notice; scene.notice = "" } }
         // The printer is about to be used: Device tab, connection test, sending.
         androidx.compose.runtime.LaunchedEffect(tab == TAB_DEVICE || connectionDialog || sendDialog) {
@@ -753,6 +771,7 @@ class MainActivity : ComponentActivity() {
                 Column(Modifier.align(Alignment.BottomStart).widthIn(max = 560.dp).padding(start = 8.dp, top = 8.dp, bottom = 8.dp,
                     end = if (tab == TAB_PREPARE) 66.dp else 8.dp).padding(bottom = if (tab == TAB_PREVIEW) 56.dp else 0.dp), // above the moves slider
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ClashWarning()
                     SliceWarnings()
                     if (!wide) StatusBubble(Modifier)
                     if (tab == TAB_PREPARE) ToolCard(Modifier.fillMaxWidth().onSizeChanged { cardH = it.height })

@@ -460,6 +460,29 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_plates(JNIEnv *env, jcla
     return arr;
 }
 
+// GLCanvas3D's ObjectClashed check, live in Prepare: names of the objects laid over their plate's boundary or taller
+// than the printer (ModelInstancePVS_Partly_Outside against the plate under them). Objects off every plate are fine.
+JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_clashes(JNIEnv *env, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<std::string> names;
+    const DynamicPrintConfig config = current_config();
+    const BoundingBoxf bed = bed_box();
+    for (int p = 0; p < g_plate_count; ++p) {
+        const Vec2d o = plate_origin(bed, p);
+        Pointfs shape = config.option<ConfigOptionPoints>("printable_area")->values;
+        for (Vec2d &pt : shape)
+            pt += o;
+        g_model.update_print_volume_state(BuildVolume(shape, config.opt_float("printable_height"), {}, {}));
+        for (const ModelObject *mo : g_model.objects)
+            for (size_t i = 0; i < mo->instances.size(); ++i)
+                if (mo->instances[i]->print_volume_state == ModelInstancePVS_Partly_Outside && plate_of(bed, *mo, i) == p &&
+                    std::find(names.begin(), names.end(), mo->name) == names.end())
+                    names.push_back(mo->name);
+    }
+    return to_java(env, names);
+}
+
 // Orca's "Add plate": a new empty plate after the last; it becomes the current one.
 JNIEXPORT void JNICALL Java_app_orcadroid_Native_addPlate(JNIEnv *, jclass)
 {

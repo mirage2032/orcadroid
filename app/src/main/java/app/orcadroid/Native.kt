@@ -129,6 +129,8 @@ object Native {
 
     /** Saves the model on the undo stack before a pose edit (the other edits save it themselves). */
     @JvmStatic external fun snapshot()
+    /** Names of the objects laid over their plate's boundary or taller than the printer (Orca's ObjectClashed). */
+    @JvmStatic external fun clashes(): Array<String>
     /** Dovetail preview: [upper float count, upper triangles, lower triangles] (x y z nx ny nz, object coordinates). */
     @JvmStatic external fun groovePreview(obj: Int, cx: Float, cy: Float, cz: Float, rx: Float, ry: Float, groove: FloatArray): FloatArray
     /** Orca's Scale to fit: the object scaled uniformly to fill the build volume, centred on the current plate; its new state. */

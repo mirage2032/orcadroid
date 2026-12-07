@@ -39,6 +39,9 @@ class ModelRenderer : GLSurfaceView.Renderer {
     @Volatile var cutPlane: FloatArray? = null
     /** Which halves the cut keeps (upper, lower): the selection is coloured by side of the plane, dropped halves grey. */
     @Volatile var cutKeep = true to true
+    /** Printable height (printable_height): with the plate areas, the box outside of which objects are drawn darker. */
+    @Volatile var printHeight = 0f
+    private var volumes: List<FloatArray?> = emptyList()
     /** Dovetail preview drawn in place of the selected object: (triangles, upper half's float count), see Native.groovePreview. */
     @Volatile var cutShape: Pair<FloatBuffer, Int>? = null
     // Cut connectors: world x, y, z, radius each, drawn as rings on the cut plane.
@@ -342,6 +345,11 @@ class ModelRenderer : GLSurfaceView.Renderer {
                 measurePlaneVbos = measurePlaneData.map { if (it.isEmpty()) 0 to 0 else upload(it) to it.size / 6 }
                 measureDirty = false
             }
+            // Each object's printable box: the plate under its bounding-box centre (null: on no plate).
+            volumes = objs.map { o ->
+                val cx = (o.state[16] + o.state[19]) / 2; val cy = (o.state[17] + o.state[20]) / 2
+                plates.firstOrNull { cx >= it[0] && cx <= it[2] && cy >= it[1] && cy <= it[3] }
+            }
             objs.map { it.vbo to it.vertexCount to it.state.copyOf(16) }
         }
         val vp = viewProj()
@@ -395,6 +403,16 @@ class ModelRenderer : GLSurfaceView.Renderer {
             glUniformMatrix4fv(uModel, 1, false, model, 0)
             // Selection is light orange, not green/blue, so it does not read as a gizmo axis.
             if (i == selected) glUniform3f(uColor, 1.0f, 0.78f, 0.45f) else glUniform3f(uColor, 0.95f, 0.55f, 0.15f)
+            // As Orca's gouraud shader: what lies outside the object's plate volume is drawn a third darker.
+            val vol = volumes.getOrNull(i)
+            glUniform1f(glGetUniformLocation(program, "uVolOn"), if (printHeight > 0f) 1f else 0f)
+            if (vol != null) {
+                glUniform3f(glGetUniformLocation(program, "uVolMin"), vol[0], vol[1], 0f)
+                glUniform3f(glGetUniformLocation(program, "uVolMax"), vol[2], vol[3], printHeight)
+            } else { // on no plate: all of it is outside
+                glUniform3f(glGetUniformLocation(program, "uVolMin"), 1e9f, 1e9f, 1e9f)
+                glUniform3f(glGetUniformLocation(program, "uVolMax"), -1e9f, -1e9f, -1e9f)
+            }
             // Cut preview, as Orca's cut gizmo: the part above the plane in the selection colour, below in blue.
             val clip = cutPlane?.takeIf { gizmo == GIZMO_CUT && i == selected }
             glUniform1f(uClipOn, if (clip != null) 1f else 0f)
@@ -429,6 +447,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
             glDrawArrays(GL_TRIANGLES, 0, count)
         }
         glUniform1f(uClipOn, 0f)
+        glUniform1f(glGetUniformLocation(program, "uVolOn"), 0f)
 
         // Modifiers, negative parts and support volumes: translucent in Orca's colours, over the solid parts.
         glEnable(GL_BLEND)
@@ -768,6 +787,9 @@ uniform vec3 uColor;
 uniform float uLit;
 uniform float uUseAttr; // 1: per-vertex RGBA (volume overlays), 0: uColor, opaque
 uniform float uAlpha;   // extra opacity for uColor (the cut plane)
+uniform highp vec3 uVolMin; // object's printable volume (world)
+uniform highp vec3 uVolMax;
+uniform float uVolOn;
 out vec4 outColor;
 void main() {
     float d = abs(dot(normalize(vN), normalize(vec3(0.3, 0.5, 1.0))));
@@ -777,6 +799,8 @@ void main() {
         vec3 side = upper ? c.rgb : vec3(0.35, 0.6, 0.95);
         c.rgb = (upper ? uKeep.x : uKeep.y) > 0.5 ? side : vec3(0.78);
     }
+    // 0.01 mm slack, so faces lying on the bed or a plate edge do not flicker.
+    if (uVolOn > 0.5 && (any(lessThan(vW, uVolMin - 0.01)) || any(greaterThan(vW, uVolMax + 0.01)))) c.rgb = mix(c.rgb, vec3(0.0), 0.3333);
     outColor = vec4(c.rgb * mix(1.0, 0.35 + 0.65 * d, uLit), c.a);
 }
 """

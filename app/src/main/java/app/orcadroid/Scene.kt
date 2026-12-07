@@ -413,6 +413,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         plateCount = p[0].toInt()
         currentPlate = p[1].toInt()
         renderer.setPlates(List(plateCount) { i -> p.copyOfRange(2 + 4 * i, 6 + 4 * i) }, currentPlate)
+        renderer.printHeight = Native.bed()[4]
         if (objectCount == 0) renderer.fitView()
         redraw()
     }
