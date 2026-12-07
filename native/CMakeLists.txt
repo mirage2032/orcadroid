@@ -70,7 +70,7 @@ add_subdirectory(OrcaSlicer/src/libvgcode "${CMAKE_CURRENT_BINARY_DIR}/libvgcode
 target_compile_definitions(libvgcode PRIVATE GLAD_GLES2_USE_SYSTEM_EGL=1)
 
 # The app's JNI library (System.loadLibrary("orcadroid")).
-add_library(orcadroid SHARED jni/orcajni.cpp jni/config_toggles.cpp jni/preview.cpp
+add_library(orcadroid SHARED jni/orcajni.cpp jni/presets.cpp jni/tools.cpp jni/calib.cpp jni/config_toggles.cpp jni/preview.cpp
     OrcaSlicer/src/slic3r/GUI/LibVGCode/LibVGCodeWrapper.cpp)
 target_include_directories(orcadroid BEFORE PRIVATE jni/shim) # wx-free stand-ins win over Orca's GUI headers
 target_include_directories(orcadroid PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated"
