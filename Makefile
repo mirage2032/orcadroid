@@ -4,7 +4,8 @@
 #   make debug     debug APK, for development (signed with this machine's debug key, installable)
 #   make install   debug APK onto a device: make install DEVICE=<adb serial> (default: the only one connected)
 #   make run       install, then start the app
-#   make parity    slice tools/parity_tower.3mf in desktop Orca and in the app, compare (run before a version bump)
+#   make parity    slice tools/parity_*.3mf in desktop Orca and in the app, compare (run before a version bump):
+#                  a tower, two filaments with a prime tower, an object setting with a layer custom G-code
 #   make release   release APK, unsigned: Android will not install it until it is signed with a release key
 #   make clean     remove Gradle outputs and dist/
 
@@ -35,7 +36,7 @@ run: install
 	$(ADB) shell am start -n app.orcadroid/.MainActivity
 
 parity: install
-	tools/parity.sh tools/parity_tower.3mf $(or $(DEVICE),emulator-5554)
+	for p in tools/parity_*.3mf; do echo "== $$p"; tools/parity.sh $$p $(or $(DEVICE),emulator-5554) || exit 1; done
 
 # shortcut: no signing config yet; when there is a release key, sign here (apksigner) or add a signingConfig.
 release:
