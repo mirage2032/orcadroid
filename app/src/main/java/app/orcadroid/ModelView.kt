@@ -16,8 +16,8 @@ import kotlin.math.sin
  * Touch mapping of Orca's mouse controls:
  *  1 finger on empty space    -> orbit (left-drag)
  *  1 finger on selected object -> slide it on the bed (move gizmo)
- *  2 fingers                  -> pan + pinch zoom (right/middle drag, wheel);
- *                                with a selection: pinch = uniform scale, twist = rotate around Z
+ *  2 fingers                  -> pan + pinch zoom (right/middle drag, wheel), selection or not: objects change
+ *                                only through the tools' handles and panels
  *  tap                        -> select / deselect (click)
  *  double tap                 -> fit view
  *  long press                 -> select + haptic; the action panel replaces the right-click menu
@@ -41,7 +41,6 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
     private var startPose: Pose? = null
     private var startCenter: FloatArray? = null
     private var startSpan = 1f
-    private var startAngle = 0f
     private var startDistance = 1f
     private var lastCx = 0f
     private var lastCy = 0f
@@ -116,9 +115,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 mode = Mode.TWO_FINGER
                 moved = true
                 startSpan = span(e).coerceAtLeast(1f)
-                startAngle = angle(e)
                 startDistance = renderer.distance
-                startPose = scene.pose
                 lastCx = (e.getX(0) + e.getX(1)) / 2
                 lastCy = (e.getY(0) + e.getY(1)) / 2
             }
@@ -234,19 +231,11 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 scene.applyPose(p.copy(sx = s[0], sy = s[1], sz = s[2], x = p.x + along * d[0], y = p.y + along * d[1], z = p.z + along * d[2]))
             }
             Mode.TWO_FINGER -> if (e.pointerCount >= 2) {
-                val factor = span(e) / startSpan
-                val p = startPose
-                if (p != null) {
-                    // Twisting fingers clockwise on screen turns the object clockwise seen from above.
-                    val twist = angle(e) - startAngle
-                    scene.applyPose(p.scaledBy((p.scale * factor).coerceIn(0.01f, 100f) / p.scale).copy(rz = p.rz - twist))
-                } else {
-                    renderer.distance = (startDistance / factor).coerceIn(10f, 5000f)
-                    val cx = (e.getX(0) + e.getX(1)) / 2
-                    val cy = (e.getY(0) + e.getY(1)) / 2
-                    pan(cx - lastCx, cy - lastCy)
-                    lastCx = cx; lastCy = cy
-                }
+                renderer.distance = (startDistance / (span(e) / startSpan)).coerceIn(10f, 5000f)
+                val cx = (e.getX(0) + e.getX(1)) / 2
+                val cy = (e.getY(0) + e.getY(1)) / 2
+                pan(cx - lastCx, cy - lastCy)
+                lastCx = cx; lastCy = cy
             }
             Mode.NONE -> {}
         }
@@ -270,5 +259,4 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
     }
 
     private fun span(e: MotionEvent) = hypot(e.getX(1) - e.getX(0), e.getY(1) - e.getY(0))
-    private fun angle(e: MotionEvent) = atan2(e.getY(1) - e.getY(0), e.getX(1) - e.getX(0))
 }
