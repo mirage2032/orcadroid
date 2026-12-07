@@ -36,6 +36,10 @@ std::vector<std::string> g_colors;
 bool g_pending = false;   // g_result not yet loaded into g_viewer
 bool g_loaded = false;    // g_viewer holds data
 std::string g_error;      // last init/load failure, for the UI
+// The UI thread's queries never wait for the GL thread (which holds g_preview_mutex while it converts a slice or draws):
+// when it is busy they answer what they answered last time.
+std::mutex g_cache_mutex;
+std::vector<float> g_layer_z; // per layer, refreshed on each load
 
 void throw_java(JNIEnv *env, const std::string &msg) { env->ThrowNew(env->FindClass("java/lang/RuntimeException"), msg.c_str()); }
 
@@ -58,6 +62,11 @@ void ensure_loaded()
         g_viewer->reset();
         g_viewer->load(libvgcode::convert(*g_result, g_colors, g_colors, *g_viewer));
         g_loaded = true;
+        std::vector<float> zs(g_viewer->get_layers_count());
+        for (size_t i = 0; i < zs.size(); ++i)
+            zs[i] = g_viewer->get_layer_z(i);
+        std::lock_guard<std::mutex> cache(g_cache_mutex);
+        g_layer_z = std::move(zs);
         // Orca opens the preview on the whole print with every move of the top layer shown.
         g_viewer->set_layers_view_range(0, uint32_t(g_viewer->get_layers_count() - 1));
     }
@@ -122,7 +131,10 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewRender(JNIEnv *env, jcla
 // "layers\tlow\thigh\tmoves first\tmoves last\tmove shown\tview type\testimated seconds\terror"; layers 0 when nothing is loaded.
 JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_previewState(JNIEnv *env, jclass)
 {
-    std::lock_guard<std::mutex> lock(g_preview_mutex);
+    static std::string last = "0\t0\t0\t0\t0\t0\t0\t0\t";
+    std::unique_lock<std::mutex> lock(g_preview_mutex, std::try_to_lock);
+    if (!lock.owns_lock())
+        return env->NewStringUTF(last.c_str());
     std::ostringstream ss;
     if (g_viewer && g_loaded) {
         const auto &layers = g_viewer->get_layers_view_range();
@@ -133,7 +145,8 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_previewState(JNIEnv *env, jc
     } else
         ss << "0\t0\t0\t0\t0\t0\t0\t0";
     ss << '\t' << g_error;
-    return env->NewStringUTF(ss.str().c_str());
+    last = ss.str();
+    return env->NewStringUTF(last.c_str());
 }
 
 // The setters below upload GL data in libvgcode: call them on the GL thread.
@@ -172,10 +185,8 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewSetViewType(JNIEnv *, jc
 // Height of layer i in mm.
 JNIEXPORT jfloat JNICALL Java_app_orcadroid_Native_previewLayerZ(JNIEnv *, jclass, jint layer)
 {
-    std::lock_guard<std::mutex> lock(g_preview_mutex);
-    if (!g_viewer || !g_loaded || layer < 0 || size_t(layer) >= g_viewer->get_layers_count())
-        return 0.f;
-    return g_viewer->get_layer_z(size_t(layer));
+    std::lock_guard<std::mutex> cache(g_cache_mutex);
+    return layer >= 0 && size_t(layer) < g_layer_z.size() ? g_layer_z[size_t(layer)] : 0.f;
 }
 
 // Orca's legend: a click on a feature type hides or shows it (GL thread).
@@ -190,10 +201,14 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewToggleRole(JNIEnv *, jcl
 // one '1' or '0' per libvgcode::EOptionType up to CustomGCodes.
 JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_previewOptions(JNIEnv *env, jclass)
 {
-    std::lock_guard<std::mutex> lock(g_preview_mutex);
+    static std::string last;
+    std::unique_lock<std::mutex> lock(g_preview_mutex, std::try_to_lock);
+    if (!lock.owns_lock())
+        return env->NewStringUTF(last.c_str());
     std::string s;
     for (int i = 0; i <= int(libvgcode::EOptionType::CustomGCodes); ++i)
         s += g_viewer && g_viewer->is_option_visible(libvgcode::EOptionType(i)) ? '1' : '0';
+    last = s;
     return env->NewStringUTF(s.c_str());
 }
 
@@ -209,9 +224,12 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewToggleOption(JNIEnv *, j
 // of a value range (height, speed, ...).
 JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_previewLegend(JNIEnv *env, jclass)
 {
-    std::lock_guard<std::mutex> lock(g_preview_mutex);
+    static std::vector<std::string> last;
+    std::unique_lock<std::mutex> lock(g_preview_mutex, std::try_to_lock);
     std::vector<std::string> rows;
-    if (g_viewer && g_loaded) {
+    if (!lock.owns_lock())
+        rows = last;
+    else if (g_viewer && g_loaded) {
         if (g_viewer->get_view_type() == libvgcode::EViewType::FeatureType) {
             for (libvgcode::EGCodeExtrusionRole role : g_viewer->get_extrusion_roles()) {
                 const std::string name = Slic3r::ExtrusionEntity::role_to_string(libvgcode::convert(role));
@@ -228,6 +246,8 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_previewLegend(JNIEnv *e
             }
         }
     }
+    if (lock.owns_lock())
+        last = rows;
     jobjectArray arr = env->NewObjectArray(jsize(rows.size()), env->FindClass("java/lang/String"), nullptr);
     for (size_t i = 0; i < rows.size(); ++i) {
         jstring s = env->NewStringUTF(rows[i].c_str());
