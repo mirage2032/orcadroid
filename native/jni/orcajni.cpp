@@ -792,6 +792,15 @@ JNIEXPORT jintArray JNICALL Java_app_orcadroid_Native_thumbnailSizes(JNIEnv *env
     return arr;
 }
 
+// The first filament's colour ("#RRGGBB"), as the slice uses it: filament_colour is project config, not the preset's.
+JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_filamentColour(JNIEnv *env, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const DynamicPrintConfig config = current_config();
+    const auto *colors = config.option<ConfigOptionStrings>("filament_colour");
+    return env->NewStringUTF(colors != nullptr && !colors->values.empty() ? colors->values.front().c_str() : "");
+}
+
 // The app's renders for the next slice: sizes as width, height pairs and one RGBA image each (rows bottom first).
 JNIEXPORT void JNICALL Java_app_orcadroid_Native_setThumbnails(JNIEnv *env, jclass, jintArray jsizes, jobjectArray images)
 {

@@ -571,7 +571,11 @@ class MainActivity : ComponentActivity() {
         val sizes = runCatching { Native.thumbnailSizes() }.getOrDefault(IntArray(0))
         val images = if (sizes.isEmpty()) emptyList() else {
             val done = kotlinx.coroutines.CompletableDeferred<List<ByteArray>>()
-            view.queueEvent { done.complete(runCatching { scene.renderer.renderThumbnails(sizes) }.getOrDefault(emptyList())) }
+            val hex = runCatching { Native.filamentColour() }.getOrDefault("")
+            val rgb = Regex("#([0-9A-Fa-f]{6})").find(hex)?.groupValues?.get(1)?.toInt(16)
+            val color = rgb?.let { v -> floatArrayOf((v shr 16 and 255) / 255f, (v shr 8 and 255) / 255f, (v and 255) / 255f) }
+                ?: floatArrayOf(0.95f, 0.55f, 0.15f)
+            view.queueEvent { done.complete(runCatching { scene.renderer.renderThumbnails(sizes, color) }.getOrDefault(emptyList())) }
             kotlinx.coroutines.withTimeoutOrNull(5000) { done.await() } ?: emptyList()
         }
         Native.setThumbnails(sizes, images.toTypedArray())

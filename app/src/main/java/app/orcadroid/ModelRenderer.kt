@@ -316,7 +316,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
      * camera, zoomed to fit, on a transparent background. One RGBA image per (width, height) pair in [sizes], rows bottom
      * first as glReadPixels gives them (what Orca's encoders expect). GL thread only. Empty when the plate has no object.
      */
-    fun renderThumbnails(sizes: IntArray): List<ByteArray> {
+    fun renderThumbnails(sizes: IntArray, color: FloatArray = floatArrayOf(0.95f, 0.55f, 0.15f)): List<ByteArray> {
         val items = synchronized(lock) {
             val b = plates.getOrNull(currentPlate) ?: return emptyList()
             objs.filter { o ->
@@ -344,7 +344,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
         glUniform1f(glGetUniformLocation(program, "uAlpha"), 1f)
         glUniform1f(glGetUniformLocation(program, "uClipOn"), 0f)
         glUniform1f(glGetUniformLocation(program, "uVolOn"), 0f)
-        glUniform3f(glGetUniformLocation(program, "uColor"), 0.95f, 0.55f, 0.15f) // shortcut: Orca paints the filament colour
+        // The first filament's colour, as Orca. shortcut: multi-material objects are drawn in one colour.
+        glUniform3f(glGetUniformLocation(program, "uColor"), color[0], color[1], color[2])
         glEnableVertexAttribArray(0); glEnableVertexAttribArray(1); glDisableVertexAttribArray(2)
         for (k in 0 until sizes.size / 2) {
             val w = sizes[2 * k].coerceIn(1, 1024); val h = sizes[2 * k + 1].coerceIn(1, 1024)

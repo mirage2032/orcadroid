@@ -131,6 +131,8 @@ object Native {
     @JvmStatic external fun snapshot()
     /** The G-code thumbnail sizes the printer asks for, as width, height pairs. */
     @JvmStatic external fun thumbnailSizes(): IntArray
+    /** The first filament's colour, "#RRGGBB" (or ""). */
+    @JvmStatic external fun filamentColour(): String
     /** RGBA renders (rows bottom first) for those sizes, used by the next slice. */
     @JvmStatic external fun setThumbnails(sizes: IntArray, images: Array<ByteArray>)
     /** Names of the objects laid over their plate's boundary or taller than the printer (Orca's ObjectClashed). */
