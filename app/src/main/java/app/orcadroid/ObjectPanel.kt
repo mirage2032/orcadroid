@@ -75,6 +75,13 @@ fun ObjectActions(scene: Scene, enabled: Boolean, onArrange: () -> Unit, onExpor
             SmallButton("Export STL", Modifier.weight(1f), enabled) { onExportStl() }
         }
         if (pose != null && pose.z < -0.001f) SmallButton("Drop to bed", Modifier.fillMaxWidth(), enabled) { scene.applyPose(pose.copy(z = 0f)) }
+        // Orca's Printable check item: unticked, the object stays on the plate but is not sliced.
+        val printable = remember(scene.selected, scene.revision) { readObjectList().getOrNull(scene.selected)?.printable ?: true }
+        Row(Modifier.fillMaxWidth().clickable(enabled = enabled) { scene.setPrintable(!printable) },
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            androidx.compose.material3.Checkbox(printable, { scene.setPrintable(it) }, enabled = enabled)
+            Text("Printable")
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             SmallButton("Copy", Modifier.weight(1f), enabled) { scene.duplicateSelected() }
             SmallButton("Delete", Modifier.weight(1f), enabled) { scene.deleteSelected() }

@@ -335,6 +335,8 @@ object Native {
     @JvmStatic external fun setInstances(obj: Int, count: Int): Int
     /** Orca's Edit > Delete all: the objects go, plates and settings stay. */
     @JvmStatic external fun deleteAll()
+    /** Orca's Printable toggle, for every instance of the object. */
+    @JvmStatic external fun setPrintable(obj: Int, printable: Boolean)
 
     /** Orca's instance + / -; returns the instance count. */
     @JvmStatic external fun changeInstances(obj: Int, add: Boolean): Int

@@ -26,7 +26,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /** One row of Orca's object list. */
-data class ListedObject(val name: String, val instances: Int, val overrides: Int, val volumes: List<ListedVolume>)
+data class ListedObject(val name: String, val instances: Int, val overrides: Int, val volumes: List<ListedVolume>, val printable: Boolean = true)
 data class ListedVolume(val type: Int, val name: String, val overrides: Int)
 
 /** Orca's ModelVolumeType names, as its object list shows them. */
@@ -46,7 +46,7 @@ fun readObjectList(): List<ListedObject> {
         val f = row.split('\t')
         if (f[0] == "object") {
             volumes = mutableListOf()
-            out += ListedObject(f[1], f[2].toInt(), f[3].toInt(), volumes)
+            out += ListedObject(f[1], f[2].toInt(), f[3].toInt(), volumes, f.getOrNull(4) != "0")
         } else volumes += ListedVolume(f[1].toInt(), f[2], f[3].toInt())
     }
     return out
@@ -83,6 +83,7 @@ fun ObjectList(scene: Scene, enabled: Boolean) {
                     Text(o.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (o.instances > 1) Text("×${o.instances}", style = MaterialTheme.typography.labelMedium)
                     if (o.overrides > 0) Text("  ${o.overrides} setting(s)", style = MaterialTheme.typography.labelMedium)
+                    if (!o.printable) Text("  not printable", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
                     if (selected) {
                         TextButton(enabled = enabled, onClick = { renaming = i }) { Text("Rename") }
                         AddVolumeMenu(enabled) { type, shape ->

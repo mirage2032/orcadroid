@@ -118,6 +118,9 @@ class ModelRenderer : GLSurfaceView.Renderer {
     /** Camera direction in degrees: yaw 0 looks from +X, -90 from the front (-Y); pitch 89 from the top. */
     fun setView(yawDeg: Float, pitchDeg: Float) = synchronized(lock) { yaw = yawDeg; pitch = pitchDeg }
 
+    /** Objects Orca would draw as unprintable (greyed): their indices. */
+    @Volatile var unprintable: Set<Int> = emptySet()
+
     fun add(mesh: FloatArray, overlay: FloatArray, state: FloatArray, copies: FloatArray = FloatArray(0)) =
         synchronized(lock) { objs += Obj(mesh, overlay, state.copyOf(), copies) }
 
@@ -493,7 +496,11 @@ class ModelRenderer : GLSurfaceView.Renderer {
             glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
             glUniformMatrix4fv(uModel, 1, false, model, 0)
             // Selection is light orange, not green/blue, so it does not read as a gizmo axis.
-            if (i == selected) glUniform3f(uColor, 1.0f, 0.78f, 0.45f) else glUniform3f(uColor, 0.95f, 0.55f, 0.15f)
+            when {
+                i in unprintable -> if (i == selected) glUniform3f(uColor, 0.8f, 0.8f, 0.8f) else glUniform3f(uColor, 0.6f, 0.6f, 0.6f)
+                i == selected -> glUniform3f(uColor, 1.0f, 0.78f, 0.45f)
+                else -> glUniform3f(uColor, 0.95f, 0.55f, 0.15f)
+            }
             // As Orca's gouraud shader: what lies outside the object's plate volume is drawn a third darker.
             val vol = volumes.getOrNull(i)
             glUniform1f(glGetUniformLocation(program, "uVolOn"), if (printHeight > 0f) 1f else 0f)

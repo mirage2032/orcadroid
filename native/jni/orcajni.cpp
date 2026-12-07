@@ -2505,11 +2505,25 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_objectList(JNIEnv *env,
     std::lock_guard<std::mutex> lock(g_mutex);
     std::vector<std::string> rows;
     for (const ModelObject *mo : g_model.objects) {
-        rows.push_back("object\t" + one_line(mo->name) + '\t' + std::to_string(mo->instances.size()) + '\t' + std::to_string(overrides(mo->config)));
+        const bool printable = mo->printable && std::any_of(mo->instances.begin(), mo->instances.end(), [](const ModelInstance *i) { return i->printable; });
+        rows.push_back("object\t" + one_line(mo->name) + '\t' + std::to_string(mo->instances.size()) + '\t' + std::to_string(overrides(mo->config)) +
+                       '\t' + (printable ? "1" : "0"));
         for (const ModelVolume *mv : mo->volumes)
             rows.push_back("volume\t" + std::to_string(int(mv->type())) + '\t' + one_line(mv->name) + '\t' + std::to_string(overrides(mv->config)));
     }
     return to_java(env, rows);
+}
+
+// Orca's object menu Printable (ObjectList::toggle_printable_state): every instance of the object. Slicing leaves
+// unprintable instances out (ModelInstance::is_printable).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_setPrintable(JNIEnv *env, jclass, jint obj, jboolean printable)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size())
+        return throw_java(env, "Bad object index");
+    push_undo();
+    for (ModelInstance *i : g_model.objects[obj]->instances)
+        i->printable = printable;
 }
 
 // Renames an object (its name labels it in the G-code, for the printer's object exclusion).

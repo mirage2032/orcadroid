@@ -466,6 +466,8 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         renderer.clear()
         val n = Native.objectCount()
         for (i in 0 until n) renderer.add(Native.getMesh(i), Native.getVolumeOverlay(i), Native.getInstance(i), Native.instanceCopies(i))
+        val listed = readObjectList()
+        renderer.unprintable = listed.indices.filter { !listed[it].printable }.toSet()
         objectCount = n
         refreshBed() // loads and arrange may change the plates
         changed()
@@ -619,6 +621,13 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     fun setInstances(count: Int) {
         if (selected < 0 || count < 1) return
         Native.setInstances(selected, count)
+        reload(select = selected)
+    }
+
+    /** Orca's Printable toggle; unprintable objects are drawn grey and left out of the slice. */
+    fun setPrintable(printable: Boolean) {
+        if (selected < 0) return
+        Native.setPrintable(selected, printable)
         reload(select = selected)
     }
 
