@@ -194,15 +194,21 @@ class MainActivity : ComponentActivity() {
         val vendor = prefs.getString("vendor", null) ?: return
         val printer = prefs.getString("printer", null) ?: return
         Native.loadVendor(vendor)
-        Native.selectPreset(Native.PRINTER, printer)
-        for (t in listOf(Native.PROCESS, Native.FILAMENT)) prefs.getString(presetKeys[t], null)?.let { Native.selectPreset(t, it) }
+        // A project preset saved by an older build ("name(file.3mf)") is gone: its system parent, else the maker's first
+        // printer, never Orca's empty default.
+        fun select(type: Int, name: String) =
+            Native.selectPreset(type, name) || Native.selectPreset(type, name.replace(Regex("\\([^()]*\\.3mf\\)$"), ""))
+        if (!select(Native.PRINTER, printer) || Native.restorableName(Native.PRINTER).isEmpty()) presetRows(Native.PRINTER).firstOrNull()?.let { Native.selectPreset(Native.PRINTER, it.value) }
+        for (t in listOf(Native.PROCESS, Native.FILAMENT)) prefs.getString(presetKeys[t], null)?.let { select(t, it) }
     }
 
     /** Reads the native selection into the UI and the saved preferences, and the bed into the viewer. */
     private fun refreshPresets() {
         val vendor = prefs.getString("vendor", null)
         presetNames = Array(3) { t -> if (vendor == null) null else Native.presetNames(t).firstOrNull() }
-        prefs.edit().apply { presetNames.forEachIndexed { t, n -> putString(presetKeys[t], n) } }.apply()
+        // Project presets do not outlive the app: remember what they are based on (nothing, to keep the saved one).
+        if (vendor != null)
+            prefs.edit().apply { for (t in 0..2) Native.restorableName(t).takeIf { it.isNotEmpty() }?.let { putString(presetKeys[t], it) } }.apply()
         dirty = IntArray(3) { Native.dirtyCount(it) }
         settingsRevision++
         scene.changed()

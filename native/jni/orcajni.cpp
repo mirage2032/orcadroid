@@ -2678,6 +2678,21 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_deletePreset(JNIEnv *env, jc
 }
 
 // Whether the selected preset of type is one of the user's own (can be overwritten or deleted).
+// The name to remember for the next start: a project's preset ("name(file.3mf)", gone once the app restarts) gives its
+// system parent; "" when that is not loaded either (a project for another vendor's printer).
+JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_restorableName(JNIEnv *env, jclass, jint type)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    PresetCollection *c = collection(type);
+    if (c == nullptr)
+        return env->NewStringUTF("");
+    const Preset &p = c->get_selected_preset();
+    if (!p.is_external && !p.is_project_embedded)
+        return env->NewStringUTF(p.is_default ? "" : p.name.c_str());
+    const Preset *parent = c->get_preset_parent(p);
+    return env->NewStringUTF(parent != nullptr && !parent->is_default ? parent->name.c_str() : "");
+}
+
 JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_isUserPreset(JNIEnv *, jclass, jint type)
 {
     std::lock_guard<std::mutex> lock(g_mutex);

@@ -56,6 +56,8 @@ object Native {
 
     /** Whether the selected preset is the user's own. */
     @JvmStatic external fun isUserPreset(type: Int): Boolean
+    /** The selected preset's name to restore next start (a project preset's system parent), or "" to keep the old one. */
+    @JvmStatic external fun restorableName(type: Int): String
 
     /** Orca's off rules for the edited preset: "key\u001efield on\u001eline shown\u001ereason" per switched-off key. */
     @JvmStatic external fun settingToggles(type: Int): Array<String>
