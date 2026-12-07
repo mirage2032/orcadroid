@@ -125,6 +125,8 @@ object Native {
      * Sets position, rotation (radians) and scale along the object's own axes, then drops the object onto the bed;
      * with [allowSink] an object partly below the bed stays there (Orca's sinking). Returns the new state.
      */
+    /** Sets the object's (first instance's) whole transform, column-major 4x4; returns its state as setInstance. */
+    @JvmStatic external fun setInstanceMatrix(obj: Int, matrix: FloatArray, allowSink: Boolean): FloatArray
     @JvmStatic external fun setInstance(
         obj: Int, x: Float, y: Float, z: Float, rx: Float, ry: Float, rz: Float, sx: Float, sy: Float, sz: Float, allowSink: Boolean,
     ): FloatArray

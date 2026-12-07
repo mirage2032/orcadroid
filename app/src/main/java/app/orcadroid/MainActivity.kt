@@ -935,7 +935,7 @@ class MainActivity : ComponentActivity() {
                 if (p != null) {
                     val dx = when (keyCode) { KeyEvent.KEYCODE_DPAD_LEFT -> -step; KeyEvent.KEYCODE_DPAD_RIGHT -> step; else -> 0f }
                     val dy = when (keyCode) { KeyEvent.KEYCODE_DPAD_DOWN -> -step; KeyEvent.KEYCODE_DPAD_UP -> step; else -> 0f }
-                    if (scene.group.isNotEmpty()) scene.applyGroup(scene.group.associateWith { scene.poseAt(it) }) { it.copy(x = it.x + dx, y = it.y + dy) }
+                    if (scene.group.isNotEmpty()) scene.applyGroup(scene.groupMatrices(), GroupXf.move(dx, dy, 0f))
                     else scene.applyPose(p.copy(x = p.x + dx, y = p.y + dy))
                 }
                 p != null

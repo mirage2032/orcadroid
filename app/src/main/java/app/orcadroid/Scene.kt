@@ -467,7 +467,12 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
 
     /** Orca's Undo / Redo; keeps the selection when the object still exists. */
     fun undo(redo: Boolean = false) {
-        if (Native.undo(redo)) reload(select = selected)
+        val g = group
+        val primary = selected
+        if (!Native.undo(redo)) return
+        reload(select = primary)
+        // The group stays selected when its objects are all still there, as in Orca.
+        if (g.isNotEmpty() && g.all { it < objectCount }) selectGroup(g, primary)
     }
 
     /** Rebuilds the scene from the native model (after load, delete, duplicate). */
@@ -552,23 +557,24 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         redraw()
     }
 
-    /** Pose of object [i] as the renderer last drew it. */
-    fun poseAt(i: Int) = poseOf(renderer.state(i))
+    /** Each group member's transform now (column-major 4x4): the start of a group gesture. */
+    fun groupMatrices(): Map<Int, FloatArray> = group.associateWith { renderer.state(it).copyOf(16) }
 
     /**
-     * Applies [f] to the start pose of each group member ([starts]), as one undo step per gesture: Orca's gizmos on a
-     * multi-selection. The native side drops each object onto the bed unless [allowSink].
+     * Puts world transform [world] on top of each member's start transform ([starts]): Orca's gizmos on a
+     * multi-selection, one undo step per gesture. The native side drops each object onto the bed unless [allowSink].
      */
-    fun applyGroup(starts: Map<Int, Pose>, allowSink: Boolean = false, f: (Pose) -> Pose) {
+    fun applyGroup(starts: Map<Int, FloatArray>, world: FloatArray, allowSink: Boolean = false) {
         val now = android.os.SystemClock.uptimeMillis()
         if (now - lastPoseEdit > 500 || lastPoseObject != GROUP_EDIT) Native.snapshot()
         lastPoseEdit = now
         lastPoseObject = GROUP_EDIT
-        for ((i, p) in starts) {
-            val q = f(p)
-            val state = Native.setInstance(i, q.x, q.y, q.z, q.rx, q.ry, q.rz, q.sx, q.sy, q.sz, allowSink)
+        val m = FloatArray(16)
+        for ((i, m0) in starts) {
+            android.opengl.Matrix.multiplyMM(m, 0, world, 0, m0, 0)
+            val state = runCatching { Native.setInstanceMatrix(i, m, allowSink) }.getOrNull() ?: continue
             renderer.setState(i, state)
-            if (i == selected) pose = q.copy(x = state[22], y = state[23], z = state[24])
+            if (i == selected) pose = poseOf(state)
         }
         changed()
         redraw()

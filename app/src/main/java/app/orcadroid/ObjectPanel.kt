@@ -43,12 +43,20 @@ fun TransformPanel(scene: Scene, pose: Pose, gizmo: Int, modifier: Modifier = Mo
                 SmallButton("X+90°", Modifier.weight(1f).align(androidx.compose.ui.Alignment.CenterVertically)) { scene.applyPose(pose.copy(rx = pose.rx + quarter)) }
                 SmallButton("Y+90°", Modifier.weight(1f).align(androidx.compose.ui.Alignment.CenterVertically)) { scene.applyPose(pose.copy(ry = pose.ry + quarter)) }
             }
-            GIZMO_SCALE -> {
-                NumField("Scale %", pose.scale * 100, Modifier.weight(1f)) {
-                    if (it > 0f) scene.applyPose(pose.scaledBy(it / 100 / pose.scale))
+            GIZMO_SCALE -> Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumField("Scale %", pose.scale * 100, Modifier.weight(1f)) {
+                        if (it > 0f) scene.applyPose(pose.scaledBy(it / 100 / pose.scale))
+                    }
+                    // Orca's right-click "Scale to fit": fills the build volume, centred on the plate.
+                    SmallButton("Scale to fit", Modifier.weight(1f).align(androidx.compose.ui.Alignment.CenterVertically)) { scene.scaleToFit() }
                 }
-                // Orca's right-click "Scale to fit": fills the build volume, centred on the plate.
-                SmallButton("Scale to fit", Modifier.weight(1f).align(androidx.compose.ui.Alignment.CenterVertically)) { scene.scaleToFit() }
+                // Orca's per-axis scale fields, along the object's own axes.
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumField("X %", pose.sx * 100, Modifier.weight(1f)) { if (it > 0f) scene.applyPose(pose.copy(sx = it / 100)) }
+                    NumField("Y %", pose.sy * 100, Modifier.weight(1f)) { if (it > 0f) scene.applyPose(pose.copy(sy = it / 100)) }
+                    NumField("Z %", pose.sz * 100, Modifier.weight(1f)) { if (it > 0f) scene.applyPose(pose.copy(sz = it / 100)) }
+                }
             }
             else -> {
                 NumField("X mm", pose.x, Modifier.weight(1f)) { scene.applyPose(pose.copy(x = it)) }
@@ -200,37 +208,36 @@ fun GroupActions(scene: Scene, enabled: Boolean, onStatus: (String) -> Unit) {
     }
 }
 
-/** Orca's Move / Rotate / Scale panels on a multi-selection: values of the group as one. */
+/** Orca's Move / Rotate / Scale panels on a multi-selection: values of the group as one, about its centre. */
 @Composable
 fun GroupTransformPanel(scene: Scene, gizmo: Int) {
     val c = remember(scene.revision, scene.group) { scene.renderer.gizmoCenter() } ?: return
-    val starts = { scene.group.associateWith { scene.poseAt(it) } }
     val deg = (180 / PI).toFloat()
+    val apply = { world: FloatArray -> scene.applyGroup(scene.groupMatrices(), world) }
     // Rotation and scale are relative to now, so their fields read 0 / 100 again after each change.
     androidx.compose.runtime.key(scene.revision) {
-        Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             when (gizmo) {
-                GIZMO_ROTATE -> listOf("Turn X°", "Turn Y°", "Turn Z°").forEachIndexed { axis, label ->
-                    NumField(label, 0f, Modifier.weight(1f)) { a ->
-                        val t = a / deg
-                        scene.applyGroup(starts()) { q ->
-                            val off = Transform.rotateVector(floatArrayOf(q.x - c[0], q.y - c[1], q.z - c[2]), axis, t)
-                            Transform.rotateWorld(q, axis, t).copy(x = c[0] + off[0], y = c[1] + off[1], z = c[2] + off[2])
+                GIZMO_ROTATE -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Turn X°", "Turn Y°", "Turn Z°").forEachIndexed { axis, label ->
+                        NumField(label, 0f, Modifier.weight(1f)) { a -> apply(GroupXf.rotate(c, axis, a / deg)) }
+                    }
+                }
+                GIZMO_SCALE -> {
+                    NumField("Scale %", 100f, Modifier.fillMaxWidth()) { pct -> if (pct > 0f) (pct / 100).let { apply(GroupXf.scale(c, it, it, it)) } }
+                    // Orca's per-axis scale: along the world axes for a group (rotated members skew, as there).
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("X %", "Y %", "Z %").forEachIndexed { axis, label ->
+                            NumField(label, 100f, Modifier.weight(1f)) { pct ->
+                                if (pct > 0f) { val k = FloatArray(3) { if (it == axis) pct / 100 else 1f }; apply(GroupXf.scale(c, k[0], k[1], k[2])) }
+                            }
                         }
                     }
                 }
-                GIZMO_SCALE -> NumField("Scale %", 100f, Modifier.weight(1f)) { pct ->
-                    if (pct > 0f) {
-                        val r = pct / 100
-                        scene.applyGroup(starts()) { q ->
-                            q.scaledBy(r).copy(x = c[0] + (q.x - c[0]) * r, y = c[1] + (q.y - c[1]) * r, z = c[2] + (q.z - c[2]) * r)
-                        }
-                    }
-                }
-                else -> {
+                else -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     // The group's centre, as Orca's World coordinates for a multi-selection.
-                    NumField("X mm", c[0], Modifier.weight(1f)) { v -> scene.applyGroup(starts()) { it.copy(x = it.x + v - c[0]) } }
-                    NumField("Y mm", c[1], Modifier.weight(1f)) { v -> scene.applyGroup(starts()) { it.copy(y = it.y + v - c[1]) } }
+                    NumField("X mm", c[0], Modifier.weight(1f)) { v -> apply(GroupXf.move(v - c[0], 0f, 0f)) }
+                    NumField("Y mm", c[1], Modifier.weight(1f)) { v -> apply(GroupXf.move(0f, v - c[1], 0f)) }
                 }
             }
         }

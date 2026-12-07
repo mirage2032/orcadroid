@@ -43,3 +43,29 @@ object Transform {
         return FloatArray(3) { i -> m[i * 3] * v[0] + m[i * 3 + 1] * v[1] + m[i * 3 + 2] * v[2] }
     }
 }
+
+/** World transforms (column-major 4x4) for a group: moved, turned or stretched about a centre, as Orca's gizmos. */
+object GroupXf {
+    fun move(dx: Float, dy: Float, dz: Float) = FloatArray(16).also { android.opengl.Matrix.setIdentityM(it, 0); android.opengl.Matrix.translateM(it, 0, dx, dy, dz) }
+
+    private fun about(c: FloatArray, inner: FloatArray): FloatArray {
+        val t = move(c[0], c[1], c[2])
+        val back = move(-c[0], -c[1], -c[2])
+        val a = FloatArray(16)
+        val out = FloatArray(16)
+        android.opengl.Matrix.multiplyMM(a, 0, inner, 0, back, 0)
+        android.opengl.Matrix.multiplyMM(out, 0, t, 0, a, 0)
+        return out
+    }
+
+    /** Turned by [theta] radians about world [axis] through [c]. */
+    fun rotate(c: FloatArray, axis: Int, theta: Float) = about(c, FloatArray(16).also {
+        android.opengl.Matrix.setRotateM(it, 0, Math.toDegrees(theta.toDouble()).toFloat(),
+            if (axis == 0) 1f else 0f, if (axis == 1) 1f else 0f, if (axis == 2) 1f else 0f)
+    })
+
+    /** Stretched by [sx], [sy], [sz] along the world axes about [c]. */
+    fun scale(c: FloatArray, sx: Float, sy: Float, sz: Float) = about(c, FloatArray(16).also {
+        android.opengl.Matrix.setIdentityM(it, 0); android.opengl.Matrix.scaleM(it, 0, sx, sy, sz)
+    })
+}

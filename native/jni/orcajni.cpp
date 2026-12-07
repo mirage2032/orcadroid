@@ -2598,6 +2598,31 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_setInstance(JNIEnv *env,
     return instance_state(env, mo);
 }
 
+// Sets the first instance's whole transform (column-major 4x4), as Orca's gizmos on a multi-selection do: a group
+// stretched along a world axis skews rotated members, which Euler angles and a scale cannot hold.
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_setInstanceMatrix(JNIEnv *env, jclass, jint obj, jfloatArray matrix, jboolean allowSink)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size() || env->GetArrayLength(matrix) != 16) {
+        throw_java(env, "Bad object index or matrix");
+        return nullptr;
+    }
+    float f[16];
+    env->GetFloatArrayRegion(matrix, 0, 16, f);
+    Transform3d m;
+    for (int i = 0; i < 16; ++i)
+        m.data()[i] = double(f[i]);
+    if (std::abs(m.linear().determinant()) < 1e-9) {
+        throw_java(env, "Degenerate transform");
+        return nullptr;
+    }
+    ModelObject &mo = *g_model.objects[obj];
+    mo.instances.front()->set_transformation(Geometry::Transformation(m));
+    mo.invalidate_bounding_box();
+    mo.ensure_on_bed(allowSink);
+    return instance_state(env, mo);
+}
+
 // Orca's object list: per object "object\t<name>\t<instances>\t<setting overrides>", followed by one
 // "volume\t<ModelVolumeType>\t<name>\t<setting overrides>" per part, modifier or negative volume.
 // Setting overrides Orca lists under an object or volume; the filament ("extruder") shows in its own column there.
