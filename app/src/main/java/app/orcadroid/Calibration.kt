@@ -4,12 +4,14 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -27,7 +29,7 @@ import androidx.compose.ui.unit.dp
  */
 enum class Calibration(val mode: Int, val title: String, val unit: String, val start: Double, val end: Double, val step: Double?, val resize: Boolean) {
     FLOW_RATE(5, "Flow rate", "", 0.0, 0.0, null, false), // type and pattern instead of a range
-    PRESSURE_ADVANCE(3, "Pressure advance", "", 0.0, 0.1, 0.002, false), // tower (3) or line (1)
+    PRESSURE_ADVANCE(3, "Pressure advance", "", 0.0, 0.1, 0.002, false), // tower (3), line (1) or pattern (2)
     TEMPERATURE(6, "Temperature tower", "°C", 230.0, 190.0, null, true), // fixed 5 °C steps
     MAX_VOLUMETRIC_SPEED(7, "Max volumetric speed", "mm³/s", 5.0, 20.0, 0.5, false),
     VFA(8, "VFA", "mm/s", 40.0, 200.0, 10.0, true),
@@ -41,11 +43,14 @@ private val tempPresets = listOf("PLA" to (230 to 190), "ABS/ASA" to (270 to 230
 /** Orca's calibration dialogs in one: pick the test, its range, then it replaces the plate with the test model. */
 @Composable
 fun CalibrationDialog(onDismiss: () -> Unit, onFlow: (type: Int, pattern: Int) -> Unit,
-                      onStart: (Calibration, Int, Double, Double, Double, Boolean) -> Unit) {
+                      onStart: (Calibration, Int, Double, Double, Double, Boolean, DoubleArray?, DoubleArray?) -> Unit) {
     var test by remember { mutableStateOf(Calibration.FLOW_RATE) }
     var flowType by remember { mutableStateOf(2) } // FlowRateCalibrationDialog: YOLO (Recommended)
     var flowPattern by remember { mutableStateOf(0) }
-    var paLine by remember { mutableStateOf(false) }
+    var paMethod by remember { mutableStateOf(0) } // PA_Calibration_Dlg's m_rbMethod: 0 tower, 1 line, 2 pattern
+    val paLine = paMethod == 1
+    var accels by remember { mutableStateOf("") }
+    var speeds by remember { mutableStateOf("") }
     var bowden by remember { mutableStateOf(false) }
     var start by remember(test) { mutableStateOf(test.start.toString()) }
     var end by remember(test) { mutableStateOf(test.end.toString()) }
@@ -54,8 +59,8 @@ fun CalibrationDialog(onDismiss: () -> Unit, onFlow: (type: Int, pattern: Int) -
     // PA_Calibration_Dlg::reset_params: the method and extruder type set end and step; print numbers for the line method.
     fun resetPa() {
         start = "0.0"
-        end = if (bowden) "1.0" else "0.1"
-        step = if (bowden) "0.02" else "0.002"
+        end = if (bowden) "1.0" else if (paMethod == 2) "0.08" else "0.1"
+        step = if (paMethod == 2) (if (bowden) "0.05" else "0.005") else if (bowden) "0.02" else "0.002"
         resize = paLine
     }
     AlertDialog(
@@ -72,7 +77,7 @@ fun CalibrationDialog(onDismiss: () -> Unit, onFlow: (type: Int, pattern: Int) -
                     Chips(listOf("Archimedean Chords", "Monotonic"), flowPattern) { flowPattern = it }
                 }
                 if (test == Calibration.PRESSURE_ADVANCE) {
-                    Chips(listOf("PA Tower", "PA Line"), if (paLine) 1 else 0) { paLine = it == 1; resetPa() }
+                    Chips(listOf("PA Tower", "PA Line", "PA Pattern"), paMethod) { paMethod = it; resetPa() }
                     Chips(listOf("DDE", "Bowden"), if (bowden) 1 else 0) { bowden = it == 1; resetPa() }
                 }
                 if (test == Calibration.TEMPERATURE) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -86,6 +91,13 @@ fun CalibrationDialog(onDismiss: () -> Unit, onFlow: (type: Int, pattern: Int) -
                     NumText("Start", start, Modifier.weight(1f)) { start = it }
                     NumText("End", end, Modifier.weight(1f)) { end = it }
                     if (test.step != null) NumText("Step", step, Modifier.weight(1f)) { step = it }
+                }
+                if (test == Calibration.PRESSURE_ADVANCE && paMethod == 2) {
+                    // m_tiBMAccels / m_tiBMSpeeds: optional lists; one test per pair (batch mode).
+                    OutlinedTextField(accels, { accels = it }, Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text("Accelerations, mm/s²") }, placeholder = { Text("optional, e.g. 1000,3000") })
+                    OutlinedTextField(speeds, { speeds = it }, Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text("Speeds, mm/s") }, placeholder = { Text("optional, e.g. 50,100") })
                 }
                 if (test.resize || (test == Calibration.PRESSURE_ADVANCE && paLine)) Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(resize, { resize = it })
@@ -102,8 +114,10 @@ fun CalibrationDialog(onDismiss: () -> Unit, onFlow: (type: Int, pattern: Int) -
                 val st = step.replace(',', '.').toDoubleOrNull() ?: Double.NaN
                 when (test) {
                     Calibration.FLOW_RATE -> onFlow(flowType, flowPattern)
-                    Calibration.PRESSURE_ADVANCE -> onStart(test, if (paLine) 1 else 3, s, e, st, paLine && resize)
-                    else -> onStart(test, test.mode, s, e, st, test.resize && resize)
+                    // ParseStringValues: whole numbers above 0, split on commas or spaces.
+                    Calibration.PRESSURE_ADVANCE -> onStart(test, listOf(3, 1, 2)[paMethod], s, e, st, paLine && resize,
+                        if (paMethod == 2) parseValues(accels) else null, if (paMethod == 2) parseValues(speeds) else null)
+                    else -> onStart(test, test.mode, s, e, st, test.resize && resize, null, null)
                 }
             }) { Text("OK") }
         },
@@ -123,3 +137,6 @@ private fun NumText(label: String, value: String, modifier: Modifier, onChange: 
     androidx.compose.material3.OutlinedTextField(value, onChange, modifier, label = { Text(label) }, singleLine = true,
         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal))
 }
+
+private fun parseValues(text: String): DoubleArray =
+    text.split(',', ' ').mapNotNull { it.trim().toIntOrNull() }.filter { it > 0 }.map { it.toDouble() }.toDoubleArray()

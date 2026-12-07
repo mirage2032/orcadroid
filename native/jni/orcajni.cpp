@@ -211,6 +211,8 @@ template<class T, class Opt> static void set_config_values(DynamicPrintConfig *c
 
 extern "C" {
 
+static void pa_pattern_gcode(const DynamicPrintConfig &config); // the PA pattern's plate G-code, before each slice
+
 // Must be called once before anything else: Orca writes logs/data and temp files here (Android has no /tmp);
 // resourcesDir holds profiles/ (unpacked from the APK).
 JNIEXPORT void JNICALL Java_app_orcadroid_Native_init(JNIEnv *env, jclass, jstring dataDir, jstring tmpDir,
@@ -710,6 +712,7 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
                 throw std::runtime_error("Nothing to slice on this plate");
             print.set_plate_origin(Vec3d(o.x(), o.y(), 0.));
             print.set_calib_params(g_calib);
+            pa_pattern_gcode(config);
             // As BackgroundSlicingProcess::process_fff: Bambu printers skip checks and take Bambu-only G-code paths.
             print.is_BBL_printer() = g_bundle && g_bundle->is_bbl_vendor();
             print.apply(g_model, config);
@@ -2933,7 +2936,6 @@ static void calib_flowrate(bool linear, int pass, InfillPattern pattern)
 }
 
 // Plater::calib_pa for the line and tower methods.
-// shortcut: no PA pattern yet (Orca arranges handle cubes and injects the pattern as per-plate custom G-code).
 static void calib_pa(const Calib_Params &params)
 {
     const bool tower = params.mode == CalibMode::Calib_PA_Tower;
@@ -2979,6 +2981,145 @@ static void calib_pa(const Calib_Params &params)
     g_calib = params;
 }
 
+// Plater.cpp's has_junction_deviation: Marlin 2 with a junction deviation set.
+static bool has_junction_deviation(const DynamicPrintConfig *printer_config)
+{
+    const auto *flavor = printer_config->option<ConfigOptionEnum<GCodeFlavor>>("gcode_flavor");
+    const auto *jd = printer_config->option<ConfigOptionFloats>("machine_max_junction_deviation");
+    return flavor && flavor->value == GCodeFlavor::gcfMarlinFirmware && jd && !jd->values.empty() && jd->values.front() > 0.0;
+}
+
+// Plater::_calib_pa_pattern: one "handle" cube per (speed, acceleration) pair, arranged on the plate; the pattern itself is
+// custom G-code generated at each slice (pa_pattern_gcode). shortcut: tests that do not fit stay on plate 1 (Orca adds plates).
+static void calib_pa_pattern(const Calib_Params &params)
+{
+    std::vector<double> speeds{params.speeds}, accels{params.accelerations};
+    auto *printer_config = &g_bundle->printers.get_edited_preset().config;
+    DynamicPrintConfig &print_config = g_bundle->prints.get_edited_preset().config;
+    auto *filament_config = &g_bundle->filaments.get_edited_preset().config;
+    const double nozzle_diameter = printer_config->option<ConfigOptionFloats>("nozzle_diameter")->get_at(0);
+    set_config_values<bool, ConfigOptionBoolsNullable>(filament_config, "filament_retract_when_changing_layer", false);
+    set_config_values<bool, ConfigOptionBoolsNullable>(filament_config, "filament_wipe", false);
+    set_config_values<bool, ConfigOptionBools>(printer_config, "wipe", false);
+    set_config_values<bool, ConfigOptionBools>(printer_config, "retract_when_changing_layer", false);
+    printer_config->set_key_value("resonance_avoidance", new ConfigOptionBool(false));
+
+    double accel = print_config.get_abs_value_at("outer_wall_acceleration", params.extruder_id);
+    if (accel == 0)
+        accel = print_config.get_abs_value_at("inner_wall_acceleration", params.extruder_id);
+    if (accel == 0)
+        accel = print_config.get_abs_value_at("default_acceleration", params.extruder_id);
+    if (accels.empty())
+        accels.assign({accel});
+    else
+        accel = *std::max_element(accels.begin(), accels.end()); // the largest sizes the pattern
+    set_config_values<double, ConfigOptionFloatsNullable>(&print_config, "outer_wall_acceleration", accel);
+    print_config.set_key_value("print_sequence", new ConfigOptionEnum(PrintSequence::ByLayer));
+
+    if (!has_junction_deviation(printer_config) && print_config.get_abs_value_at("default_jerk", params.extruder_id) > 0) {
+        double jerk = print_config.get_abs_value_at("outer_wall_jerk", params.extruder_id);
+        if (jerk == 0)
+            jerk = print_config.get_abs_value_at("inner_wall_jerk", params.extruder_id);
+        if (jerk == 0)
+            jerk = print_config.get_abs_value_at("default_jerk", params.extruder_id);
+        for (const char *key : {"default_jerk", "outer_wall_jerk", "inner_wall_jerk", "top_surface_jerk", "infill_jerk", "travel_jerk"})
+            set_config_values<double, ConfigOptionFloatsNullable>(&print_config, key, jerk);
+    }
+    if (has_junction_deviation(printer_config))
+        set_config_values<double, ConfigOptionFloatsNullable>(&print_config, "default_junction_deviation", 0);
+
+    const SuggestedConfigCalibPAPattern suggested;
+    for (const auto &opt : suggested.floats_pairs)
+        set_config_values<double, ConfigOptionFloatsNullable>(&print_config, opt.first, opt.second[0]);
+    for (const auto &opt : suggested.nozzle_ratio_pairs)
+        print_config.set_key_value(opt.first, new ConfigOptionFloatOrPercent(nozzle_diameter * opt.second / 100, false));
+    for (const auto &opt : suggested.int_pairs)
+        print_config.set_key_value(opt.first, new ConfigOptionInt(opt.second));
+    print_config.set_key_value(suggested.brim_pair.first, new ConfigOptionEnum<BrimType>(suggested.brim_pair.second));
+    print_config.set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
+
+    if (speeds.empty()) {
+        const double speed = CalibPressureAdvance::find_optimal_PA_speed(g_bundle->full_config(), print_config.get_abs_value("line_width", nozzle_diameter),
+                                                                         print_config.get_abs_value("layer_height"), 0, 0);
+        set_config_values<double, ConfigOptionFloatsNullable>(&print_config, "outer_wall_speed", speed);
+        speeds.assign({speed});
+    } else if (speeds.size() == 1)
+        set_config_values<double, ConfigOptionFloatsNullable>(&print_config, "outer_wall_speed", speeds.front());
+
+    // new_project + load_generic_subobject("Cube"): a fresh plate with one cube, its mesh centred on its origin.
+    Model model;
+    ModelObject *cube = model.add_object();
+    cube->name = "Cube";
+    cube->add_volume(TriangleMesh(its_make_cube(10, 10, 10)));
+    cube->center_around_origin(false);
+    cube->add_instance();
+    g_undo.clear();
+    g_redo.clear();
+    g_model = std::move(model);
+    cube = g_model.objects.front();
+
+    const DynamicPrintConfig full_config = g_bundle->full_config();
+    const Vec2d o = plate_origin(bed_box(), g_current_plate);
+    const Vec3d origin(o.x(), o.y(), 0.);
+    // The pattern keeps a reference to its Calib_Params (Orca's lives in the dialog): it must be g_calib, which outlives it.
+    g_calib = params;
+    CalibPressureAdvancePattern pa_pattern(g_calib, full_config, g_bundle->is_bbl_vendor(), *cube, origin);
+
+    // Arranged at pattern size (plus spacing), then shrunk back to the handle.
+    BoundingBoxf3 bb = cube->raw_bounding_box();
+    cube->scale((pa_pattern.print_size_x() + 4) / bb.size().x(), (pa_pattern.print_size_y() + 4) / bb.size().y(), pa_pattern.max_layer_z() / bb.size().z());
+    arrangement::ArrangePolygons items;
+    {
+        arrangement::ArrangeParams ap;
+        const Points bedpts = arrangement::get_shrink_bedpts(&full_config, ap);
+        for (size_t i = 0; i < speeds.size() * accels.size(); ++i) {
+            arrangement::ArrangePolygon p;
+            cube->instances[0]->get_arrange_polygon(&p);
+            p.bed_idx = 0;
+            items.emplace_back(p);
+        }
+        arrangement::arrange(items, bedpts, ap);
+    }
+    bb = cube->raw_bounding_box();
+    cube->scale(pa_pattern.handle_xy_size() / bb.size().x(), pa_pattern.handle_xy_size() / bb.size().y(), pa_pattern.max_layer_z() / bb.size().z());
+
+    for (size_t i = 0; i < items.size(); ++i) {
+        const double tspd = speeds[i % speeds.size()], tacc = accels[i / speeds.size()];
+        ModelObject *obj = i == 0 ? cube : g_model.add_object(*cube);
+        obj->name = "pa_pattern_" + std::to_string(int(tspd)) + "_" + std::to_string(int(tacc));
+        if (speeds.size() > 1)
+            obj->config.set_key_value("outer_wall_speed", new ConfigOptionFloatsNullable(1, tspd));
+        if (accels.size() > 1)
+            obj->config.set_key_value("outer_wall_acceleration", new ConfigOptionFloatsNullable(1, tacc));
+        const Vec3d offset(unscale<double>(items[i].translation(X)), unscale<double>(items[i].translation(Y)), 0);
+        obj->instances[0]->set_offset(origin + offset + pa_pattern.handle_pos_offset());
+        obj->ensure_on_bed();
+    }
+    g_model.calib_pa_pattern = std::make_unique<CalibPressureAdvancePattern>(pa_pattern);
+}
+
+// Plater::_calib_pa_pattern_gen_gcode, before each slice: the pattern of every handle on the current plate, merged layer
+// by layer into the plate's custom G-code.
+static void pa_pattern_gcode(const DynamicPrintConfig &config)
+{
+    if (!g_model.calib_pa_pattern || g_calib.mode != CalibMode::Calib_PA_Pattern)
+        return;
+    const BoundingBoxf bed = bed_box();
+    const Vec2d o = plate_origin(bed, g_current_plate);
+    std::vector<CustomGCode::Info> mgc;
+    for (const ModelObject *obj : g_model.objects)
+        if (plate_of(bed, *obj) == g_current_plate)
+            mgc.emplace_back(g_model.calib_pa_pattern->generate_custom_gcodes(config, g_bundle->is_bbl_vendor(), *obj, Vec3d(o.x(), o.y(), 0.)));
+    g_model.curr_plate_index = g_current_plate;
+    if (mgc.empty())
+        return;
+    CustomGCode::Info &pcgc = g_model.plates_custom_gcodes[g_current_plate];
+    pcgc = std::move(mgc[0]);
+    for (size_t i = 0; i < pcgc.gcodes.size(); ++i)
+        for (size_t k = 1; k < mgc.size(); ++k)
+            pcgc.gcodes[i].extra += mgc[k].gcodes[i].extra;
+}
+
 /*
  * Orca's flow rate test (FlowRateCalibrationDialog): type 0 Pass 1, 1 Pass 2, 2 YOLO, 3 YOLO perfectionist; pattern 0
  * Archimedean chords, 1 monotonic. Returns the object count.
@@ -3003,7 +3144,7 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_calibrateFlow(JNIEnv *env, jcla
  * values its dialog rejects. Returns the object count.
  */
 JNIEXPORT jint JNICALL Java_app_orcadroid_Native_calibrate(JNIEnv *env, jclass, jint mode, jdouble start, jdouble end,
-                                                           jdouble step, jboolean resize)
+                                                           jdouble step, jboolean resize, jdoubleArray jaccels, jdoubleArray jspeeds)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_bundle)
@@ -3014,6 +3155,11 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_calibrate(JNIEnv *env, jclass, 
     params.end = end;
     params.step = step;
     params.nozzle_based_resize = resize;
+    for (auto [arr, out] : {std::pair{jaccels, &params.accelerations}, std::pair{jspeeds, &params.speeds}})
+        if (arr != nullptr) {
+            out->resize(env->GetArrayLength(arr));
+            env->GetDoubleArrayRegion(arr, 0, jsize(out->size()), out->data());
+        }
     try {
         // The dialogs' ToDouble/ToULong fail on blank or non-numeric text.
         if (!std::isfinite(start) || !std::isfinite(end) || (mode != int(CalibMode::Calib_Temp_Tower) && !std::isfinite(step)))
@@ -3043,12 +3189,25 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_calibrate(JNIEnv *env, jclass, 
             calib_retraction(params);
             break;
         case CalibMode::Calib_PA_Line:
+        case CalibMode::Calib_PA_Pattern:
         case CalibMode::Calib_PA_Tower:
             // PA_Calibration_Dlg::on_start; "Print numbers" rides on resize.
             if (start < 0 || step < 10 * EPSILON || end < start + step)
                 throw std::runtime_error("Please input valid values:\nStart PA: >= 0.0\nEnd PA: > Start PA\nPA step: >= 0.001");
-            params.print_numbers = resize;
-            calib_pa(params);
+            params.print_numbers = resize || params.mode == CalibMode::Calib_PA_Pattern; // always on for the pattern
+            if (!params.accelerations.empty() && !params.speeds.empty() &&
+                *std::min_element(params.accelerations.begin(), params.accelerations.end()) <=
+                    *std::max_element(params.speeds.begin(), params.speeds.end()))
+                throw std::runtime_error("Acceleration values must be greater than speed values.\nPlease verify the inputs.");
+            if (params.mode == CalibMode::Calib_PA_Pattern) {
+                // Orca's _calib_pa: these first, then the method's own setup.
+                auto *print_config = &g_bundle->prints.get_edited_preset().config;
+                print_config->set_key_value("overhang_reverse", new ConfigOptionBool(false));
+                print_config->set_key_value("precise_z_height", new ConfigOptionBool(false));
+                print_config->set_key_value("wipe_inward", new ConfigOptionBool(false));
+                calib_pa_pattern(params);
+            } else
+                calib_pa(params);
             break;
         default: throw std::runtime_error("This calibration is not available yet");
         }

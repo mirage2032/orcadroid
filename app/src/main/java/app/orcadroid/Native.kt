@@ -189,7 +189,8 @@ object Native {
      * step and "Auto-scale for nozzle". Replaces the scene with the test model and edits the selected presets as Orca
      * does; throws Orca's message on invalid values. Returns the object count.
      */
-    @JvmStatic external fun calibrate(mode: Int, start: Double, end: Double, step: Double, resize: Boolean): Int
+    @JvmStatic external fun calibrate(mode: Int, start: Double, end: Double, step: Double, resize: Boolean,
+                                      accels: DoubleArray? = null, speeds: DoubleArray? = null): Int
 
     /** Orca's flow rate test: [type] 0 Pass 1, 1 Pass 2, 2 YOLO, 3 YOLO perfectionist; [pattern] 0 Archimedean chords, 1 monotonic. */
     @JvmStatic external fun calibrateFlow(type: Int, pattern: Int): Int
