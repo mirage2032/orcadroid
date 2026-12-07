@@ -1,5 +1,9 @@
 package app.orcadroid
 
+import androidx.compose.foundation.clickable
+
+import androidx.compose.ui.draw.alpha
+
 import androidx.compose.foundation.layout.widthIn
 
 import androidx.compose.foundation.layout.PaddingValues
@@ -50,6 +54,10 @@ data class PreviewState(val layers: Int, val low: Int, val high: Int, val movesF
     }
 }
 
+/** libvgcode::EOptionType order, with Orca's legend names. */
+private val PREVIEW_OPTIONS = listOf("Travel", "Wipe", "Retractions", "Deretractions", "Seams", "Tool changes", "Color changes",
+    "Pause", "Custom G-code")
+
 /** Orca's colour schemes (libvgcode::EViewType ordinals) offered in the menu. */
 private val VIEW_TYPES = listOf(1 to "Line type", 5 to "Layer height", 6 to "Line width", 3 to "Speed", 7 to "Volumetric flow rate",
     9 to "Layer time", 11 to "Fan speed", 12 to "Temperature", 14 to "Acceleration", 2 to "Filament")
@@ -76,6 +84,15 @@ fun PreviewOverlay(stale: Boolean, onGl: (() -> Unit) -> Unit) {
     var state by remember { mutableStateOf(PreviewState.read()) }
     var legend by remember { mutableStateOf(emptyList<List<String>>()) }
     var menu by remember { mutableStateOf(false) }
+    var optionsMenu by remember { mutableStateOf(false) }
+    var options by remember { mutableStateOf("") }
+    // A toggle runs on the GL thread: re-read the legend and options a moment later.
+    var toggled by remember { mutableStateOf(0) }
+    LaunchedEffect(toggled) {
+        delay(120)
+        legend = Native.previewLegend().map { it.split('\t') }
+        options = Native.previewOptions()
+    }
     // The legend covers most of a phone's view: start it folded there, open on tablets like Orca.
     val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
     var showLegend by remember { mutableStateOf(wide) }
@@ -83,7 +100,7 @@ fun PreviewOverlay(stale: Boolean, onGl: (() -> Unit) -> Unit) {
     LaunchedEffect(Unit) {
         while (true) {
             val s = PreviewState.read()
-            if (s != state) { state = s; legend = Native.previewLegend().map { it.split('\t') } }
+            if (s != state) { state = s; legend = Native.previewLegend().map { it.split('\t') }; options = Native.previewOptions() }
             delay(150)
         }
     }
@@ -116,9 +133,24 @@ fun PreviewOverlay(stale: Boolean, onGl: (() -> Unit) -> Unit) {
                 TextButton(onClick = { showLegend = !showLegend }, contentPadding = PaddingValues(horizontal = 4.dp)) {
                     Text(if (showLegend) "Legend ▴" else "Legend ▾")
                 }
+                // Orca's legend options: travel moves and markers drawn on the toolpaths.
+                Box {
+                    TextButton(onClick = { optionsMenu = true }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Show ▾") }
+                    DropdownMenu(optionsMenu, onDismissRequest = { optionsMenu = false }) {
+                        PREVIEW_OPTIONS.forEachIndexed { i, name ->
+                            DropdownMenuItem(text = { Text((if (options.getOrNull(i) == '1') "✓ " else "    ") + name) },
+                                onClick = { onGl { Native.previewToggleOption(i) }; toggled++ })
+                        }
+                    }
+                }
             }
             if (showLegend) for (row in legend) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                // Feature types hide and show on a tap, as a click in Orca's legend; hidden ones are dimmed.
+                val role = row.getOrNull(3)?.toIntOrNull()
+                val hidden = row.getOrNull(4) == "0"
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.alpha(if (hidden) 0.4f else 1f)
+                        .then(if (role != null) Modifier.clickable { onGl { Native.previewToggleRole(role) }; toggled++ } else Modifier)) {
                     Box(Modifier.size(12.dp).background(Color(android.graphics.Color.parseColor(row[1]))))
                     Text(row[0], Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1)
                     if (row.getOrElse(2) { "" }.isNotEmpty()) Text(formatTime(row[2].toFloat()), style = MaterialTheme.typography.bodySmall)

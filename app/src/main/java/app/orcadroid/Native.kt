@@ -82,6 +82,12 @@ object Native {
 
     /** "label\t#RRGGBB\tseconds" rows for the current colour scheme. */
     @JvmStatic external fun previewLegend(): Array<String>
+    /** Hides or shows a feature type (GL thread). */
+    @JvmStatic external fun previewToggleRole(role: Int)
+    /** '1'/'0' per option: travel, wipe, retract, unretract, seams, tool change, colour change, pause, custom G-code. */
+    @JvmStatic external fun previewOptions(): String
+    /** GL thread. */
+    @JvmStatic external fun previewToggleOption(option: Int)
 
     const val PRINTER = 0
     const val FILAMENT = 1

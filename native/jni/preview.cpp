@@ -178,6 +178,33 @@ JNIEXPORT jfloat JNICALL Java_app_orcadroid_Native_previewLayerZ(JNIEnv *, jclas
     return g_viewer->get_layer_z(size_t(layer));
 }
 
+// Orca's legend: a click on a feature type hides or shows it (GL thread).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewToggleRole(JNIEnv *, jclass, jint role)
+{
+    std::lock_guard<std::mutex> lock(g_preview_mutex);
+    if (g_viewer && g_loaded && role >= 0 && role < int(libvgcode::EGCodeExtrusionRole::COUNT))
+        g_viewer->toggle_extrusion_role_visibility(libvgcode::EGCodeExtrusionRole(role));
+}
+
+// Orca's legend options (travel, wipe, retractions, unretractions, seams, tool/colour changes, pauses, custom G-code):
+// one '1' or '0' per libvgcode::EOptionType up to CustomGCodes.
+JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_previewOptions(JNIEnv *env, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_preview_mutex);
+    std::string s;
+    for (int i = 0; i <= int(libvgcode::EOptionType::CustomGCodes); ++i)
+        s += g_viewer && g_viewer->is_option_visible(libvgcode::EOptionType(i)) ? '1' : '0';
+    return env->NewStringUTF(s.c_str());
+}
+
+// GL thread.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewToggleOption(JNIEnv *, jclass, jint option)
+{
+    std::lock_guard<std::mutex> lock(g_preview_mutex);
+    if (g_viewer && option >= 0 && option <= int(libvgcode::EOptionType::CustomGCodes))
+        g_viewer->toggle_option_visibility(libvgcode::EOptionType(option));
+}
+
 // Legend for the current colour scheme: "label\t#RRGGBB\tseconds" per feature type, or "value\t#RRGGBB\t" per step
 // of a value range (height, speed, ...).
 JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_previewLegend(JNIEnv *env, jclass)
@@ -189,7 +216,8 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_previewLegend(JNIEnv *e
             for (libvgcode::EGCodeExtrusionRole role : g_viewer->get_extrusion_roles()) {
                 const std::string name = Slic3r::ExtrusionEntity::role_to_string(libvgcode::convert(role));
                 rows.push_back(name + '\t' + hex(g_viewer->get_extrusion_role_color(role)) + '\t' +
-                               std::to_string(int(g_viewer->get_extrusion_role_estimated_time(role))));
+                               std::to_string(int(g_viewer->get_extrusion_role_estimated_time(role))) + '\t' +
+                               std::to_string(int(role)) + '\t' + (g_viewer->is_extrusion_role_visible(role) ? "1" : "0"));
             }
         } else {
             const libvgcode::ColorRange &range = g_viewer->get_color_range(g_viewer->get_view_type());
