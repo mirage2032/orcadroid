@@ -123,6 +123,20 @@ class MainActivity : ComponentActivity() {
     /** Phones: the settings or object-list sheet open over the 3D view, or SHEET_NONE. */
     private var sheet by mutableIntStateOf(SHEET_NONE)
 
+    /** Android 17's local network permission, asked when the printer is first needed; a refusal shows in the status. */
+    private val localNetwork = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
+        if (!ok) status = "Without local network access OrcaDroid cannot reach the printer (Android settings > Apps > OrcaDroid > Permissions)."
+    }
+    private var askedLocalNetwork = false
+
+    private fun askLocalNetwork() {
+        if (android.os.Build.VERSION.SDK_INT < 37 || askedLocalNetwork) return
+        val perm = "android.permission.ACCESS_LOCAL_NETWORK"
+        if (checkSelfPermission(perm) == android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        askedLocalNetwork = true // once per launch: a refused prompt is not repeated on every tab switch
+        localNetwork.launch(perm)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge() // status bar icons follow the light theme instead of white on white
         super.onCreate(savedInstanceState)
@@ -651,6 +665,10 @@ class MainActivity : ComponentActivity() {
             }
         }
         androidx.compose.runtime.LaunchedEffect(scene.selected, scene.toolEnded) { toolCardOpen = false }
+        // The printer is about to be used: Device tab, connection test, sending.
+        androidx.compose.runtime.LaunchedEffect(tab == TAB_DEVICE || connectionDialog || sendDialog) {
+            if (tab == TAB_DEVICE || connectionDialog || sendDialog) askLocalNetwork()
+        }
         // Back leaves the tool first, like Esc: deselecting ends it (only then does Back leave the app).
         androidx.activity.compose.BackHandler(enabled = tab == TAB_PREPARE && scene.selected >= 0) { scene.select(-1) }
         // One GL view for both layouts: moved, not recreated, when the layout switches (rotation, fold).
