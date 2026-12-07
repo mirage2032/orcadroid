@@ -24,7 +24,7 @@ abstract class OrcaLayout : DefaultTask() {
     }
 }
 
-/** Packs Orca's printer/filament/process profiles (JSON only, no images), its calibration and handy models into assets/profiles.zip. */
+/** Packs Orca's printer/filament/process profiles (JSON and the plate textures, no other images), its calibration and handy models into assets/profiles.zip. */
 abstract class ProfilesZip : DefaultTask() {
     @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val profiles: DirectoryProperty
     @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val calib: DirectoryProperty
@@ -40,7 +40,13 @@ abstract class ProfilesZip : DefaultTask() {
         val root = profiles.get().asFile
         val out = output.get().asFile.also { it.deleteRecursively(); it.mkdirs() }
         ZipOutputStream(out.resolve("profiles.zip").outputStream().buffered()).use { zip ->
-            root.walkTopDown().filter { it.isFile && it.extension == "json" }.sorted().forEach { f ->
+            // The JSON, and the plate textures the printer models name ("bed_texture", drawn on the plate as Orca does).
+            val textureRef = Regex("\"bed_texture\"\\s*:\\s*\"([^\"]+)\"")
+            val textures = root.listFiles()!!.filter { it.isDirectory }.flatMap { vendor ->
+                vendor.walkTopDown().filter { it.isFile && it.extension == "json" }
+                    .flatMap { j -> textureRef.findAll(j.readText()).map { vendor.resolve(it.groupValues[1]) } }
+            }.filter { it.isFile }.toSet()
+            (root.walkTopDown().filter { it.isFile && it.extension == "json" } + textures).sorted().forEach { f ->
                 zip.putNextEntry(ZipEntry("profiles/" + f.relativeTo(root).invariantSeparatorsPath))
                 f.inputStream().use { it.copyTo(zip) }
                 zip.closeEntry()

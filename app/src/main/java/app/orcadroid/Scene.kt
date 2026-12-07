@@ -588,6 +588,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         renderer.setPlates(List(plateCount) { i -> p.copyOfRange(2 + 4 * i, 6 + 4 * i) }, currentPlate)
         val bed = Native.bed()
         renderer.printHeight = bed[4]
+        renderer.bedTexture = Native.bedTexture()
         // The excluded area's triangles, relative to the bed's corner, so the renderer can lay them on every plate.
         renderer.excludeArea = bed.copyOfRange(5, bed.size).also { a -> for (k in a.indices) a[k] -= bed[k % 2] }
         if (objectCount == 0) renderer.fitView()

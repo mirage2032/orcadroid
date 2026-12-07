@@ -36,6 +36,10 @@ object Native {
 
     /** Printable area min x, min y, max x, max y, then printable height (mm), then the excluded area as x,y triangles (Orca's plate drawing). */
     @JvmStatic external fun bed(): FloatArray
+    /** The plate's texture file (the printer maker's logo, .svg or .png), "" for none; see Orca's Plater::set_bed_shape. */
+    @JvmStatic external fun bedTexture(): String
+    /** An SVG as RGBA pixels at most [maxPx] on its longer side: width, height, then one int per pixel (bytes R, G, B, A). */
+    @JvmStatic external fun rasterizeSvg(path: String, maxPx: Int): IntArray?
 
     /** Definitions of settings, fields joined by \u001e (see orcajni.cpp); "" for unknown keys. */
     @JvmStatic external fun optionDefs(keys: Array<String>): Array<String>

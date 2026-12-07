@@ -3,6 +3,8 @@
 #include "orcajni.hpp"
 #include "slic3r/Utils/ASCIIFolding.hpp"
 #include "libslic3r/Tesselate.hpp"
+#include "nanosvg/nanosvg.h"
+#include "nanosvg/nanosvgrast.h"
 std::mutex g_mutex;
 Model g_model;
 // Undo/redo: whole-model snapshots, like Orca's Ctrl+Z/Ctrl+Y stack. g_mutex held.
@@ -413,6 +415,54 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_bed(JNIEnv *env, jclass)
     }
     jfloatArray arr = env->NewFloatArray(jsize(out.size()));
     env->SetFloatArrayRegion(arr, 0, jsize(out.size()), out.data());
+    return arr;
+}
+
+// The plate's texture file (a maker's logo), as Plater::set_bed_shape picks it: the printer's bed_custom_texture, else
+// its model's bed_texture; "" for none or a file update_logo_texture_filename would refuse. Orca's own printers show
+// bed type textures instead (render_bedtype_logo). shortcut: those are not drawn.
+JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_bedTexture(JNIEnv *env, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::string out;
+    if (g_bundle && !g_bundle->is_bbl_vendor()) {
+        const DynamicPrintConfig config = current_config();
+        const Preset &printer = g_bundle->printers.get_selected_preset();
+        out = config.opt_string("bed_custom_texture");
+        if (out.empty() && printer.is_system)
+            out = PresetUtils::system_printer_bed_texture(printer);
+        else if (out.empty() && config.has("printer_model") && !config.opt_string("printer_model").empty())
+            out = g_bundle->get_texture_for_printer_model(config.opt_string("printer_model"));
+        boost::system::error_code ec;
+        if (!(boost::algorithm::iends_with(out, ".png") || boost::algorithm::iends_with(out, ".svg")) || !boost::filesystem::exists(out, ec))
+            out.clear();
+    }
+    return env->NewStringUTF(out.c_str());
+}
+
+// An SVG drawn into RGBA pixels at most maxPx on its longer side, as GLTexture::load_from_svg: width, height, then the
+// pixels (one int each, bytes R, G, B, A); null when it cannot be read.
+JNIEXPORT jintArray JNICALL Java_app_orcadroid_Native_rasterizeSvg(JNIEnv *env, jclass, jstring path, jint maxPx)
+{
+    NSVGimage *image = nsvgParseFromFile(to_string(env, path).c_str(), "px", 96.0f);
+    if (image == nullptr)
+        return nullptr;
+    const float scale = float(maxPx) / std::max(image->width, image->height);
+    const int w = int(scale * image->width), h = int(scale * image->height);
+    NSVGrasterizer *rast = w > 0 && h > 0 ? nsvgCreateRasterizer() : nullptr;
+    if (rast == nullptr) {
+        nsvgDelete(image);
+        return nullptr;
+    }
+    std::vector<jint> out(2 + size_t(w) * size_t(h), 0);
+    out[0] = w;
+    out[1] = h;
+    nsvgRasterizeXY(rast, image, 0, 0, float(w) / image->width, float(h) / image->height,
+                    reinterpret_cast<unsigned char *>(out.data() + 2), w, h, w * 4);
+    nsvgDeleteRasterizer(rast);
+    nsvgDelete(image);
+    jintArray arr = env->NewIntArray(jsize(out.size()));
+    env->SetIntArrayRegion(arr, 0, jsize(out.size()), out.data());
     return arr;
 }
 

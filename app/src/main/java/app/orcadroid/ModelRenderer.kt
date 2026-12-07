@@ -260,6 +260,12 @@ class ModelRenderer : GLSurfaceView.Renderer {
     @Volatile var highlight: Pair<Int, FloatArray>? = null
     /** Dark theme: Orca's dark canvas. */
     @Volatile var dark = false
+    /** The plate texture file (Native.bedTexture: the printer maker's logo), "" for none; loaded on the GL thread. */
+    var bedTexture = ""
+        set(v) { synchronized(lock) { if (v != field) { field = v; textureDirty = true } } }
+    private var textureDirty = false
+    private var textureId = 0
+    private var textureProgram = 0
 
     /** Preview tab: draw the sliced toolpaths (Orca's libvgcode) instead of the objects. */
     @Volatile var preview = false
@@ -343,7 +349,10 @@ class ModelRenderer : GLSurfaceView.Renderer {
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         program = buildProgram()
+        textureProgram = buildProgram(TEXTURE_VERTEX, TEXTURE_FRAGMENT)
         synchronized(lock) {
+            textureId = 0
+            textureDirty = bedTexture.isNotEmpty()
             // A new GL context: every old buffer id is gone; re-upload lazily in onDrawFrame.
             bedDirty = true
             bedVbo = 0
@@ -449,6 +458,11 @@ class ModelRenderer : GLSurfaceView.Renderer {
 
     override fun onDrawFrame(gl: GL10?) {
         onFrame?.invoke()
+        // A new plate texture, read outside the lock (rasterizing takes a moment; the UI thread takes the lock too).
+        synchronized(lock) { if (textureDirty) { textureDirty = false; bedTexture } else null }?.let { path ->
+            if (textureId != 0) glDeleteTextures(1, intArrayOf(textureId), 0)
+            textureId = if (path.isEmpty()) 0 else loadTexture(path)
+        }
         val toDraw = synchronized(lock) {
             if (bedDirty) {
                 if (bedVbo != 0) vbosToDelete += bedVbo
@@ -533,6 +547,29 @@ class ModelRenderer : GLSurfaceView.Renderer {
             glUniform3f(uColor, 0.6f, 0.6f, 0.6f); glUniform1f(uAlpha, 0.3f)
             glDrawArrays(GL_TRIANGLES, currentExcludeVertices, excludeVertices - currentExcludeVertices)
             glUniform1f(uAlpha, 1f); glDepthMask(true); glDisable(GL_BLEND)
+        }
+        // PartPlate::render_logo, third-party printers: the texture over the selected plate, after the grid, not from below.
+        // shortcut: drawn over the plate's bounding box (Orca fills the bed's outline; their textures fit that box).
+        val plate = plates.getOrNull(currentPlate)
+        if (textureId != 0 && plate != null && pitch > 0) {
+            glUseProgram(textureProgram)
+            glUniformMatrix4fv(glGetUniformLocation(textureProgram, "uMvp"), 1, false, vp, 0)
+            glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); glDepthMask(false)
+            glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, textureId)
+            glUniform1i(glGetUniformLocation(textureProgram, "uTex"), 0)
+            // x, y, z, u, v: the image's top edge at the back of the plate (append_expolygon_triangles' flipped v).
+            val (x0, y0, x1, y1) = plate.toList()
+            val quad = floatArrayOf(x0, y0, 0.02f, 0f, 1f, x1, y0, 0.02f, 1f, 1f, x1, y1, 0.02f, 1f, 0f, x0, y1, 0.02f, 0f, 0f)
+            val buf = ByteBuffer.allocateDirect(quad.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().put(quad).position(0)
+            glBindBuffer(GL_ARRAY_BUFFER, 0)
+            glEnableVertexAttribArray(0); glEnableVertexAttribArray(1)
+            glVertexAttribPointer(0, 3, GL_FLOAT, false, 20, buf)
+            glVertexAttribPointer(1, 2, GL_FLOAT, false, 20, (buf.duplicate() as FloatBuffer).position(3))
+            glDrawArrays(GL_TRIANGLE_FAN, 0, 4)
+            glDisableVertexAttribArray(1)
+            glBindTexture(GL_TEXTURE_2D, 0)
+            glDepthMask(true); glDisable(GL_BLEND)
+            glUseProgram(program)
         }
 
         if (preview) {
@@ -863,7 +900,34 @@ class ModelRenderer : GLSurfaceView.Renderer {
         return id
     }
 
-    private fun buildProgram(): Int {
+    /** A plate texture as Orca's PartPlateList::load_logo_texture: SVG rasterized at up to 2048 px, PNG as is; mipmapped. */
+    private fun loadTexture(path: String): Int {
+        val maxSize = IntArray(1).also { glGetIntegerv(GL_MAX_TEXTURE_SIZE, it, 0) }[0]
+        val (w, h, rgba) = if (path.endsWith(".svg", ignoreCase = true)) {
+            val px = Native.rasterizeSvg(path, minOf(maxSize, 2048)) ?: return 0
+            Triple(px[0], px[1], ByteBuffer.allocateDirect((px.size - 2) * 4).order(ByteOrder.LITTLE_ENDIAN).also { it.asIntBuffer().put(px, 2, px.size - 2) })
+        } else {
+            val bmp = android.graphics.BitmapFactory.decodeFile(path) ?: return 0
+            val argb = IntArray(bmp.width * bmp.height).also { bmp.getPixels(it, 0, bmp.width, 0, 0, bmp.width, bmp.height) }
+            val out = ByteBuffer.allocateDirect(argb.size * 4)
+            for (c in argb) out.put((c shr 16).toByte()).put((c shr 8).toByte()).put(c.toByte()).put((c ushr 24).toByte())
+            Triple(bmp.width, bmp.height, out).also { bmp.recycle() }
+        }
+        rgba.position(0)
+        val id = IntArray(1).also { glGenTextures(1, it, 0) }[0]
+        glBindTexture(GL_TEXTURE_2D, id)
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1)
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba)
+        glGenerateMipmap(GL_TEXTURE_2D)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+        glBindTexture(GL_TEXTURE_2D, 0)
+        return id
+    }
+
+    private fun buildProgram(vertex: String = VERTEX, fragment: String = FRAGMENT): Int {
         fun shader(type: Int, src: String): Int = glCreateShader(type).also {
             glShaderSource(it, src)
             glCompileShader(it)
@@ -871,14 +935,29 @@ class ModelRenderer : GLSurfaceView.Renderer {
             check(ok[0] != 0) { glGetShaderInfoLog(it) }
         }
         val p = glCreateProgram()
-        glAttachShader(p, shader(GL_VERTEX_SHADER, VERTEX))
-        glAttachShader(p, shader(GL_FRAGMENT_SHADER, FRAGMENT))
+        glAttachShader(p, shader(GL_VERTEX_SHADER, vertex))
+        glAttachShader(p, shader(GL_FRAGMENT_SHADER, fragment))
         glLinkProgram(p)
         return p
     }
 
     companion object {
         const val FOV_Y = 40f
+        /** Orca's printbed shader for a third-party texture (non_svg_color, opaque background off): the texture as is. */
+        private const val TEXTURE_VERTEX = """#version 300 es
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec2 aUv;
+uniform mat4 uMvp;
+out vec2 vUv;
+void main() { vUv = aUv; gl_Position = uMvp * vec4(aPos, 1.0); }
+"""
+        private const val TEXTURE_FRAGMENT = """#version 300 es
+precision mediump float;
+uniform sampler2D uTex;
+in vec2 vUv;
+out vec4 color;
+void main() { color = texture(uTex, vUv); }
+"""
         val AXIS_COLORS = arrayOf(floatArrayOf(0.85f, 0.15f, 0.15f), floatArrayOf(0.15f, 0.7f, 0.2f), floatArrayOf(0.15f, 0.35f, 0.9f))
 
         /** Unit arrow along +Z: 8-sided shaft (0..0.78) and cone head (0.78..1); x,y,z,nx,ny,nz per vertex. */
