@@ -32,11 +32,12 @@ jobs:
         id: version
         run: tools/check_version.sh
 
-      - name: Free disk space (the native deps take ~12 GB to build)
+      - name: Free disk space (the native deps take ~12 GB to build, the app ~4 GB)
         uses: jlumbroso/free-disk-space@main
         with:
           android: false
           tool-cache: false
+          large-packages: false # the slow apt part; the rest frees enough
 
       - name: OrcaSlicer submodule
         run: git submodule update --init --depth 1 native/OrcaSlicer
@@ -46,6 +47,9 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      # Gradle distribution, plugins and Maven dependencies, cached between runs.
+      - uses: gradle/actions/setup-gradle@v4
+
       - name: Android SDK, NDK and CMake
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.1" "ndk;$NDK_VERSION" >/dev/null
@@ -53,17 +57,28 @@ jobs:
           sudo apt-get install -y ccache
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
           echo "sdk.dir=$ANDROID_HOME" > local.properties
+          echo "runner: $(nproc) cores, $(free -g | awk '/Mem/{print $2}') GB RAM"; df -h / | tail -1
 
       - name: Deps key
         id: deps
         run: echo "key=deps-$(git rev-parse HEAD:native/OrcaSlicer)-${{ hashFiles('native/build-deps.sh', 'native/patches/**', 'native/android-arm64.toolchain.cmake') }}" >> "$GITHUB_OUTPUT"
 
+      # Restored and saved as separate steps: actions/cache saves only when the whole job succeeds, and a failed
+      # APK build would throw away hours of deps build.
       - name: Native deps cache
         id: deps-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: native/OrcaSlicer/deps/build-android/OrcaSlicer_dep/usr/local
           key: ${{ steps.deps.outputs.key }}
+
+      - name: Deps source downloads cache
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: build/dl-cache
+          key: deps-downloads-${{ hashFiles('native/build-deps.sh') }}-${{ steps.deps.outputs.key }}
+          restore-keys: deps-downloads-
 
       - name: Build native deps (hours, only on the first run or after a deps change)
         if: steps.deps-cache.outputs.cache-hit != 'true'
@@ -72,6 +87,13 @@ jobs:
           # Keep only the installed prefix: the build trees fill the disk.
           find native/OrcaSlicer/deps/build-android -mindepth 1 -maxdepth 1 ! -name OrcaSlicer_dep -exec rm -rf {} +
 
+      - name: Save native deps
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: native/OrcaSlicer/deps/build-android/OrcaSlicer_dep/usr/local
+          key: ${{ steps.deps.outputs.key }}
+
       - name: Apply Orca patches
         run: |
           for p in native/patches/*.patch; do
@@ -79,7 +101,7 @@ jobs:
           done
 
       - name: Compiler cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/ccache
           key: ccache-${{ github.sha }}
@@ -97,13 +119,25 @@ jobs:
       - name: Build APK
         env:
           CCACHE: ccache
-          CCACHE_DIR: ~/.cache/ccache
           CCACHE_MAXSIZE: 3G
           CCACHE_BASEDIR: ${{ github.workspace }}
+          # The NDK is reinstalled each run: match compilers by content, not by file time (every lookup would miss).
+          CCACHE_COMPILERCHECK: content
+          # A fresh checkout gives every source a new time stamp.
+          CCACHE_SLOPPINESS: include_file_mtime,include_file_ctime,time_macros
         run: |
           export CCACHE_DIR="$HOME/.cache/ccache"
+          ccache -z
           make debug
-          ccache -s | tail -5
+          ccache -s
+
+      # Saved even when the build fails, so the next run resumes from what compiled.
+      - name: Save compiler cache
+        if: always() && steps.version.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ github.sha }}
 
       - uses: actions/upload-artifact@v4
         with:
