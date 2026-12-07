@@ -3035,6 +3035,94 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_layerProfile(JNIEnv *env
     return arr;
 }
 
+// Orca's plate menu "Arrange current plate": the instances on the current plate, arranged on it alone.
+// Returns how many did not fit (left where they were).
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_arrangePlate(JNIEnv *env, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    try {
+        const DynamicPrintConfig config = current_config();
+        arrangement::ArrangeParams params = arrange_params(config);
+        const BoundingBoxf bed = bed_box();
+        const Vec2d origin = plate_origin(bed, g_current_plate);
+        arrangement::ArrangePolygons selected, unselected;
+        std::vector<ModelInstance *> instances;
+        for (ModelObject *mo : g_model.objects)
+            for (size_t i = 0; i < mo->instances.size(); ++i)
+                if (plate_of(bed, *mo, i) == g_current_plate) {
+                    arrangement::ArrangePolygon ap = get_instance_arrange_poly(mo->instances[i], config);
+                    ap.translation -= scaled<coord_t>(origin);
+                    ap.itemid = int(selected.size());
+                    selected.push_back(std::move(ap));
+                    instances.push_back(mo->instances[i]);
+                }
+        if (selected.empty())
+            return 0;
+        push_undo();
+        arrangement::update_arrange_items(selected, unselected, &config, params);
+        arrangement::arrange(selected, unselected, get_shrink_bedpts(&config, params), params);
+        int misfits = 0;
+        for (size_t i = 0; i < selected.size(); ++i) {
+            const arrangement::ArrangePolygon &ap = selected[i];
+            if (ap.bed_idx != 0) {
+                ++misfits;
+                continue;
+            }
+            instances[i]->apply_arrange_result(ap.translation.cast<double>() + scaled<double>(origin), ap.rotation);
+            instances[i]->get_object()->invalidate_bounding_box();
+        }
+        for (ModelObject *mo : g_model.objects)
+            mo->ensure_on_bed();
+        return misfits;
+    } catch (const std::exception &e) {
+        throw_java(env, e.what());
+        return 0;
+    }
+}
+
+// Orca's plate menu "Delete all objects on the current plate": its instances go; objects left without one go too.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_deletePlateObjects(JNIEnv *, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const BoundingBoxf bed = bed_box();
+    push_undo();
+    for (int oi = int(g_model.objects.size()) - 1; oi >= 0; --oi) {
+        ModelObject *mo = g_model.objects[oi];
+        for (int i = int(mo->instances.size()) - 1; i >= 0; --i)
+            if (plate_of(bed, *mo, size_t(i)) == g_current_plate)
+                mo->delete_instance(size_t(i));
+        if (mo->instances.empty())
+            g_model.delete_object(size_t(oi));
+        else
+            mo->invalidate_bounding_box();
+    }
+}
+
+// Orca's "Set as Individual Objects" (ObjectList::instances_to_separated_objects): each instance of the object
+// becomes an object of its own. Returns how many objects there are now from it.
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_instancesToObjects(JNIEnv *env, jclass, jint obj)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size()) {
+        throw_java(env, "Bad object index");
+        return 0;
+    }
+    const int count = int(g_model.objects[obj]->instances.size());
+    if (count < 2)
+        return 1;
+    push_undo();
+    for (int i = count - 1; i > 0; --i) {
+        ModelObject *copy = g_model.add_object(*g_model.objects[obj]);
+        for (int k = int(copy->instances.size()) - 1; k >= 0; --k)
+            if (k != i)
+                copy->delete_instance(size_t(k));
+        copy->invalidate_bounding_box();
+        g_model.objects[obj]->delete_instance(size_t(i));
+    }
+    g_model.objects[obj]->invalidate_bounding_box();
+    return count;
+}
+
 // Arranges every object on the bed, as Orca's Arrange (A) with its default settings: auto spacing,
 // no rotation. Mirrors init_arrange_params() and ArrangeJob::process() in slic3r/GUI/Jobs/ArrangeJob.cpp.
 // Returns how many objects could not be placed on any plate.
@@ -3085,7 +3173,7 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_arrange(JNIEnv *env, jclass)
     }
 }
 
-// Auto-orients one object (obj >= 0) or all, as Orca's Orient with its default "minimize support area".
+// Auto-orients one object (obj >= 0), all (-1) or those on the current plate (-2, Orca's "Auto rotate current plate"), as Orca's Orient with its default "minimize support area".
 // Mirrors OrientJob::process() and get_orient_mesh() in slic3r/GUI/Jobs/OrientJob.cpp.
 JNIEXPORT void JNICALL Java_app_orcadroid_Native_orient(JNIEnv *env, jclass, jint obj)
 {
@@ -3096,9 +3184,11 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_orient(JNIEnv *env, jclass, jin
     try {
         const DynamicPrintConfig config = current_config();
         orientation::OrientMeshs selected, unselected;
+        const BoundingBoxf bed = bed_box();
         for (size_t oi = 0; oi < g_model.objects.size(); ++oi) {
             ModelObject *mo = g_model.objects[oi];
-            for (ModelInstance *mi : mo->instances) {
+            for (size_t ii = 0; ii < mo->instances.size(); ++ii) {
+                ModelInstance *mi = mo->instances[ii];
                 orientation::OrientMesh om;
                 om.name = mo->name;
                 om.mesh = mo->mesh();
@@ -3119,7 +3209,8 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_orient(JNIEnv *env, jclass, jin
                     mi->get_object()->invalidate_bounding_box();
                     mi->get_object()->ensure_on_bed();
                 };
-                (obj < 0 || int(oi) == obj ? selected : unselected).push_back(std::move(om));
+                const bool chosen = obj == -1 || int(oi) == obj || (obj == -2 && plate_of(bed, *mo, ii) == g_current_plate);
+                (chosen ? selected : unselected).push_back(std::move(om));
             }
         }
         // setMinimalSupportAreaPrams() in OrientJob.cpp: Orca's default orient settings (min_area = true).

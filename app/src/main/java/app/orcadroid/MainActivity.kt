@@ -555,7 +555,21 @@ class MainActivity : ComponentActivity() {
             verticalAlignment = Alignment.CenterVertically) {
             PillTabs(List(scene.plateCount) { "Plate ${it + 1}" }, scene.currentPlate, small = true, enabled = !busy) { scene.selectPlate(it) }
             RoundIconButton("toolbar_add_plate", "Add plate", enabled = !busy, size = 38.dp) { scene.addPlate() }
-            if (scene.plateCount > 1) TextButton(enabled = !busy, onClick = { scene.deletePlate(scene.currentPlate) }) { Text("Delete plate") }
+            // Orca's plate menu (right click on a plate's name there).
+            Box {
+                var open by remember { mutableStateOf(false) }
+                LineIconButton(LineIcons.More, "Plate menu") { if (!busy) open = true }
+                DropdownMenu(open, onDismissRequest = { open = false }) {
+                    DropdownMenuItem(text = { Text("Arrange current plate") }, onClick = { open = false; modelJob("Arranging…") {
+                        val misfits = Native.arrangePlate(); if (misfits > 0) "$misfits object(s) did not fit on the plate" else "Arranged" } })
+                    DropdownMenuItem(text = { Text("Auto rotate current plate") }, onClick = { open = false
+                        modelJob("Orienting…") { Native.orient(-2); "Oriented" } })
+                    DropdownMenuItem(text = { Text("Delete all objects on the current plate") }, onClick = { open = false
+                        Native.deletePlateObjects(); scene.clearMeasure(); scene.reload() })
+                    if (scene.plateCount > 1) DropdownMenuItem(text = { Text("Remove the selected plate") },
+                        onClick = { open = false; scene.deletePlate(scene.currentPlate) })
+                }
+            }
         }
     }
 

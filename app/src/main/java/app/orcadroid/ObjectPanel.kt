@@ -79,6 +79,11 @@ fun ObjectActions(scene: Scene, enabled: Boolean, onArrange: () -> Unit, onFillB
             SmallButton("Fill bed: copies", Modifier.weight(1f), enabled) { onFillBed(false) }
             SmallButton("Fill bed: instances", Modifier.weight(1f), enabled) { onFillBed(true) }
         }
+        // Orca's "Set as Individual Objects", for an object with several instances.
+        val instances = remember(scene.selected, scene.revision) { readObjectList().getOrNull(scene.selected)?.instances ?: 1 }
+        if (instances > 1) SmallButton("Set as Individual Objects", Modifier.fillMaxWidth(), enabled) {
+            Native.instancesToObjects(scene.selected); scene.reload(select = scene.selected)
+        }
         if (pose != null && pose.z < -0.001f) SmallButton("Drop to bed", Modifier.fillMaxWidth(), enabled) { scene.applyPose(pose.copy(z = 0f)) }
         // Orca's Printable check item: unticked, the object stays on the plate but is not sliced.
         val printable = remember(scene.selected, scene.revision) { readObjectList().getOrNull(scene.selected)?.printable ?: true }

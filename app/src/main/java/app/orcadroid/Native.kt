@@ -335,6 +335,12 @@ object Native {
     @JvmStatic external fun setInstances(obj: Int, count: Int): Int
     /** Orca's Edit > Delete all: the objects go, plates and settings stay. */
     @JvmStatic external fun deleteAll()
+    /** Orca's plate menu: Arrange current plate; returns how many did not fit. */
+    @JvmStatic external fun arrangePlate(): Int
+    /** Orca's plate menu: Delete all objects on the current plate. */
+    @JvmStatic external fun deletePlateObjects()
+    /** Orca's Set as Individual Objects: each instance becomes an object; returns the count. */
+    @JvmStatic external fun instancesToObjects(obj: Int): Int
     /** Orca's Variable layer height: action 0 reset, 1 adaptive, 2 smooth, -1 read; returns z, height pairs. */
     @JvmStatic external fun layerProfile(obj: Int, action: Int, quality: Float, radius: Int, keepMin: Boolean): FloatArray
     /** Orca's Fill bed with copies (new objects) or with instances; returns how many were added. */
