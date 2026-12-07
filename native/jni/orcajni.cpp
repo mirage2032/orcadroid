@@ -1005,11 +1005,23 @@ static int g_error_object = -1; // the model object the last failed slice named,
 
 JNIEXPORT jint JNICALL Java_app_orcadroid_Native_sliceErrorObject(JNIEnv *, jclass) { return g_error_object; }
 
+// Each plate keeps its Print between slices, as Orca's BackgroundSlicingProcess keeps one per plate: Print::apply then
+// invalidates only the steps a change touches, so a pause or a G-code setting reruns the G-code export alone.
+// shortcut: kept until the app exits (Orca frees them with the plate); a plate's slicing data stays in memory.
+static std::map<int, std::unique_ptr<Print>> g_prints;
+
 JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, jstring outPath, jstring nameBase)
 {
     g_error_object = -1;
-    Print print; // outside the try: its objects name the parts in SlicingErrors
     int plate = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        plate = g_current_plate;
+    }
+    std::unique_ptr<Print> &slot = g_prints[plate];
+    if (!slot)
+        slot = std::make_unique<Print>();
+    Print &print = *slot; // outside the try: its objects name the parts in SlicingErrors
     try {
         DynamicPrintConfig config;
         {
@@ -1023,7 +1035,8 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
             if (g_model.objects.empty())
                 throw std::runtime_error("No model loaded");
             sync_plate_settings();
-            plate = g_current_plate;
+            if (plate != g_current_plate)
+                throw std::runtime_error("The plate changed while slicing started");
             config.apply(g_plate_configs[g_current_plate]); // BackgroundSlicingProcess::apply: the plate's settings win
             // Orca slices the current plate: instances outside its area are left out, G-code is relative to it.
             const Vec2d o = plate_origin(bed_box(), g_current_plate);
@@ -1109,6 +1122,18 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
             ~Active() { std::lock_guard<std::mutex> l(g_progress_mutex); g_active_print = nullptr; }
         } active(&print);
         print.process();
+        // The steps Print::apply kept did not run again, so their warnings come from their state, as Orca's
+        // notifications stay up for them (the same texts from the steps that ran are dropped by add()).
+        {
+            std::lock_guard<std::mutex> l(g_progress_mutex);
+            for (int step = 0; step < psCount; ++step)
+                for (const PrintStateBase::Warning &w : print.step_state_with_warnings(PrintStep(step)).warnings)
+                    add(w.message_id == PrintStateBase::SlicingEmptyGcodeLayers ? 'S' : 'W', ObjectID(), w.message);
+            for (const PrintObject *po : print.objects())
+                for (int step = 0; step < posCount; ++step)
+                    for (const PrintStateBase::Warning &w : po->step_state_with_warnings(PrintObjectStep(step)).warnings)
+                        add(w.message_id == PrintStateBase::SlicingReplaceInitEmptyLayers ? 'S' : 'W', po->model_object()->id(), w.message);
+        }
         auto result = std::make_shared<GCodeProcessorResult>(); // kept by the preview
         // Thumbnails rendered by the app before slicing (setThumbnails), as Orca's GUI renders them on request.
         ThumbnailsGeneratorCallback thumbnails = nullptr;
