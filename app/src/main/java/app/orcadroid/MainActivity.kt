@@ -68,7 +68,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalDensity
@@ -1156,7 +1155,10 @@ class MainActivity : ComponentActivity() {
         // Back leaves the tool first, like Esc: deselecting ends it (only then does Back leave the app).
         androidx.activity.compose.BackHandler(enabled = tab == TAB_PREPARE && scene.selected >= 0) { scene.select(-1) }
         // One GL view for both layouts: moved, not recreated, when the layout switches (rotation, fold).
-        val viewport = remember { movableContentOf { AndroidView(factory = { view }, modifier = Modifier.fillMaxSize()) } }
+        val viewport = remember { movableContentOf { AndroidView(factory = { view },
+            // Clipped: Android 11's SurfaceView punches its hole with an unbounded drawColor(CLEAR), which without a clip
+            // wiped everything drawn before it (top bar, sidebar, status bar strip went black on a Black Shark 4).
+            modifier = Modifier.fillMaxSize().clipToBounds()) } }
         // The 3D view with what floats over it: plates on top, status and the tool's controls at the bottom.
         val canvas = @Composable {
             // The camera centres on the part of the view the rail and the tool card leave free.
@@ -1205,10 +1207,7 @@ class MainActivity : ComponentActivity() {
         }
 
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-            // Drawn after the 3D view (zIndex) on its own background: on some phones (seen on a Xiaomi) the GL view's
-            // SurfaceView hole-punch clears everything drawn before it, leaving the top bar and sidebar black.
-            Row(Modifier.zIndex(1f).background(MaterialTheme.colorScheme.surface).fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 // Tabs take the leftover width on phones; File keeps its one line.
                 PillTabs(listOf("Prepare", "Preview", "Device"), tab, if (wide) Modifier else Modifier.weight(1f), fill = !wide) { tab = it }
@@ -1219,8 +1218,7 @@ class MainActivity : ComponentActivity() {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (wide) Row(Modifier.fillMaxSize()) {
                     // Tablets keep Orca's sidebar: it sits beside the model, not over it.
-                    Column(Modifier.zIndex(1f).background(MaterialTheme.colorScheme.surface).width(360.dp).fillMaxHeight()
-                        .verticalScroll(rememberScrollState()).padding(8.dp),
+                    Column(Modifier.width(360.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         StatusLine()
                         PresetsCard()
