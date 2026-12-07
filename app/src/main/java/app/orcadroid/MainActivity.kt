@@ -221,11 +221,20 @@ class MainActivity : ComponentActivity() {
         // A project preset saved by an older build ("name(file.3mf)") is gone: its system parent, else the maker's first
         // printer, never Orca's empty default.
         fun select(type: Int, name: String) =
-            Native.selectPreset(type, name) || Native.selectPreset(type, name.replace(Regex("\\([^()]*\\.3mf\\)$"), ""))
+            Native.selectPreset(type, name) || Native.selectPreset(type, withoutProjectSuffix(name))
         if (!select(Native.PRINTER, printer) || Native.restorableName(Native.PRINTER).isEmpty()) presetRows(Native.PRINTER).firstOrNull()?.let { Native.selectPreset(Native.PRINTER, it.value) }
         for (t in listOf(Native.PROCESS, Native.FILAMENT)) prefs.getString(presetKeys[t], null)?.let { select(t, it) }
         restoreFilamentList()
     }
+
+    /** A project preset's name without its file ("name(file.3mf)" -> "name", PresetCollection::load_external_preset). */
+    private fun withoutProjectSuffix(name: String) = name.replace(Regex("\\([^()]*\\.3mf\\)$"), "")
+
+    /** How the favourites store [name] of [type]: printers as "vendor\tname" (the maker list selects them in one tap). */
+    private fun favouriteValue(type: Int, name: String) =
+        if (type == Native.PRINTER) printerFavourite(prefs.getString("vendor", "").orEmpty(), name) else name
+
+    private fun printerFavourite(vendor: String, name: String) = "$vendor\t$name"
 
     /**
      * Orca keeps each printer's filament list (filament_01..., filament_colors in its app config) and puts it back at
@@ -236,7 +245,7 @@ class MainActivity : ComponentActivity() {
     private fun saveFilamentList() {
         val key = filamentListKey() ?: return
         // A project's own preset ("name(file.3mf)") is gone after a restart: its name without the file stays readable.
-        val lines = readFilaments().map { it.preset.replace(Regex("\\([^()]*\\.3mf\\)$"), "") + "\t" + it.colour }
+        val lines = readFilaments().map { withoutProjectSuffix(it.preset) + "\t" + it.colour }
         prefs.edit().putString(key, lines.joinToString("\n")).apply()
     }
 
@@ -303,7 +312,7 @@ class MainActivity : ComponentActivity() {
             // A deleted preset leaves the favourites too (the maker list would otherwise offer a printer that is gone).
             val name = presetNames[type].orEmpty()
             val parent = Native.deletePreset(type)
-            val value = if (type == Native.PRINTER) "${prefs.getString("vendor", "")}\t$name" else name
+            val value = favouriteValue(type, name)
             if (value in favourites(type)) toggleFavourite(type, value)
             // Back to the preset it was based on, like Orca; printers also re-pick filament and process.
             if (parent.isEmpty() || !Native.selectPreset(type, parent)) Native.selectPreset(type, presetRows(type).first().value)
@@ -367,7 +376,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun FavouriteStar(type: Int) {
         val name = presetNames[type] ?: return
-        val value = if (type == Native.PRINTER) "${prefs.getString("vendor", "")}\t$name" else name
+        val value = favouriteValue(type, name)
         @Suppress("UNUSED_EXPRESSION") favouritesRevision // redraw on a toggle
         val on = value in favourites(type)
         TextButton(onClick = { toggleFavourite(type, value) }) {
@@ -386,7 +395,7 @@ class MainActivity : ComponentActivity() {
         // Favourite printers first: one tap loads their maker and selects them.
         // The user's own printers too, of any maker, under User presets (one tap, as favourites).
         val own = Native.userPrinters().map { it.split('\t') }.sortedBy { it[0].lowercase() }
-            .map { (name, vendor) -> PickRow(listOf(name), "\u0001$vendor\t$name") }
+            .map { (name, vendor) -> PickRow(listOf(name), "\u0001" + printerFavourite(vendor, name)) }
         val ownValues = own.map { it.value }.toSet()
         val favs = { favourites(Native.PRINTER).sorted().map { PickRow(listOf(it.substringAfter('\t')), "\u0001$it", locked = "\u0001$it" !in ownValues) } }
         picker = Picker("Printer maker", flatRows(Native.listVendors()), favourites = favs, userRows = own) { v ->
@@ -415,9 +424,9 @@ class MainActivity : ComponentActivity() {
                 if (printer != null && (printer in names || Native.presetExists(Native.PRINTER, printer))) return@onSuccess use(printer)
                 val rows = presetRows(Native.PRINTER)
                 picker = Picker(vendor, rows, onCancel = ::restoreAfterCancel,
-                    favourites = { rows.filter { "$vendor\t${it.value}" in favourites(Native.PRINTER) } },
-                    isFavourite = { "$vendor\t$it" in favourites(Native.PRINTER) },
-                    star = { toggleFavourite(Native.PRINTER, "$vendor\t$it") }, onPick = ::use)
+                    favourites = { rows.filter { printerFavourite(vendor, it.value) in favourites(Native.PRINTER) } },
+                    isFavourite = { printerFavourite(vendor, it) in favourites(Native.PRINTER) },
+                    star = { toggleFavourite(Native.PRINTER, printerFavourite(vendor, it)) }, onPick = ::use)
             }
         }
     }
@@ -1039,8 +1048,8 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if (result.isSuccess) slicedAt[p] = revision
-                    else if (result.exceptionOrNull()?.message == "Canceled") break
-                    else if (plates.size > 1 && result.exceptionOrNull()?.message == "Nothing to slice on this plate") empty++ // Orca skips empty plates
+                    else if (result.exceptionOrNull()?.message == Native.CANCELED) break
+                    else if (plates.size > 1 && result.exceptionOrNull()?.message == Native.NOTHING_TO_SLICE) empty++ // Orca skips empty plates
                     else failed += "plate ${p + 1}: ${result.exceptionOrNull()?.message}"
                 }
             } finally {
@@ -1049,7 +1058,7 @@ class MainActivity : ComponentActivity() {
             poll.cancel()
             progress = null
             status = when {
-                result.exceptionOrNull()?.message == "Canceled" -> "Slicing canceled"
+                result.exceptionOrNull()?.message == Native.CANCELED -> "Slicing canceled"
                 plates.size == 1 -> result.getOrElse { "Failed: ${it.message}" }
                 failed.isEmpty() -> "Sliced ${plates.size - empty} plate(s)" + if (empty > 0) ", $empty empty" else ""
                 else -> "Sliced ${plates.size - failed.size - empty} of ${plates.size} plates. Failed: " + failed.joinToString("; ")

@@ -1416,8 +1416,8 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_saveProject(JNIEnv *env, jclass
 static std::map<int, std::pair<std::shared_ptr<GCodeProcessorResult>, std::vector<std::string>>> g_plate_results;
 
 // PartPlateList::set_default_wipe_tower_pos_for_plate (GUI code there): the prime tower at Orca's default corner (back
-// right; back left for i3 printers), pulled inside the bed by the estimated tower and its brim plus 15 mm.
-// shortcut: recomputed for the plate on each slice, as the tower cannot be dragged here yet.
+// right; back left for i3 printers), pulled inside the bed by the estimated tower and its brim plus 15 mm, until the
+// user drags it (g_tower_pos).
 struct TowerBox { double x = 0., y = 0., w = 0., d = 0., h = 0.; };
 
 // The prime tower of [plate] (plate-local): where it was put, else Orca's default corner; sized as Orca estimates it.
@@ -1534,7 +1534,9 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
         {
             // Print::apply copies the model, so edits can continue while process() runs.
             std::lock_guard<std::mutex> lock(g_mutex);
-            config = current_config();
+            // As Plater::priv::update_background_process: full_config(false) keeps the filament arrays one column per
+            // variant and fills filament_self_index. shortcut: single extruder (Orca passes filament maps on multi).
+            config = g_bundle ? g_bundle->full_config(false) : current_config();
             if (g_model.objects.empty())
                 throw std::runtime_error("No model loaded");
             sync_plate_settings();
@@ -1560,7 +1562,7 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
                             "Move it totally on or off the plate, or scale it down (tap the object, then Scale to fit).");
                     any = any || mi->is_printable();
                 }
-            if (!any)
+            if (!any) // matched by text: Native.NOTHING_TO_SLICE
                 throw std::runtime_error("Nothing to slice on this plate");
             print.set_plate_origin(Vec3d(o.x(), o.y(), 0.));
             print.set_calib_params(g_calib);
@@ -1611,8 +1613,10 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
             };
         print.export_gcode(to_string(env, outPath), result.get(), thumbnails);
         const auto &mode = result->print_statistics.modes[size_t(PrintEstimatedStatistics::ETimeMode::Normal)];
-        std::string summary = "layers=" + std::to_string(print.objects().front()->layer_count()) +
-                              " seconds=" + std::to_string(int(mode.time));
+        size_t layers = 0; // the tallest object's: each object has its own layer stack
+        for (const PrintObject *po : print.objects())
+            layers = std::max(layers, po->layer_count());
+        std::string summary = std::to_string(layers) + " layers, " + short_time(get_time_dhms(mode.time));
         {
             std::lock_guard<std::mutex> l(g_progress_mutex); // the callback may still be writing from a worker
             for (const std::string &w : *warnings)
@@ -1627,7 +1631,7 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
         preview_set_result(result, std::move(cols));
         return env->NewStringUTF(summary.c_str());
     } catch (const CanceledException &) {
-        throw_java(env, "Canceled");
+        throw_java(env, "Canceled"); // matched by text: Native.CANCELED
         return nullptr;
     } catch (const SlicingErrors &e) {
         throw_java(env, print.slicing_errors_message(e).c_str());

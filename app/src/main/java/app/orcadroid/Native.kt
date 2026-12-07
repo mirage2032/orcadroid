@@ -108,7 +108,11 @@ object Native {
     /** Saves the plate and the edited settings as an Orca project (.3mf). Throws RuntimeException on failure. */
     @JvmStatic external fun saveProject(path: String)
 
-    /** Slices the current model and writes G-code to [outPath]; returns "layers=N seconds=S". */
+    /** slice()'s messages the app acts on (orcajni.cpp throws exactly these): stop "Slice all"; skip an empty plate. */
+    const val CANCELED = "Canceled"
+    const val NOTHING_TO_SLICE = "Nothing to slice on this plate"
+
+    /** Slices the current model and writes G-code to [outPath]; returns "N layers, 1h20m", then one warning per line. */
     @JvmStatic external fun slice(outPath: String): String
 
     /** Progress of a running slice() as "percent\tstep text"; safe to poll from any thread. */

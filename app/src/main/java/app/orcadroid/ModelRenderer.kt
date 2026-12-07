@@ -12,8 +12,6 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
 
-// shortcut: fixed 200x200 bed, matching orcajni.cpp; comes from the printer preset in Phase 3.
-
 /**
  * GLES 3 viewer: bed grid + flat-shaded meshes, Z-up world in millimetres.
  * Scene data is set from the UI thread; GL objects are only touched on the GL thread.

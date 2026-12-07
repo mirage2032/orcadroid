@@ -23,7 +23,7 @@ class Moonraker(baseUrl: String, private val apiKey: String) {
             fun part(header: String) = out.write("--$boundary\r\n$header\r\n\r\n".toByteArray())
             part("Content-Disposition: form-data; name=\"print\"")
             out.write("$print\r\n".toByteArray())
-            part("Content-Disposition: form-data; name=\"file\"; filename=\"${name.replace("\"", "")}\"\r\nContent-Type: application/octet-stream")
+            part("Content-Disposition: form-data; name=\"file\"; filename=\"${name.replace(Regex("[\"\r\n]"), "")}\"\r\nContent-Type: application/octet-stream")
             gcode.inputStream().use { it.copyTo(out) }
             out.write("\r\n--$boundary--\r\n".toByteArray())
         }

@@ -95,6 +95,16 @@ void preview_set_result(std::shared_ptr<Slic3r::GCodeProcessorResult> result, st
     g_pending = true;
 }
 
+// Preview.kt numbers the colour schemes (VIEW_ICONS) and Show options (PREVIEW_OPTIONS) by these enums:
+// if libvgcode renumbers them, the build stops here instead of the menus picking the wrong entry.
+static_assert(int(libvgcode::EViewType::FeatureType) == 1 && int(libvgcode::EViewType::Temperature) == 12 &&
+              int(libvgcode::EViewType::PressureAdvance) == 13 && int(libvgcode::EViewType::Jerk) == 15,
+              "libvgcode::EViewType changed: update Preview.kt");
+static_assert(int(libvgcode::EOptionType::Travels) == 0 && int(libvgcode::EOptionType::Wipes) == 1 &&
+              int(libvgcode::EOptionType::Retractions) == 2 && int(libvgcode::EOptionType::Seams) == 4 &&
+              int(libvgcode::EOptionType::CustomGCodes) == 8,
+              "libvgcode::EOptionType changed: update Preview.kt PREVIEW_OPTIONS");
+
 extern "C" {
 
 // A new GL context: the old viewer's GL objects are gone with the old one.

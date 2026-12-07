@@ -10,12 +10,16 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.dp
 import org.xmlpull.v1.XmlPullParser
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 
 /**
  * Orca's toolbar icons (SVGs from resources/images, packed into assets/icons by the build), drawn as Compose vectors.
  * Grey parts take [ink] so they read in light and dark themes; the teal accent keeps its colour.
- * shortcut: the subset Orca's toolbar SVGs use (path, rect, line, polyline, polygon, circle; fill/stroke styles; group
- * translate/scale/matrix without rotation or skew); no CSS classes.
+ * shortcut: the subset Orca's toolbar SVGs use (path, rect, line, polyline, polygon, circle; fill/stroke styles;
+ * transforms); no CSS classes (one Orca icon, reduce_triangles, uses them).
  */
 object SvgIcons {
     private val cache = HashMap<Pair<String, Color>, ImageVector>()
@@ -33,6 +37,38 @@ object SvgIcons {
         return runCatching { get(context, name, ink) }.getOrNull()
     }
 
+    /**
+     * An SVG transform list as a group; false (no group) when there is none. Multiplies the list into one affine
+     * matrix and splits it into translate · rotate · scale, the order Compose's VectorGroup applies.
+     * shortcut: skew is dropped (no Orca icon uses it).
+     */
+    private fun ImageVector.Builder.addTransform(list: String?): Boolean {
+        if (list.isNullOrBlank()) return false
+        var m = floatArrayOf(1f, 0f, 0f, 1f, 0f, 0f) // a b c d e f
+        fun mul(n: FloatArray) {
+            m = floatArrayOf(m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3],
+                m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5])
+        }
+        Regex("(translate|scale|rotate|matrix)\\(([^)]*)\\)").findAll(list).forEach { t ->
+            val v = t.groupValues[2].trim().split(Regex("[ ,]+")).mapNotNull { it.toFloatOrNull() }
+            fun at(i: Int, d: Float) = v.getOrElse(i) { d }
+            when (t.groupValues[1]) {
+                "translate" -> mul(floatArrayOf(1f, 0f, 0f, 1f, at(0, 0f), at(1, 0f)))
+                "scale" -> mul(floatArrayOf(at(0, 1f), 0f, 0f, at(1, at(0, 1f)), 0f, 0f))
+                "rotate" -> {
+                    val r = Math.toRadians(at(0, 0f).toDouble()); val c = cos(r).toFloat(); val s = sin(r).toFloat()
+                    val cx = at(1, 0f); val cy = at(2, 0f)
+                    mul(floatArrayOf(1f, 0f, 0f, 1f, cx, cy)); mul(floatArrayOf(c, s, -s, c, 0f, 0f)); mul(floatArrayOf(1f, 0f, 0f, 1f, -cx, -cy))
+                }
+                else -> if (v.size == 6) mul(v.toFloatArray())
+            }
+        }
+        val sx = hypot(m[0], m[1])
+        addGroup(rotate = Math.toDegrees(atan2(m[1], m[0]).toDouble()).toFloat(), scaleX = sx,
+            scaleY = if (sx == 0f) 0f else (m[0] * m[3] - m[1] * m[2]) / sx, translationX = m[4], translationY = m[5])
+        return true
+    }
+
     private fun parse(input: java.io.InputStream, ink: Color): ImageVector {
         val x = Xml.newPullParser().apply { setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false); setInput(input, null) }
         var b: ImageVector.Builder? = null
@@ -41,16 +77,7 @@ object SvgIcons {
             if (x.eventType != XmlPullParser.START_TAG) continue
             fun a(n: String) = x.getAttributeValue(null, n)
             if (x.name == "g") { // Inkscape icons (instance_add…) place their parts with group transforms
-                var sx = 1f; var sy = 1f; var tx = 0f; var ty = 0f
-                Regex("(translate|scale|matrix)\\(([^)]*)\\)").findAll(a("transform") ?: "").forEach { m ->
-                    val v = m.groupValues[2].trim().split(Regex("[ ,]+")).mapNotNull { it.toFloatOrNull() }
-                    when (m.groupValues[1]) {
-                        "translate" -> { tx += sx * v.getOrElse(0) { 0f }; ty += sy * v.getOrElse(1) { 0f } }
-                        "scale" -> { sx *= v.getOrElse(0) { 1f }; sy *= v.getOrElse(1) { v.getOrElse(0) { 1f } } }
-                        else -> if (v.size == 6) { tx += sx * v[4]; ty += sy * v[5]; sx *= v[0]; sy *= v[3] }
-                    }
-                }
-                b?.addGroup(scaleX = sx, scaleY = sy, translationX = tx, translationY = ty)
+                if (b?.addTransform(a("transform")) == false) b?.addGroup() // </g> always pops one
                 continue
             }
             fun f(n: String) = a(n)?.toFloatOrNull() ?: 0f
@@ -73,9 +100,11 @@ object SvgIcons {
             val fill = color(prop("fill") ?: "#000", ink)
             val stroke = prop("stroke")?.let { color(it, ink) }
             val alpha = prop("opacity")?.toFloatOrNull() ?: 1f
+            val own = b?.addTransform(a("transform")) == true // e.g. menu_mirror_y's rects: translate(…) rotate(90)
             b?.addPath(PathParser().parsePathString(d).toNodes(), fill = fill?.let(::SolidColor), fillAlpha = alpha,
                 stroke = stroke?.let(::SolidColor), strokeAlpha = alpha, strokeLineWidth = prop("stroke-width")?.toFloatOrNull() ?: 1f,
                 strokeLineCap = if (prop("stroke-linecap") == "round") StrokeCap.Round else StrokeCap.Square, strokeLineJoin = StrokeJoin.Round)
+            if (own) b?.clearGroup()
         }
         return b!!.build()
     }
