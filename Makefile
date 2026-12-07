@@ -19,7 +19,10 @@ DIST    := dist
 help:
 	@sed -n 's/^#   //p' Makefile
 
+# Packaged from scratch: Gradle's incremental debug packaging leaves the old copy of each replaced file inside the APK
+# (the 66 MB native library after every native change), which grows it far past the release size.
 debug:
+	rm -f app/build/outputs/apk/debug/app-debug.apk
 	$(GRADLE) assembleDebug
 	@mkdir -p $(DIST)
 	cp app/build/outputs/apk/debug/app-debug.apk $(DIST)/OrcaDroid-$(VERSION)-debug.apk
