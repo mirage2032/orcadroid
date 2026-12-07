@@ -35,7 +35,7 @@ import androidx.compose.ui.unit.dp
 fun ObjectSettings(context: Context, obj: Int, vol: Int, revision: Int, enabled: Boolean, onChanged: () -> Unit) {
     var local by remember { mutableIntStateOf(0) }
     var adding by remember { mutableStateOf(false) }
-    val categories = remember { SettingsLayout.objectCategories(context, part = vol >= 0) }
+    val categories = remember { SettingsLayout.objectCategories(context, part = vol != -1) } // parts and height ranges take region settings
     val keys = remember(obj, vol, revision, local) { Native.objectOptionKeys(obj, vol).toList() }
     val values = remember(keys, revision, local) { Native.objectOptionValues(obj, vol, keys.toTypedArray()) }
     val changed = { local++; onChanged() }
@@ -44,7 +44,7 @@ fun ObjectSettings(context: Context, obj: Int, vol: Int, revision: Int, enabled:
 
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(if (keys.isEmpty()) "Uses the process settings" else "Settings for this object",
+            Text(if (keys.isEmpty()) "Uses the process settings" else when { vol <= -2 -> "Settings for this range"; vol >= 0 -> "Settings for this part"; else -> "Settings for this object" },
                 Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
             TextButton(enabled = enabled, onClick = { adding = true }) { Text("Add settings") }
         }

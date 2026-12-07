@@ -102,7 +102,9 @@ fun ObjectList(scene: Scene, enabled: Boolean) {
                     if (!o.printable) Text("  not printable", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
                     if (selected) {
                         TextButton(enabled = enabled, onClick = { renaming = i }) { Text("Rename") }
-                        AddVolumeMenu(enabled) { type, shape ->
+                        AddVolumeMenu(enabled, onRanges = {
+                            error = runCatching { Native.addLayerRange(i, -1); scene.changed() }.exceptionOrNull()?.message
+                        }) { type, shape ->
                             error = runCatching { volume = Native.addVolume(i, type, shape); scene.reload(select = i) }.exceptionOrNull()?.message
                         }
                     }
@@ -130,6 +132,7 @@ fun ObjectList(scene: Scene, enabled: Boolean) {
                     TextButton(enabled = enabled, modifier = Modifier.padding(start = 24.dp), onClick = {
                         error = runCatching { Native.mergeParts(i); volume = -1; scene.reload(select = i) }.exceptionOrNull()?.message
                     }) { Text("Assemble into a single part") }
+                if (selected) LayerRanges(scene, i, enabled) { error = it }
                 if (selected) Column(Modifier.padding(start = 24.dp, end = 4.dp)) {
                     // Parts and modifiers take settings; negative parts and support volumes have none in Orca.
                     val vt = o.volumes.getOrNull(volume)?.type
@@ -160,7 +163,7 @@ fun ObjectList(scene: Scene, enabled: Boolean) {
 
 /** Orca's object menu entries that add volumes: type (ModelVolumeType), then the shape. */
 @Composable
-private fun AddVolumeMenu(enabled: Boolean, onAdd: (type: Int, shape: String) -> Unit) {
+private fun AddVolumeMenu(enabled: Boolean, onRanges: () -> Unit, onAdd: (type: Int, shape: String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     var type by remember { mutableIntStateOf(-1) }
     Box {
@@ -168,9 +171,39 @@ private fun AddVolumeMenu(enabled: Boolean, onAdd: (type: Int, shape: String) ->
         DropdownMenu(open, onDismissRequest = { open = false }) {
             if (type < 0) listOf("Add Part", "Add Negative Part", "Add Modifier", "Add Support Blocker", "Add Support Enforcer")
                 .forEachIndexed { t, label -> DropdownMenuItem(text = { Text("$label ▸") }, onClick = { type = t }) }
+            if (type < 0) DropdownMenuItem(text = { Text("Height Range Modifier") }, onClick = { open = false; onRanges() })
             else listOf("Cube", "Cylinder", "Sphere", "Cone", "Disc", "Torus").forEach { shape ->
                 DropdownMenuItem(text = { Text(shape) }, onClick = { open = false; onAdd(type, shape) })
             }
+        }
+    }
+}
+
+/**
+ * Orca's Height Range Modifier under an object: each range's bottom and top Z (from the object's bottom), its own
+ * settings (layer height first, as Orca seeds it), a + to add the next range and a ✕ to remove it.
+ */
+@Composable
+private fun LayerRanges(scene: Scene, obj: Int, enabled: Boolean, onError: (String?) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val r = remember(obj, scene.revision) { Native.layerRanges(obj) }
+    if (r.isEmpty()) return
+    Column(Modifier.padding(start = 24.dp, end = 4.dp, top = 4.dp)) {
+        Text("Height ranges", style = MaterialTheme.typography.labelLarge)
+        for (k in 0 until r.size / 2) androidx.compose.runtime.key(k, r[2 * k], r[2 * k + 1]) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
+                NumField("From mm", r[2 * k], Modifier.weight(1f)) { lo ->
+                    onError(runCatching { Native.setLayerRange(obj, k, lo, r[2 * k + 1]); scene.changed() }.exceptionOrNull()?.message)
+                }
+                NumField("To mm", r[2 * k + 1], Modifier.weight(1f)) { hi ->
+                    onError(runCatching { Native.setLayerRange(obj, k, r[2 * k], hi); scene.changed() }.exceptionOrNull()?.message)
+                }
+                TextButton(enabled = enabled, onClick = {
+                    onError(if (Native.addLayerRange(obj, k)) { scene.changed(); null } else "No room for another range there")
+                }) { Text("+") }
+                TextButton(enabled = enabled, onClick = { Native.deleteLayerRange(obj, k); scene.changed() }) { Text("✕") }
+            }
+            Column(Modifier.padding(start = 8.dp)) { ObjectSettings(context, obj, -2 - k, scene.revision, enabled) { scene.changed() } }
         }
     }
 }

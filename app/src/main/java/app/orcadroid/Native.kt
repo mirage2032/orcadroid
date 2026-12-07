@@ -337,6 +337,12 @@ object Native {
     @JvmStatic external fun setInstances(obj: Int, count: Int): Int
     /** Orca's Edit > Delete all: the objects go, plates and settings stay. */
     @JvmStatic external fun deleteAll()
+    /** Orca's Height Range Modifier: the object's ranges as min, max Z pairs (mm). Their settings: vol = -2 - index. */
+    @JvmStatic external fun layerRanges(obj: Int): FloatArray
+    /** Adds a range (the first at 0-2 mm when [after] < 0); false when there is no room. */
+    @JvmStatic external fun addLayerRange(obj: Int, after: Int): Boolean
+    @JvmStatic external fun deleteLayerRange(obj: Int, index: Int)
+    @JvmStatic external fun setLayerRange(obj: Int, index: Int, lo: Float, hi: Float)
     /** Starts (true) or ends (false) a batch of edits that undo as one step (group actions). */
     @JvmStatic external fun batch(on: Boolean)
     /** Orca's Arrange selection: these objects on the current plate, around the rest; returns how many did not fit. */

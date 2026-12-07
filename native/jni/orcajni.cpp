@@ -2664,12 +2664,19 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_renameObject(JNIEnv *env, jclas
     g_model.objects[obj]->name = to_string(env, name);
 }
 
-// Settings of object obj (vol < 0) or of its volume vol, as Orca's object list edits them; null if out of range.
+// Settings of object obj (vol == -1), of its volume vol (>= 0) or of its height range -2 - vol (Orca's Height
+// Range Modifier, in Z order), as Orca's object list edits them; null if out of range.
 static ModelConfig *model_config(int obj, int vol)
 {
     if (obj < 0 || size_t(obj) >= g_model.objects.size())
         return nullptr;
     ModelObject *mo = g_model.objects[obj];
+    if (vol <= -2) {
+        auto it = mo->layer_config_ranges.begin();
+        for (int r = -2 - vol; r > 0 && it != mo->layer_config_ranges.end(); --r)
+            ++it;
+        return it != mo->layer_config_ranges.end() ? &it->second : nullptr;
+    }
     if (vol < 0)
         return &mo->config;
     return size_t(vol) < mo->volumes.size() ? &mo->volumes[vol]->config : nullptr;
@@ -2738,6 +2745,123 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_removeObjectOption(JNIEnv *env,
         push_undo();
         mc->erase(to_string(env, key));
     }
+}
+
+// Orca's Height Range Modifier: the object's height ranges, min and max Z (mm, from the object's bottom) each.
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_layerRanges(JNIEnv *env, jclass, jint obj)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<float> out;
+    if (obj >= 0 && size_t(obj) < g_model.objects.size())
+        for (const auto &r : g_model.objects[obj]->layer_config_ranges) {
+            out.push_back(float(r.first.first));
+            out.push_back(float(r.first.second));
+        }
+    jfloatArray arr = env->NewFloatArray(jsize(out.size()));
+    env->SetFloatArrayRegion(arr, 0, jsize(out.size()), out.data());
+    return arr;
+}
+
+// ObjectList::get_default_layer_config: a new range starts with the object's (or process) layer height.
+static ModelConfig default_layer_config(const ModelObject &mo)
+{
+    DynamicPrintConfig config;
+    const double h = mo.config.has("layer_height") ? mo.config.opt_float("layer_height") : current_config().opt_float("layer_height");
+    config.set_key_value("layer_height", new ConfigOptionFloat(h));
+    config.set_key_value("extruder", new ConfigOptionInt(0));
+    ModelConfig mc;
+    mc.assign_config(config);
+    return mc;
+}
+
+// Adds a height range as Orca: the first one is 0-2 mm (ObjectList::layers_editing); after range [after]
+// (ObjectList::add_layer_range_after_current) it continues 2 mm past the last, fills the gap to the next, or splits a
+// touching next range in two. Returns false when there is no room.
+JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_addLayerRange(JNIEnv *env, jclass, jint obj, jint after)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size()) {
+        throw_java(env, "Bad object index");
+        return JNI_FALSE;
+    }
+    ModelObject &mo = *g_model.objects[obj];
+    auto &ranges = mo.layer_config_ranges;
+    const double min_h = 0.07; // shortcut: Orca asks the extruder's min_layer_height; this is its common default
+    if (ranges.empty() || after < 0) {
+        if (!ranges.empty())
+            return JNI_FALSE; // Orca only makes the first range this way
+        push_undo();
+        ranges[{0.0, 2.0}] = default_layer_config(mo);
+        return JNI_TRUE;
+    }
+    auto it = ranges.begin();
+    for (int r = after; r > 0 && it != ranges.end(); --r)
+        ++it;
+    if (it == ranges.end())
+        return JNI_FALSE;
+    const t_layer_height_range cur = it->first;
+    auto next = std::next(it);
+    if (next == ranges.end()) {
+        push_undo();
+        ranges[{cur.second, cur.second + 2.0}] = default_layer_config(mo);
+        return JNI_TRUE;
+    }
+    const t_layer_height_range nr = next->first;
+    if (cur.second == nr.first) {
+        const double delta = nr.second - nr.first;
+        if (delta < 2 * min_h - EPSILON)
+            return JNI_FALSE;
+        const double middle = nr.first + std::max(min_h, 0.5 * delta);
+        push_undo();
+        ModelConfig old = next->second;
+        ranges.erase(next);
+        ranges[{middle, nr.second}] = old;
+        ranges[{cur.second, middle}] = default_layer_config(mo);
+        return JNI_TRUE;
+    }
+    if (nr.first - cur.second < min_h - EPSILON)
+        return JNI_FALSE;
+    push_undo();
+    ranges[{cur.second, nr.first}] = default_layer_config(mo);
+    return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_deleteLayerRange(JNIEnv *env, jclass, jint obj, jint index)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size())
+        return throw_java(env, "Bad object index");
+    auto &ranges = g_model.objects[obj]->layer_config_ranges;
+    auto it = ranges.begin();
+    for (int r = index; r > 0 && it != ranges.end(); --r)
+        ++it;
+    if (it == ranges.end())
+        return;
+    push_undo();
+    ranges.erase(it);
+}
+
+// Orca's range editor (ObjectList::edit_layer_range): new min and max Z; refused when empty or overlapping another.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_setLayerRange(JNIEnv *env, jclass, jint obj, jint index, jfloat lo, jfloat hi)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size())
+        return throw_java(env, "Bad object index");
+    auto &ranges = g_model.objects[obj]->layer_config_ranges;
+    auto it = ranges.begin();
+    for (int r = index; r > 0 && it != ranges.end(); --r)
+        ++it;
+    if (it == ranges.end())
+        return throw_java(env, "Bad range");
+    if (!(lo >= 0.f && hi > lo))
+        return throw_java(env, "The range's top must be above its bottom");
+    for (auto o = ranges.begin(); o != ranges.end(); ++o)
+        if (o != it && double(lo) < o->first.second - EPSILON && double(hi) > o->first.first + EPSILON)
+            return throw_java(env, "Ranges cannot overlap");
+    push_undo();
+    ModelConfig config = it->second;
+    ranges.erase(it);
+    ranges[{double(lo), double(hi)}] = config;
 }
 
 JNIEXPORT void JNICALL Java_app_orcadroid_Native_deleteObject(JNIEnv *env, jclass, jint obj)
