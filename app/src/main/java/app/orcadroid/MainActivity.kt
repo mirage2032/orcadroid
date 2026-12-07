@@ -521,6 +521,15 @@ class MainActivity : ComponentActivity() {
         if (misfits > 0) "$misfits object(s) did not fit on the plate" else "Arranged"
     }
 
+    /** Orca's Fill bed with copies / instances, for the selected object. */
+    private fun fillBed(asInstances: Boolean) {
+        val sel = scene.selected
+        if (sel >= 0) modelJob("Filling…", keep = sel) {
+            val n = Native.fillBed(sel, asInstances)
+            if (n == 0) "No room left on the plate" else "Bed filling done: $n added"
+        }
+    }
+
     /** Orca's Auto orient (Q): the selected object, or all when none is selected. */
     private fun orient() {
         val sel = scene.selected
@@ -668,7 +677,7 @@ class MainActivity : ComponentActivity() {
                 // Folded, the panel stays composed at zero height, so its choices (cut options…) survive folding.
                 Column(Modifier.then(if (open) Modifier.heightIn(max = maxHeight) else Modifier.height(0.dp)).clipToBounds()
                     .verticalScroll(rememberScrollState()).padding(start = 8.dp, end = 8.dp, bottom = 8.dp)) {
-                    if (toolTab) ToolPanel(pose) else ObjectActions(scene, !busy, onArrange = ::arrange) { exportStlFile(scene.selected) }
+                    if (toolTab) ToolPanel(pose) else ObjectActions(scene, !busy, onArrange = ::arrange, onFillBed = ::fillBed) { exportStlFile(scene.selected) }
                 }
             }
         }

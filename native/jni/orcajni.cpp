@@ -2873,6 +2873,127 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_splitToParts(JNIEnv *env, jclas
     return jint(mo.volumes.size());
 }
 
+// Orca's default arrange settings for the current config (init_arrange_params in ArrangeJob.cpp): auto spacing, no rotation.
+static arrangement::ArrangeParams arrange_params(const DynamicPrintConfig &config)
+{
+    Print print;
+    print.apply(g_model, config);
+    const PrintConfig &pc = print.config();
+    auto [skirt_offset, skirt_width] = print.object_skirt_offset();
+    (void)skirt_width;
+
+    arrangement::ArrangeParams params;
+    params.clearance_height_to_rod = pc.extruder_clearance_height_to_rod.value;
+    params.clearance_height_to_lid = pc.extruder_clearance_height_to_lid.value;
+    params.clearance_dist_to_rod   = pc.extruder_clearance_dist_to_rod.value;
+    params.clearance_radius        = pc.extruder_clearance_radius.value + skirt_offset * 2;
+    params.object_skirt_offset     = skirt_offset;
+    params.printable_height        = pc.printable_height.value;
+    params.nozzle_height           = pc.nozzle_height.value;
+    params.align_center            = pc.best_object_pos.value;
+    params.is_seq_print            = pc.print_sequence.value == PrintSequence::ByObject;
+    params.min_obj_distance        = 0; // "0 means auto spacing", Orca's default
+    if (params.is_seq_print)
+        params.bed_shrink_x = params.bed_shrink_y = BED_SHRINK_SEQ_PRINT;
+    params.compacted_tower = !params.is_seq_print && wipe_tower_sparse_layers_skipped(pc);
+    // shortcut: belt printers, excluded bed regions and the wipe tower are not kept clear yet; add with plates (Phase D).
+
+    return params;
+}
+
+// Orca's "Fill bed with copies" / "Fill bed with instances" (FillBedJob): as many copies of the object as fit around
+// what is already on the current plate. Returns how many were added; one undo step.
+// shortcut: Orca switches to a grid of empty cells above 100 copies; here the arranger always places them.
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_fillBed(JNIEnv *env, jclass, jint obj, jboolean asInstances)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size() || g_model.objects[obj]->instances.empty()) {
+        throw_java(env, "Bad object index");
+        return 0;
+    }
+    try {
+        const DynamicPrintConfig config = current_config();
+        arrangement::ArrangeParams params = arrange_params(config);
+        const BoundingBoxf bed = bed_box();
+        const Vec2d origin = plate_origin(bed, g_current_plate);
+        const Point shift = scaled<coord_t>(origin);
+        ModelObject *mo = g_model.objects[obj];
+        // The object's printable instances move freely (priority 1, kept); everything else on the plate stays put.
+        arrangement::ArrangePolygons selected, unselected;
+        std::vector<ModelInstance *> kept;
+        for (ModelObject *o : g_model.objects)
+            for (size_t i = 0; i < o->instances.size(); ++i) {
+                arrangement::ArrangePolygon ap = get_instance_arrange_poly(o->instances[i], config);
+                ap.translation -= shift;
+                if (o == mo && o->instances[i]->printable) {
+                    ++ap.priority;
+                    ap.itemid = int(selected.size());
+                    selected.push_back(std::move(ap));
+                    kept.push_back(o->instances[i]);
+                } else if (plate_of(bed, *o, i) == g_current_plate) {
+                    ap.bed_idx = 0;
+                    ap.itemid = int(unselected.size());
+                    unselected.push_back(std::move(ap));
+                }
+            }
+        if (selected.empty())
+            return 0;
+        // The most copies that could fit by area; the arranger keeps those that really do.
+        const double sc = scaled<double>(1.) * scaled<double>(1.);
+        const ExPolygons grown = offset_ex(selected.front().poly, float(params.min_obj_distance / 2));
+        const double item_area = (grown.empty() ? selected.front().poly : grown.front()).area() / sc;
+        double fixed_area = selected.size() * item_area;
+        for (const auto &ap : unselected)
+            fixed_area += ap.poly.area() / sc;
+        arrangement::update_arrange_items(selected, unselected, &config, params);
+        const Points bedpts = get_shrink_bedpts(&config, params);
+        const int candidates = std::max(0, int((Polygon(bedpts).area() / sc - fixed_area) / item_area));
+        const arrangement::ArrangePolygon tmpl = selected.front();
+        for (int i = 0; i < candidates; ++i) {
+            arrangement::ArrangePolygon ap = tmpl;
+            ap.priority = 0;
+            ap.bed_idx = 36; // PartPlateList::MAX_PLATES_COUNT, as FillBedJob: not on any plate yet
+            ap.itemid = -1;
+            selected.push_back(std::move(ap));
+        }
+        bool stop = false;
+        params.stopcondition = [&stop] { return stop; };
+        params.on_packed = [&stop](const arrangement::ArrangePolygon &ap) { stop = ap.bed_idx > 0 && ap.priority == 0; };
+        arrangement::arrange(selected, unselected, bedpts, params);
+
+        int added = 0;
+        for (const auto &ap : selected)
+            added += ap.priority == 0 && ap.bed_idx == 0;
+        if (added == 0)
+            return 0;
+        push_undo();
+        ModelInstance *source = mo->instances.front();
+        const size_t old_objects = g_model.objects.size();
+        for (size_t k = 0; k < selected.size(); ++k) {
+            const arrangement::ArrangePolygon &ap = selected[k];
+            if (ap.bed_idx != 0)
+                continue;
+            const Vec2d t = ap.translation.cast<double>() + scaled<double>(origin);
+            if (k < kept.size()) // the object's own instances come first and keep their order
+                kept[k]->apply_arrange_result(t, ap.rotation);
+            else if (asInstances)
+                mo->add_instance(*source)->apply_arrange_result(t, ap.rotation);
+            else {
+                ModelObject *copy = g_model.add_object(*mo);
+                copy->name = mo->name + " " + std::to_string(g_model.objects.size() - old_objects);
+                copy->clear_instances();
+                copy->add_instance(*source)->apply_arrange_result(t, ap.rotation);
+                copy->invalidate_bounding_box();
+            }
+        }
+        mo->invalidate_bounding_box();
+        return added;
+    } catch (const std::exception &e) {
+        throw_java(env, e.what());
+        return 0;
+    }
+}
+
 // Arranges every object on the bed, as Orca's Arrange (A) with its default settings: auto spacing,
 // no rotation. Mirrors init_arrange_params() and ArrangeJob::process() in slic3r/GUI/Jobs/ArrangeJob.cpp.
 // Returns how many objects could not be placed on any plate.
@@ -2882,28 +3003,7 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_arrange(JNIEnv *env, jclass)
     push_undo();
     try {
         const DynamicPrintConfig config = current_config();
-        Print print;
-        print.apply(g_model, config);
-        const PrintConfig &pc = print.config();
-        auto [skirt_offset, skirt_width] = print.object_skirt_offset();
-        (void)skirt_width;
-
-        arrangement::ArrangeParams params;
-        params.clearance_height_to_rod = pc.extruder_clearance_height_to_rod.value;
-        params.clearance_height_to_lid = pc.extruder_clearance_height_to_lid.value;
-        params.clearance_dist_to_rod   = pc.extruder_clearance_dist_to_rod.value;
-        params.clearance_radius        = pc.extruder_clearance_radius.value + skirt_offset * 2;
-        params.object_skirt_offset     = skirt_offset;
-        params.printable_height        = pc.printable_height.value;
-        params.nozzle_height           = pc.nozzle_height.value;
-        params.align_center            = pc.best_object_pos.value;
-        params.is_seq_print            = pc.print_sequence.value == PrintSequence::ByObject;
-        params.min_obj_distance        = 0; // "0 means auto spacing", Orca's default
-        if (params.is_seq_print)
-            params.bed_shrink_x = params.bed_shrink_y = BED_SHRINK_SEQ_PRINT;
-        params.compacted_tower = !params.is_seq_print && wipe_tower_sparse_layers_skipped(pc);
-        // shortcut: belt printers, excluded bed regions and the wipe tower are not kept clear yet; add with plates (Phase D).
-
+        arrangement::ArrangeParams params = arrange_params(config);
         arrangement::ArrangePolygons selected, unselected;
         ModelInstancePtrs instances;
         for (ModelObject *mo : g_model.objects)

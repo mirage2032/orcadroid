@@ -65,7 +65,7 @@ fun TransformPanel(scene: Scene, pose: Pose, gizmo: Int, modifier: Modifier = Mo
  * instances, drop to bed (shown sunk only, as Orca), export as STL.
  */
 @Composable
-fun ObjectActions(scene: Scene, enabled: Boolean, onArrange: () -> Unit, onExportStl: () -> Unit) {
+fun ObjectActions(scene: Scene, enabled: Boolean, onArrange: () -> Unit, onFillBed: (asInstances: Boolean) -> Unit, onExportStl: () -> Unit) {
     var dialog by remember { mutableStateOf("") }
     val pose = scene.pose
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -73,6 +73,11 @@ fun ObjectActions(scene: Scene, enabled: Boolean, onArrange: () -> Unit, onExpor
             SmallButton("Clone…", Modifier.weight(1f), enabled) { dialog = "clone" }
             SmallButton("Instances…", Modifier.weight(1f), enabled) { dialog = "instances" }
             SmallButton("Export STL", Modifier.weight(1f), enabled) { onExportStl() }
+        }
+        // Orca's "Fill bed with copies" (new objects) and "Fill bed with instances".
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SmallButton("Fill bed: copies", Modifier.weight(1f), enabled) { onFillBed(false) }
+            SmallButton("Fill bed: instances", Modifier.weight(1f), enabled) { onFillBed(true) }
         }
         if (pose != null && pose.z < -0.001f) SmallButton("Drop to bed", Modifier.fillMaxWidth(), enabled) { scene.applyPose(pose.copy(z = 0f)) }
         // Orca's Printable check item: unticked, the object stays on the plate but is not sliced.
