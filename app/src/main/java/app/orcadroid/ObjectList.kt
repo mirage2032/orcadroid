@@ -125,6 +125,7 @@ fun ObjectList(scene: Scene, enabled: Boolean) {
                             NumField("Z mm", pos[2], Modifier.weight(1f)) { set(2, it) }
                         }
                     }
+                    if (volume < 0) ObjectActions(scene, enabled)
                     if (volume < 0 || vt == 0 || vt == 2)
                         androidx.compose.runtime.key(volume) { ObjectSettings(context, i, volume, scene.revision, enabled) { scene.changed() } }
                 }

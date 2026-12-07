@@ -557,7 +557,7 @@ class MainActivity : ComponentActivity() {
             Text("Tap a highlighted face of the object to put it on the bed.", style = MaterialTheme.typography.bodySmall)
             scene.flattenError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
-        else -> ObjectPanel(scene, pose)
+        else -> TransformPanel(scene, pose, scene.gizmo) // Move, Rotate, Scale
     }
 
     /** Objects over their plate's edge or too tall: slicing would refuse them (GLCanvas3D's object_clashed_text). */
