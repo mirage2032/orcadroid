@@ -495,6 +495,14 @@ class MainActivity : ComponentActivity() {
                 Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     if (!wide) {
+                        // Printer, filament and process: picked rarely, so their own sheet (Orca's sidebar top).
+                        FilledTonalButton(onClick = { sheet = SHEET_PRINTER }, contentPadding = PaddingValues(horizontal = 14.dp)) {
+                            if (tab == TAB_PREVIEW) {
+                                val ink = MaterialTheme.colorScheme.onSecondaryContainer
+                                val icon = remember(ink) { SvgIcons.get(this@MainActivity, "monitor_printer", ink) }
+                                androidx.compose.material3.Icon(icon, "Printer", Modifier.size(22.dp), tint = androidx.compose.ui.graphics.Color.Unspecified)
+                            } else Text("Printer")
+                        }
                         // Orca's cog in Preview, where the row also holds Save and Send; the word fits in Prepare.
                         FilledTonalButton(onClick = { sheet = SHEET_SETTINGS }, contentPadding = PaddingValues(horizontal = 14.dp)) {
                             if (tab == TAB_PREVIEW) {
@@ -915,7 +923,11 @@ class MainActivity : ComponentActivity() {
         if (!wide && sheet != SHEET_NONE) ModalBottomSheet(onDismissRequest = { sheet = SHEET_NONE }) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (sheet == SHEET_SETTINGS) { PresetsCard(); ProcessSettings() } else ObjectList(scene, !busy)
+                when (sheet) {
+                    SHEET_PRINTER -> PresetsCard()
+                    SHEET_SETTINGS -> ProcessSettings()
+                    else -> ObjectList(scene, !busy)
+                }
             }
         }
 
@@ -1041,9 +1053,19 @@ class MainActivity : ComponentActivity() {
     /** Orca shows the process settings right in the sidebar. */
     @Composable
     private fun ProcessSettings() {
-        if (presetNames[Native.PROCESS] == null) return
-        ModeSwitch(mode) { mode = it; prefs.edit().putInt("mode", it).apply() }
-        PresetActions(Native.PROCESS)
+        val name = presetNames[Native.PROCESS] ?: return
+        // One row, as Orca's Process title bar: the preset, the mode switch and save.
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(name, Modifier.weight(1f).clickable(enabled = !busy) { pickPreset(Native.PROCESS, "Process") },
+                style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            ModeMenu(mode) { mode = it; prefs.edit().putInt("mode", it).apply() }
+            val ink = MaterialTheme.colorScheme.onSurface
+            val save = remember(ink) { SvgIcons.get(this@MainActivity, "menu_save", ink) }
+            androidx.compose.material3.IconButton(enabled = !busy, onClick = { saveDialog = Native.PROCESS }) {
+                androidx.compose.material3.Icon(save, "Save as…", Modifier.size(22.dp), tint = androidx.compose.ui.graphics.Color.Unspecified)
+            }
+            if (Native.isUserPreset(Native.PROCESS)) TextButton(enabled = !busy, onClick = { deletePreset(Native.PROCESS) }) { Text("Delete") }
+        }
         SettingsPanel(this, Native.PROCESS, mode, settingsRevision) { settingChanged(Native.PROCESS) }
     }
 
@@ -1107,3 +1129,4 @@ private const val TAB_DEVICE = 2
 private const val SHEET_NONE = 0
 private const val SHEET_SETTINGS = 1
 private const val SHEET_OBJECTS = 2
+private const val SHEET_PRINTER = 3

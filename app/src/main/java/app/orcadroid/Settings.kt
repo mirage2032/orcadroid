@@ -215,6 +215,21 @@ fun ModeSwitch(mode: Int, onMode: (Int) -> Unit) {
     }
 }
 
+/** The mode switch as a small menu ("Expert ▾"), for one-row headers. */
+@Composable
+fun ModeMenu(mode: Int, onMode: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        androidx.compose.material3.TextButton(onClick = { open = true }) { Text(MODES[mode] + " ▾", maxLines = 1) }
+        androidx.compose.material3.DropdownMenu(open, onDismissRequest = { open = false }) {
+            MODES.forEachIndexed { i, m ->
+                androidx.compose.material3.DropdownMenuItem(text = { Text(m) }, onClick = { open = false; onMode(i) },
+                    trailingIcon = { if (i == mode) Text("✓") })
+            }
+        }
+    }
+}
+
 /** Label (tap for Orca's tooltip), the editor for the option's type, and the orange revert mark when changed. */
 @Composable
 internal fun OptionRow(def: OptionDef, value: String, dirty: Boolean, enabled: Boolean, reason: String,
