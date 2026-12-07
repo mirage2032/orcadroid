@@ -57,6 +57,10 @@ void ensure_loaded()
         if (!g_viewer->is_top_layer_only_view_range())
             g_viewer->toggle_top_layer_only_view_range();
         g_viewer->set_dim_previous_layers(false);
+        // GLCanvas3D::_render_gcode with realistic view off, Orca's default: no gloss (libvgcode starts with it on, which
+        // costs every pixel a dozen texture reads) and the saturation that brings the toolpaths up to the legend colours.
+        g_viewer->set_gloss(false);
+        g_viewer->set_tone(1.0f, 1.15f);
     }
     if (g_pending && g_result) {
         g_pending = false;
