@@ -915,31 +915,21 @@ class MainActivity : ComponentActivity() {
     /** Objects over their plate's edge or too tall: slicing would refuse them (GLCanvas3D's object_clashed_text). */
     private var clashes by mutableStateOf<List<String>>(emptyList())
 
-    @Composable
-    private fun ClashWarning() {
-        if (clashes.isEmpty() || tab != TAB_PREPARE) return
-        Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.errorContainer, shadowElevation = 4.dp) {
-            Text("⚠ ${clashes.joinToString { "\"$it\"" }}: laid over the boundary of the plate or exceeds the height limit (the darker part). " +
-                "Move it totally on or off the plate, or tap it and use Scale to fit.",
-                Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium)
-        }
-    }
+    private var closedClashes by mutableStateOf<List<String>>(emptyList())
 
-    /** Warnings of the last slice (Orca's notifications: missing supports, ...); they stay until closed. */
-    private var sliceWarnings by mutableStateOf<List<String>>(emptyList())
+    /** The last slice's notices (Orca's notifications: errors, conflicts, missing supports, ...); they stay until closed. */
+    private var notices by mutableStateOf<List<Notice>>(emptyList())
 
+    /** Orca's notification stack: the plate clash (Prepare only, PLATER_ERROR in Orca), then the slice's notices. */
     @Composable
-    private fun SliceWarnings() {
-        if (sliceWarnings.isEmpty()) return
-        Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.tertiaryContainer, shadowElevation = 4.dp) {
-            Row(Modifier.padding(start = 12.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.Top) {
-                Column(Modifier.weight(1f).heightIn(max = 160.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    sliceWarnings.forEach { Text("⚠ $it", style = MaterialTheme.typography.bodyMedium) }
-                }
-                TextButton(onClick = { sliceWarnings = emptyList() }) { Text("✕") }
-            }
-        }
+    private fun Notices() {
+        val clash = if (clashes.isEmpty() || tab != TAB_PREPARE || clashes == closedClashes) emptyList() else listOf(Notice(Notice.Level.ERROR,
+            "${clashes.joinToString { "\"$it\"" }}: laid over the boundary of the plate or exceeds the height limit (the darker part). " +
+                "Move it totally on or off the plate, or tap it and use Scale to fit."))
+        // Closing the clash hides it until other objects clash.
+        NoticeStack(clash + notices, onClose = { n -> if (n in clash) closedClashes = clashes else notices = notices - n },
+            onCloseAll = { notices = emptyList(); closedClashes = clashes },
+            onJump = { n -> if (n.obj < scene.objectCount) { tab = TAB_PREPARE; scene.select(n.obj) } })
     }
 
     /** Status or slicing progress, a small bubble over the 3D view (tap to dismiss a message). */
@@ -982,7 +972,7 @@ class MainActivity : ComponentActivity() {
         if (!canSlice) return
         busy = true
         status = ""
-        sliceWarnings = emptyList()
+        notices = emptyList()
         progress = 0 to "Starting"
         val revision = scene.editRevision
         val current = scene.currentPlate
@@ -1016,16 +1006,19 @@ class MainActivity : ComponentActivity() {
                     renderThumbnails()
                     val file = gcodeFile
                     result = withContext(Dispatchers.Default) {
-                        // First line: the summary; then one line per warning (Orca's slicing notifications).
+                        // First line: the summary; then one line per notice (Orca's slicing notifications).
                         runCatching {
                             val lines = Native.slice(file.path, modelName).split('\n')
                             val (summary, name) = lines[0].split('\t')
                             gcodeNames[p] = name
-                            val tag = if (plates.size > 1) "Plate ${p + 1}: " else ""
-                            sliceWarnings = (sliceWarnings + lines.drop(1).map { tag + it }).distinct() // Orca shows a repeated message once
+                            val plate = if (plates.size > 1) p else -1
+                            notices = (notices + lines.drop(1).mapNotNull { Notice.parse(it, plate) }).distinctBy { it.text to it.plate }
                             "Sliced: $summary, ${file.length() / 1024} KB"
                         }
                     }
+                    // A failed slice is an error notice that stays until closed, as Orca's slicing error.
+                    result.exceptionOrNull()?.message?.takeIf { it != Native.CANCELED && !(plates.size > 1 && it == Native.NOTHING_TO_SLICE) }
+                        ?.let { notices = notices + Notice(Notice.Level.ERROR, it, plate = if (plates.size > 1) p else -1) }
                     if (result.isSuccess) slicedAt[p] = revision
                     else if (result.exceptionOrNull()?.message == Native.CANCELED) break
                     else if (plates.size > 1 && result.exceptionOrNull()?.message == Native.NOTHING_TO_SLICE) empty++ // Orca skips empty plates
@@ -1038,9 +1031,9 @@ class MainActivity : ComponentActivity() {
             progress = null
             status = when {
                 result.exceptionOrNull()?.message == Native.CANCELED -> "Slicing canceled"
-                plates.size == 1 -> result.getOrElse { "Failed: ${it.message}" }
+                plates.size == 1 -> result.getOrElse { "Slicing failed" }
                 failed.isEmpty() -> "Sliced ${plates.size - empty} plate(s)" + if (empty > 0) ", $empty empty" else ""
-                else -> "Sliced ${plates.size - failed.size - empty} of ${plates.size} plates. Failed: " + failed.joinToString("; ")
+                else -> "Sliced ${plates.size - failed.size - empty} of ${plates.size} plates"
             }
             if (slicedAt[scene.currentPlate] == scene.editRevision) tab = TAB_PREVIEW // Orca shows the result right after slicing
             busy = false
@@ -1316,8 +1309,7 @@ class MainActivity : ComponentActivity() {
                 Column(Modifier.align(Alignment.BottomStart).widthIn(max = 560.dp).padding(start = 8.dp, top = 8.dp, bottom = 8.dp,
                     end = if (tab == TAB_PREPARE) with(LocalDensity.current) { railW.toDp() } + 12.dp else 8.dp).padding(bottom = if (tab == TAB_PREVIEW) 56.dp else 0.dp), // above the moves slider
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ClashWarning()
-                    SliceWarnings()
+                    Notices()
                     if (!wide) StatusBubble(Modifier)
                     if (tab == TAB_PREPARE) ToolCard(Modifier.fillMaxWidth().onSizeChanged { cardH = it.height })
                 }

@@ -819,7 +819,7 @@ static void store_wipe_tower_positions()
 }
 
 // Slices the loaded model with the selected presets and writes G-code to outPath.
-// Returns "<summary>\t<file name>", then one line per warning. The file name is Orca's: the printer's filename_format
+// Returns "<summary>\t<file name>", then one line per notice ("<E|S|W>\t<object>\t<text>"). The file name is Orca's: the printer's filename_format
 // with nameBase as {input_filename_base} (BackgroundSlicingProcess::output_filepath_for_project), folded to ASCII.
 JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, jstring outPath, jstring nameBase)
 {
@@ -870,15 +870,34 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
         std::string err = print.validate(&checks).string;
         if (!err.empty())
             throw std::runtime_error(err);
-        auto warnings = std::make_shared<std::vector<std::string>>();
-        for (const StringObjectException &w : checks)
-            if (!w.string.empty())
-                warnings->push_back(w.string);
-        print.set_status_callback([warnings](const PrintBase::SlicingStatus &st) {
+        // Each with Orca's notification level ('E' error, 'S' serious warning, 'W' warning) and the model object it
+        // is about (Orca's "Jump to"), by ObjectID: the print's model copy keeps the IDs of g_model's objects.
+        struct Notice { char level; ObjectID object; std::string text; };
+        auto warnings = std::make_shared<std::vector<Notice>>();
+        auto add = [warnings](char level, ObjectID object, const std::string &text) { // g_progress_mutex held after process() starts
+            const std::string t = boost::trim_copy(text); // Orca's texts often end in a newline
+            if (!t.empty() && std::none_of(warnings->begin(), warnings->end(), [&](const Notice &n) { return n.text == t; }))
+                warnings->push_back({level, object, t});
+        };
+        for (const StringObjectException &w : checks) { // process_validation_warning: ValidateWarning
+            ObjectID object;
+            if (auto *po = dynamic_cast<const PrintObject *>(w.object))
+                object = po->model_object()->id();
+            else if (auto *mo = dynamic_cast<const ModelObject *>(w.object))
+                object = mo->id();
+            add('W', object, w.string);
+        }
+        print.set_status_callback([add, &print](const PrintBase::SlicingStatus &st) {
             std::lock_guard<std::mutex> l(g_progress_mutex);
             if (st.flags & (PrintBase::SlicingStatus::UPDATE_PRINT_STEP_WARNINGS | PrintBase::SlicingStatus::UPDATE_PRINT_OBJECT_STEP_WARNINGS)) {
-                if (!st.text.empty() && std::find(warnings->begin(), warnings->end(), st.text) == warnings->end())
-                    warnings->push_back(st.text);
+                // Plater::on_slicing_update: serious for empty layers, else a warning; an object's steps name it.
+                const bool serious = st.message_type == PrintStateBase::SlicingReplaceInitEmptyLayers ||
+                                     st.message_type == PrintStateBase::SlicingEmptyGcodeLayers;
+                ObjectID object;
+                if (st.flags & PrintBase::SlicingStatus::UPDATE_PRINT_OBJECT_STEP_WARNINGS)
+                    if (const PrintObject *po = print.get_object(st.warning_object_id))
+                        object = po->model_object()->id();
+                add(serious ? 'S' : 'W', object, st.text);
                 return;
             }
             if (st.percent < 0)
@@ -921,21 +940,26 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
             const bool inside = BuildVolume(config.option<ConfigOptionPoints>("printable_area")->values, height, {}, {})
                                     .all_paths_inside(*result, BoundingBoxf3());
             std::lock_guard<std::mutex> l(g_progress_mutex);
-            if (top - height >= 1e-6)
-                warnings->push_back("A G-code path goes beyond the max print height.");
+            if (top - height >= 1e-6) // SLICING_ERROR in Orca
+                add('E', ObjectID(), "A G-code path goes beyond the max print height.");
             else if (!inside)
-                warnings->push_back("A G-code path goes beyond plate boundaries.");
+                add('E', ObjectID(), "A G-code path goes beyond plate boundaries.");
             else if (const auto &c = result->conflict_result) {
                 // The layer as GCodeViewer gives it (libvgcode Layers::get_layer_id_at): how many layers are at or below Z.
                 const size_t layer = std::count_if(layer_z.begin(), layer_z.end(), [&](const auto &l) { return l.second <= float(c->_height); });
-                warnings->push_back((boost::format("Conflicts of G-code paths have been found at layer %d, Z = %.2lfmm. "
-                                                   "Please separate the conflicted objects farther (%s <-> %s).") %
-                                     layer % c->_height % c->_objName1 % c->_objName2).str());
+                // A serious warning about the second object (GLCanvas3D: conflictInst / conflictObj).
+                ObjectID object;
+                if (auto *inst = static_cast<const PrintInstance *>(c->_obj2))
+                    object = inst->model_instance ? inst->model_instance->get_object()->id()
+                                                  : inst->print_object ? inst->print_object->model_object()->id() : ObjectID();
+                add('S', object, (boost::format("Conflicts of G-code paths have been found at layer %d, Z = %.2lfmm. "
+                                                "Please separate the conflicted objects farther (%s <-> %s).") %
+                                  layer % c->_height % c->_objName1 % c->_objName2).str());
             }
             // shortcut: Orca runs these (run_post_process_scripts); Android cannot run desktop scripts, so say so.
             const auto *scripts = config.option<ConfigOptionStrings>("post_process");
             if (scripts && std::any_of(scripts->values.begin(), scripts->values.end(), [](const std::string &v) { return !v.empty(); }))
-                warnings->push_back("Post-processing scripts are not run on Android: the G-code is as sliced.");
+                add('W', ObjectID(), "Post-processing scripts are not run on Android: the G-code is as sliced.");
         }
         const auto &mode = result->print_statistics.modes[size_t(PrintEstimatedStatistics::ETimeMode::Normal)];
         size_t layers = 0; // the tallest object's: each object has its own layer stack
@@ -944,10 +968,14 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
         std::string summary = std::to_string(layers) + " layers, " + short_time(get_time_dhms(mode.time)) + "\t" +
                               fold_utf8_to_ascii(print.output_filename(to_string(env, nameBase)));
         {
+            // One line per notice: "<level>\t<object index or -1>\t<text>".
+            std::lock_guard<std::mutex> lock(g_mutex);
             std::lock_guard<std::mutex> l(g_progress_mutex); // the callback may still be writing from a worker
-            for (const std::string &w : *warnings) // Orca's texts often end in a newline
-                if (const std::string t = boost::trim_copy(w); !t.empty())
-                    summary += "\n" + t;
+            for (const Notice &n : *warnings) {
+                auto it = std::find_if(g_model.objects.begin(), g_model.objects.end(), [&](const ModelObject *o) { return o->id() == n.object; });
+                const int obj = n.object.valid() && it != g_model.objects.end() ? int(it - g_model.objects.begin()) : -1;
+                summary += std::string("\n") + n.level + "\t" + std::to_string(obj) + "\t" + boost::replace_all_copy(n.text, "\n", " ");
+            }
         }
         const auto *colors = config.option<ConfigOptionStrings>("filament_colour");
         std::vector<std::string> cols = colors != nullptr ? colors->values : std::vector<std::string>{};
