@@ -144,6 +144,9 @@ fun ObjectList(scene: Scene, enabled: Boolean) {
                                 }
                             }
                         }
+                        if (on && v.type == 0 && !v.emboss) (androidx.compose.ui.platform.LocalContext.current as? MainActivity)?.let { activity ->
+                            TextButton(enabled = enabled, onClick = { activity.replaceFile(i, vi) }) { Text("Replace…") }
+                        }
                         if (on) TextButton(enabled = enabled, onClick = {
                             error = runCatching { Native.deleteVolume(i, vi); volume = -1; scene.reload(select = i) }.exceptionOrNull()?.message
                         }) { Text("Delete") }

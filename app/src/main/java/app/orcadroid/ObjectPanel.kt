@@ -103,6 +103,10 @@ fun ObjectActions(scene: Scene, enabled: Boolean, onArrange: () -> Unit, onFillB
         if (instances > 1) SmallButton("Set as Individual Objects", Modifier.fillMaxWidth(), enabled) {
             Native.instancesToObjects(scene.selected); scene.reload(select = scene.selected)
         }
+        // Orca's Replace with 3D file, for an object of one part (a part of a bigger object: from the object list).
+        val parts = remember(scene.selected, scene.revision) { readObjectList().getOrNull(scene.selected)?.volumes?.size ?: 0 }
+        val activity = androidx.compose.ui.platform.LocalContext.current as? MainActivity
+        if (parts == 1 && activity != null) SmallButton("Replace with 3D file…", Modifier.fillMaxWidth(), enabled) { activity.replaceFile(scene.selected, 0) }
         if (pose != null && pose.z < -0.001f) SmallButton("Drop to bed", Modifier.fillMaxWidth(), enabled) { scene.applyPose(pose.copy(z = 0f)) }
         // Orca's Printable check item: unticked, the object stays on the plate but is not sliced.
         val printable = remember(scene.selected, scene.revision) { readObjectList().getOrNull(scene.selected)?.printable ?: true }

@@ -127,7 +127,11 @@ class MainActivity : ComponentActivity() {
     private var printerWebUi by mutableStateOf("")
     /** Opens the system file picker; set by the composition (it owns the launcher). */
     private var openFile: () -> Unit = {}
-    private var openProject: () -> Unit = {} // Home's Open project: a project loads as one, without the question
+    private var openProject: () -> Unit = {}
+    private var replaceTarget = -1 to -1
+    /** Orca's Replace with 3D file for volume vol of object obj: a file picker, then the mesh swap. */
+    var replaceFile: (obj: Int, vol: Int) -> Unit = { _, _ -> }
+        private set // Home's Open project: a project loads as one, without the question
     private var addFile: () -> Unit = {}
     private var saveAllFiles: () -> Unit = {}
     private var importConfigsFile: () -> Unit = {}
@@ -1391,6 +1395,21 @@ class MainActivity : ComponentActivity() {
             if (uri != null) addModel(uri)
         }
         addFile = { addDocument.launch(arrayOf("*/*")) }
+        val replaceDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            val (obj, vol) = replaceTarget
+            if (uri != null && obj >= 0) {
+                busy = true
+                lifecycleScope.launch {
+                    status = withContext(Dispatchers.IO) {
+                        runCatching { val f = copyToCache(uri); Native.replaceVolume(obj, vol, f.path); "Replaced with ${f.name}" }
+                            .getOrElse { "Error during replacement: ${it.message}" }
+                    }
+                    scene.reload(select = obj)
+                    busy = false
+                }
+            }
+        }
+        replaceFile = { obj, vol -> replaceTarget = obj to vol; replaceDocument.launch(arrayOf("*/*")) }
         val configDocuments = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             if (uris.isNotEmpty()) importConfigs(uris)
         }

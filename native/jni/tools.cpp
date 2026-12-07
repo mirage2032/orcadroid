@@ -576,6 +576,58 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_deleteVolume(JNIEnv *env, jclas
         mo.ensure_on_bed();
 }
 
+// Orca's "Replace with 3D file" (Plater::priv::replace_volume_with_stl): the volume's mesh comes from [path], keeping
+// its settings, type, filament, transformation and the object's place; a file of more than one volume is refused, with
+// Orca's message. Painting is carried over facet by facet (Orca's default without "keep_painting"). One undo step.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_replaceVolume(JNIEnv *env, jclass, jint obj, jint vol, jstring jpath)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size())
+        return throw_java(env, "Bad object index");
+    ModelObject *old_object = g_model.objects[obj];
+    if (vol < 0 || size_t(vol) >= old_object->volumes.size())
+        return throw_java(env, "Bad volume index");
+    Model new_model;
+    try {
+        new_model = Model::read_from_file(to_string(env, jpath), nullptr, nullptr, LoadStrategy::AddDefaultInstances | LoadStrategy::LoadModel);
+        for (ModelObject *mo : new_model.objects) {
+            mo->center_around_origin();
+            mo->ensure_on_bed();
+        }
+    } catch (const std::exception &e) {
+        return throw_java(env, e.what());
+    }
+    if (new_model.objects.empty() || new_model.objects.size() > 1 || new_model.objects.front()->volumes.size() > 1)
+        return throw_java(env, "Unable to replace with more than one volume");
+    push_undo();
+    ModelVolume *old_volume = old_object->volumes[vol];
+    const bool sinking = old_object->min_z() < SINKING_Z_THRESHOLD;
+    old_object->add_volume(*new_model.objects.front()->volumes.front());
+    ModelVolume *new_volume = old_object->volumes.back();
+    new_volume->set_new_unique_id();
+    new_volume->config.apply(old_volume->config);
+    new_volume->set_type(old_volume->type());
+    new_volume->set_material_id(old_volume->material_id());
+    new_volume->set_transformation(old_volume->get_transformation());
+    new_volume->translate(new_volume->get_transformation().get_matrix_no_offset() * (new_volume->source.mesh_offset - old_volume->source.mesh_offset));
+    if (old_volume->source.is_converted_from_inches)
+        new_volume->convert_from_imperial_units();
+    else if (old_volume->source.is_converted_from_meters)
+        new_volume->convert_from_meters();
+    new_volume->supported_facets.assign(old_volume->supported_facets);
+    new_volume->seam_facets.assign(old_volume->seam_facets);
+    new_volume->mmu_segmentation_facets.assign(old_volume->mmu_segmentation_facets);
+    new_volume->fuzzy_skin_facets.assign(old_volume->fuzzy_skin_facets);
+    std::swap(old_object->volumes[vol], old_object->volumes.back());
+    old_object->delete_volume(old_object->volumes.size() - 1);
+    if (!sinking)
+        old_object->ensure_on_bed();
+    old_object->sort_volumes(true);
+    if (old_object->volumes.size() == 1) // a single part names its object, as Orca
+        old_object->name = old_object->volumes.front()->name;
+    old_object->invalidate_bounding_box();
+}
+
 // Orca's "Change type" (ObjectList::change_part_type): the volume becomes a ModelVolumeType; the last solid part cannot
 // change, nor text / SVG volumes into support volumes. Volumes are re-sorted by type, as Orca; returns the new index.
 JNIEXPORT jint JNICALL Java_app_orcadroid_Native_setVolumeType(JNIEnv *env, jclass, jint obj, jint vol, jint type)

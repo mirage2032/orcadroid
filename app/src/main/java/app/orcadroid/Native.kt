@@ -450,6 +450,9 @@ object Native {
 
     /** The presets in [paths] named like an existing user preset: Orca asks before overwriting each. */
     @JvmStatic external fun importConflicts(paths: Array<String>): Array<String>
+
+    /** Orca's Replace with 3D file: volume [vol] of object [obj] takes the mesh of the model file at [path]. Throws on failure. */
+    @JvmStatic external fun replaceVolume(obj: Int, vol: Int, path: String)
     /** Orca's Export Configs: the selected non-system presets as .json files in [dir]; returns their paths. */
     @JvmStatic external fun exportPresets(dir: String): Array<String>
     /** Orca's Printable toggle, for every instance of the object. */
