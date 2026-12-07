@@ -61,6 +61,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
             if (renderer.gizmo == GIZMO_FLATTEN && scene.selected >= 0) { scene.flattenTap(e.x, e.y); return true }
             if (renderer.axisAt(e.x, e.y) >= 0) return true // a tap on a gizmo arrow keeps the selection
             val hit = renderer.pick(e.x, e.y)
+            if (isPaintGizmo(renderer.gizmo) && hit == scene.selected) return true // the tap painted (or filled) there
             // A tap selects just that object (a group goes back to one); tapping the lone selected object deselects.
             scene.select(if (hit == scene.selected && scene.group.isEmpty()) -1 else hit)
             return true

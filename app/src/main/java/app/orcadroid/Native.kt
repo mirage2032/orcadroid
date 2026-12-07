@@ -112,7 +112,7 @@ object Native {
     /** Orca's painting gizmos; type 0 support, 1 seam, 2 fuzzy skin. One stroke: begin, dabs, end (one undo step). */
     @JvmStatic external fun paintBegin(obj: Int, type: Int)
     @JvmStatic external fun paintAt(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float, ex: Float, ey: Float, ez: Float,
-                                    radius: Float, state: Int, sphere: Boolean, overhang: Float): Boolean
+                                    radius: Float, state: Int, sphere: Boolean, overhang: Float, fill: Float): Boolean
     @JvmStatic external fun paintEnd()
     @JvmStatic external fun paintClear(obj: Int, type: Int)
     /** Painted triangles (object coordinates, 10 floats per vertex with colour) of one kind; live during a stroke. */

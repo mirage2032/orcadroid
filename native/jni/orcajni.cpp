@@ -1880,10 +1880,11 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_paintBegin(JNIEnv *env, jclass,
 
 // One dab of the brush where the ray meets the object: state 0 erases. radius in mm, sphere or circle cursor, eye the
 // camera position; overhang > 0 paints only overhangs up to that angle (Orca's "Highlight overhang areas" painting).
-// Returns false when the ray misses the object.
+// fill >= 0: Orca's Smart fill instead, the faces joined to the hit one within that angle (seed fill). Returns false when
+// the ray misses the object.
 JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_paintAt(JNIEnv *, jclass, jfloat ox, jfloat oy, jfloat oz, jfloat dx, jfloat dy,
                                                              jfloat dz, jfloat ex, jfloat ey, jfloat ez, jfloat radius, jint state,
-                                                             jboolean sphere, jfloat overhang)
+                                                             jboolean sphere, jfloat overhang, jfloat fill)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_paint.obj < 0 || size_t(g_paint.obj) >= g_model.objects.size())
@@ -1906,6 +1907,11 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_paintAt(JNIEnv *, jclass, j
     const Vec3f camera = (inv * Vec3d(ex, ey, ez)).cast<float>();
     const auto type = sphere ? TriangleSelector::CursorType::SPHERE : TriangleSelector::CursorType::CIRCLE;
     const TriangleSelector::ClippingPlane clp;
+    if (fill >= 0.f) {
+        it->second->seed_fill_select_triangles(local_hit, int(hit.face), trafo_no_translate, clp, fill, overhang, Vec3f::UnitZ(), true);
+        it->second->seed_fill_apply_on_triangles(EnforcerBlockerType(state));
+        return JNI_TRUE;
+    }
     std::unique_ptr<TriangleSelector::Cursor> cursor =
         g_paint.last_vol == hit.vol && (g_paint.last_hit - local_hit).norm() > 1e-4f
             ? TriangleSelector::DoublePointCursor::cursor_factory(g_paint.last_hit, local_hit, camera, radius, type, trafo, clp)

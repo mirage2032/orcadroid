@@ -34,10 +34,21 @@ fun PaintPanel(scene: Scene) {
     val states = if (actions.size == 3) listOf(1, 2, 0) else listOf(1, 0)
     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         PillTabs(actions, states.indexOf(scene.paintState).coerceAtLeast(0), small = true, fill = true) { scene.paintState = states[it] }
-        Text("Brush size: ${"%.1f".format(scene.paintRadius * 2)} mm", style = MaterialTheme.typography.labelLarge)
-        // GLGizmoPainterBase: cursor radius 0.05 mm up to 8 mm (Orca's CursorRadiusMax), set by Alt+wheel there.
-        Slider(scene.paintRadius, { scene.paintRadius = (it * 20).roundToInt() / 20f }, valueRange = 0.25f..8f)
-        PillTabs(listOf("Circle", "Sphere"), if (scene.paintSphere) 1 else 0, small = true) { scene.paintSphere = it == 1 }
+        // Orca's tools: Circle, Sphere and (support, fuzzy skin) Fill; the seam gizmo has the brushes only.
+        val fills = scene.gizmo != GIZMO_SEAM
+        val tool = if (fills && scene.paintFill) 2 else if (scene.paintSphere) 1 else 0
+        PillTabs(listOf("Circle", "Sphere") + if (fills) listOf("Fill") else emptyList(), tool, small = true) {
+            scene.paintFill = it == 2
+            if (it < 2) scene.paintSphere = it == 1
+        }
+        if (tool == 2) {
+            Text("Smart fill angle: ${scene.paintFillAngle.roundToInt()}°", style = MaterialTheme.typography.labelLarge)
+            Slider(scene.paintFillAngle, { scene.paintFillAngle = it.roundToInt().toFloat() }, valueRange = 0f..90f)
+        } else {
+            Text("Brush size: ${"%.1f".format(scene.paintRadius * 2)} mm", style = MaterialTheme.typography.labelLarge)
+            // GLGizmoPainterBase: cursor radius 0.05 mm up to 8 mm (Orca's CursorRadiusMax), set by Alt+wheel there.
+            Slider(scene.paintRadius, { scene.paintRadius = (it * 20).roundToInt() / 20f }, valueRange = 0.25f..8f)
+        }
         if (scene.gizmo == GIZMO_SUPPORT) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(scene.paintOverhang > 0f, { scene.paintOverhang = if (it) 30f else 0f })
@@ -46,7 +57,8 @@ fun PaintPanel(scene: Scene) {
             if (scene.paintOverhang > 0f) Slider(scene.paintOverhang, { scene.paintOverhang = it.roundToInt().toFloat() }, valueRange = 1f..90f)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Paint with one finger on the object; drag off it or use two fingers to turn the view.",
+            Text(if (tool == 2) "Tap a surface to fill it and the faces joined to it within the angle." else
+                "Paint with one finger on the object; drag off it or use two fingers to turn the view.",
                 Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
             SmallButton("Erase all", Modifier, true) { scene.paintClear() }
         }

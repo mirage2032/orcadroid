@@ -82,6 +82,9 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     var paintRadius by mutableStateOf(2f)
     var paintSphere by mutableStateOf(false)
     var paintOverhang by mutableStateOf(0f)
+    /** Orca's Smart fill tool (support and fuzzy skin) instead of the brush, and its face angle (default 30°). */
+    var paintFill by mutableStateOf(false)
+    var paintFillAngle by mutableStateOf(30f)
     private var painting = false
 
     /** Shows the selected object's painting of the current kind (none outside the painting tools). */
@@ -109,7 +112,8 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         val e = renderer.eye()
         // Fuzzy skin has one state: "block" erases there, as Orca's fuzzy skin gizmo only paints or erases.
         val state = if (gizmo == GIZMO_FUZZY && paintState == 2) 0 else paintState
-        if (Native.paintAt(o[0], o[1], o[2], d[0], d[1], d[2], e[0], e[1], e[2], paintRadius, state, paintSphere, paintOverhang)) showPaint()
+        if (Native.paintAt(o[0], o[1], o[2], d[0], d[1], d[2], e[0], e[1], e[2], paintRadius, state, paintSphere, paintOverhang,
+                if (paintFill && gizmo != GIZMO_SEAM) paintFillAngle else -1f)) showPaint()
     }
 
     fun paintStop() {
