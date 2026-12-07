@@ -319,9 +319,27 @@ class MainActivity : ComponentActivity() {
 
     /** A setting was edited: the G-code is stale, and printer edits can change the bed. */
     private fun settingChanged(type: Int) {
+        if (copyIfSystem(type)) return
         dirty = dirty.copyOf().also { it[type] = Native.dirtyCount(type) }
         scene.changed()
         if (type == Native.PRINTER) { scene.refreshBed(); settingsRevision++ } // process rules read printer settings
+    }
+
+    /**
+     * The maker's own profiles stay as shipped: the first edit of one saves it, edit included, as a user preset
+     * ("<name> - Copy", numbered when taken) and selects that, so only the user's own presets are ever changed.
+     * shortcut: unlike Orca, which keeps edits of a system preset unsaved until Save as.
+     */
+    private fun copyIfSystem(type: Int): Boolean {
+        if (Native.isUserPreset(type) || Native.dirtyCount(type) == 0) return false
+        val base = suggestedName(type)
+        val name = if (!Native.presetExists(type, base)) base
+            else generateSequence(2) { it + 1 }.map { "$base ($it)" }.first { !Native.presetExists(type, it) }
+        savePreset(type, name)?.let { status = it; return false }
+        status = "Saved your change as \"$name\": the maker's profile stays as it was"
+        refreshPresets()
+        if (type == Native.PRINTER) scene.refreshBed()
+        return true
     }
 
     /** A new printer loads its maker's profiles, which drops every edit: ask before that (no transfer for printers). */
@@ -1330,7 +1348,7 @@ class MainActivity : ComponentActivity() {
                     }
                     saveNext(types)
                 },
-                onTransfer = { unsaved = null; u.select(true); refreshPresets() },
+                onTransfer = { unsaved = null; u.select(true); copyIfSystem(u.type); refreshPresets() },
                 onDiscard = { unsaved = null; u.select(false); refreshPresets() })
         }
         projectQuestion?.let { q ->

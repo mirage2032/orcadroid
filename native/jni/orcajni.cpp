@@ -4546,6 +4546,14 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_restorableName(JNIEnv *env, 
     return env->NewStringUTF(parent != nullptr && !parent->is_default ? parent->name.c_str() : "");
 }
 
+// Whether any preset of [type] has [name] (compatible with the printer or not), so a new one does not overwrite it.
+JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_presetExists(JNIEnv *env, jclass, jint type, jstring name)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    PresetCollection *c = collection(type);
+    return c != nullptr && c->find_preset(to_string(env, name), false) != nullptr;
+}
+
 JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_isUserPreset(JNIEnv *, jclass, jint type)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
