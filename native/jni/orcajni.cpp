@@ -17,6 +17,10 @@ std::deque<Snapshot> g_undo, g_redo;
 // corner. Orca keeps these as the project's wipe_tower_x/y lists, which is how projects carry them. In the undo
 // snapshots, as Orca's stack records "Move wipe tower".
 static std::vector<std::optional<Vec2d>> g_tower_pos;
+// Each plate keeps its Print between slices, as Orca's BackgroundSlicingProcess keeps one per plate: Print::apply then
+// invalidates only the steps a change touches, so a pause or a G-code setting reruns the G-code export alone.
+// Guarded by g_mutex; shared so a slice still running keeps its Print when its plate is deleted.
+static std::map<int, std::shared_ptr<Print>> g_prints;
 // Orca's calibration state (Print::set_calib_params), set by the Calibration menu and cleared by any file load, as
 // Plater::priv::load_files does. Applied to each slice.
 Calib_Params g_calib;
@@ -325,6 +329,11 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_deletePlate(JNIEnv *env, jclass
     g_plate_configs.erase(g_plate_configs.begin() + plate);
     g_plate_names.erase(g_plate_names.begin() + plate);
     g_tower_pos.erase(g_tower_pos.begin() + plate);
+    std::map<int, std::shared_ptr<Print>> prints; // the plate's slicing data goes; later plates' move up with them
+    for (auto &[p, print] : g_prints)
+        if (p != plate)
+            prints[p > plate ? p - 1 : p] = std::move(print);
+    g_prints = std::move(prints);
     g_plate_count -= 1;
     g_current_plate = std::min(g_current_plate, g_plate_count - 1);
 }
@@ -737,6 +746,7 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_loadModel(JNIEnv *env, jclass, 
                 mo->add_instance();
         push_undo();
         g_model = std::move(loaded);
+        g_prints.clear(); // another model: no slicing data to keep
         g_calib = Calib_Params(); // "SoftFever: ugly fix so we can exist pa calib mode"
         if (project) {
             g_plate_count = project_plates;
@@ -1067,24 +1077,22 @@ static void store_wipe_tower_positions()
 // with nameBase as {input_filename_base} (BackgroundSlicingProcess::output_filepath_for_project), folded to ASCII.
 static int g_error_object = -1; // the model object the last failed slice named, -1 for none
 
-JNIEXPORT jint JNICALL Java_app_orcadroid_Native_sliceErrorObject(JNIEnv *, jclass) { return g_error_object; }
 
-// Each plate keeps its Print between slices, as Orca's BackgroundSlicingProcess keeps one per plate: Print::apply then
-// invalidates only the steps a change touches, so a pause or a G-code setting reruns the G-code export alone.
-// shortcut: kept until the app exits (Orca frees them with the plate); a plate's slicing data stays in memory.
-static std::map<int, std::unique_ptr<Print>> g_prints;
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_sliceErrorObject(JNIEnv *, jclass) { return g_error_object; }
 
 JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, jstring outPath, jstring nameBase)
 {
     g_error_object = -1;
     int plate = 0;
+    std::shared_ptr<Print> slot;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         plate = g_current_plate;
+        std::shared_ptr<Print> &kept = g_prints[plate];
+        if (!kept)
+            kept = std::make_shared<Print>();
+        slot = kept;
     }
-    std::unique_ptr<Print> &slot = g_prints[plate];
-    if (!slot)
-        slot = std::make_unique<Print>();
     Print &print = *slot; // outside the try: its objects name the parts in SlicingErrors
     try {
         DynamicPrintConfig config;
@@ -1212,6 +1220,10 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
                         }
                 return list;
             };
+        // GCode::do_export returns early, leaving the result empty, when the export step is done and its file exists
+        // (Orca's "previous gcode file" path), and the export that follows crashes on it. shortcut: export again instead
+        // of Orca's reuse of the previous file and result (about 2 s on a Benchy when nothing changed).
+        print.set_gcode_file_invalidated();
         print.export_gcode(to_string(env, outPath), result.get(), thumbnails);
         {
             // GLCanvas3D's checks of the finished G-code (ToolHeightOutside, ToolpathOutside, GCodeConflict), with its
@@ -1847,6 +1859,7 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_newProject(JNIEnv *, jclass)
     g_plate_configs.clear();
     g_plate_names.clear();
     g_tower_pos.clear();
+    g_prints.clear();
 }
 
 // Orca's File > Export > Export all objects as STL: every instance of every object, merged, as a binary STL.
