@@ -1,5 +1,7 @@
 package app.orcadroid
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 
 import androidx.compose.ui.draw.alpha
@@ -54,15 +56,17 @@ data class PreviewState(val layers: Int, val low: Int, val high: Int, val movesF
     }
 }
 
-/** libvgcode::EOptionType order, with Orca's legend names. */
-private val PREVIEW_OPTIONS = listOf("Travel" to "param_travel_speed", "Wipe" to "custom-gcode_motion",
-    "Retractions" to "param_retraction", "Deretractions" to "retraction", "Seams" to "param_seam", "Tool changes" to "param_toolchange",
-    "Color changes" to "custom-gcode_filament", "Pause" to "im_gcode_pause", "Custom G-code" to "im_gcode_custom")
+/** libvgcode::EOptionType index, name and icon, in Orca's legend order (travel, retract, unretract, wipe, seams; then the markers). */
+private val PREVIEW_OPTIONS = listOf(Triple(0, "Travel", "param_travel_speed"), Triple(2, "Retract", "param_retraction"),
+    Triple(3, "Unretract", "retraction"), Triple(1, "Wipe", "custom-gcode_motion"), Triple(4, "Seams", "param_seam"),
+    Triple(5, "Tool changes", "param_toolchange"), Triple(6, "Color changes", "custom-gcode_filament"), Triple(7, "Pause", "im_gcode_pause"),
+    Triple(8, "Custom G-code", "im_gcode_custom"))
 
 /** Orca's icon for each colour scheme (its parameter icons), shown in the menu. */
-private val VIEW_ICONS = mapOf(1 to "custom-gcode_quality", 5 to "param_layer_height", 6 to "param_line_width", 3 to "param_speed",
-    7 to "param_volumetric_speed", 9 to "custom-gcode_time", 11 to "param_cooling_fan", 12 to "param_temperature",
-    14 to "param_acceleration", 2 to "menu_filament")
+private val VIEW_ICONS = mapOf(1 to "custom-gcode_quality", 2 to "menu_filament", 3 to "param_speed", 4 to "param_speed",
+    14 to "param_acceleration", 15 to "param_jerk", 5 to "param_layer_height", 6 to "param_line_width", 7 to "param_volumetric_speed",
+    8 to "param_volumetric_speed", 9 to "custom-gcode_time", 10 to "custom-gcode_time", 11 to "param_cooling_fan",
+    12 to "param_temperature", 13 to "param_flow_ratio_and_pressure_advance")
 
 @Composable
 private fun MenuIcon(name: String?) {
@@ -73,9 +77,10 @@ private fun MenuIcon(name: String?) {
     androidx.compose.material3.Icon(vector, null, Modifier.size(22.dp), tint = Color.Unspecified)
 }
 
-/** Orca's colour schemes (libvgcode::EViewType ordinals) offered in the menu. */
-private val VIEW_TYPES = listOf(1 to "Line type", 5 to "Layer height", 6 to "Line width", 3 to "Speed", 7 to "Volumetric flow rate",
-    9 to "Layer time", 11 to "Fan speed", 12 to "Temperature", 14 to "Acceleration", 2 to "Filament")
+/** Orca's colour schemes (libvgcode::EViewType ordinals), in GCodeViewer::update_by_mode's order and with its names. */
+private val VIEW_TYPES = listOf(1 to "Line Type", 2 to "Filament", 3 to "Speed", 4 to "Actual Speed", 14 to "Acceleration",
+    15 to "Jerk", 5 to "Layer Height", 6 to "Line Width", 7 to "Flow", 8 to "Actual Flow", 9 to "Layer Time", 10 to "Layer Time (log)",
+    11 to "Fan Speed", 12 to "Temperature", 13 to "Pressure Advance")
 
 /** Rotates a horizontal control to vertical (swaps the layout axes), for Orca's vertical layer slider. */
 private fun Modifier.vertical() = layout { measurable, constraints ->
@@ -133,10 +138,11 @@ fun PreviewOverlay(stale: Boolean, onGl: (() -> Unit) -> Unit) {
         // Colour scheme, total time and legend (top left): one compact row; the legend opens under it.
         Column(Modifier.align(Alignment.TopStart).padding(8.dp).widthIn(max = 280.dp)
             .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 2.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // One line, scrolling sideways when a long scheme name ("Pressure Advance") would wrap the buttons.
+            Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                 Box {
                     TextButton(onClick = { menu = true }, contentPadding = PaddingValues(horizontal = 4.dp)) {
-                        Text((VIEW_TYPES.firstOrNull { it.first == state.viewType }?.second ?: "Colours") + " ▾")
+                        Text((VIEW_TYPES.firstOrNull { it.first == state.viewType }?.second ?: "Colours") + " ▾", softWrap = false)
                     }
                     DropdownMenu(menu, onDismissRequest = { menu = false }) {
                         VIEW_TYPES.forEach { (t, name) ->
@@ -147,13 +153,13 @@ fun PreviewOverlay(stale: Boolean, onGl: (() -> Unit) -> Unit) {
                 }
                 Text(formatTime(state.seconds), Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.labelMedium)
                 TextButton(onClick = { showLegend = !showLegend }, contentPadding = PaddingValues(horizontal = 4.dp)) {
-                    Text(if (showLegend) "Legend ▴" else "Legend ▾")
+                    Text(if (showLegend) "Legend ▴" else "Legend ▾", softWrap = false)
                 }
                 // Orca's legend options: travel moves and markers drawn on the toolpaths.
                 Box {
-                    TextButton(onClick = { optionsMenu = true }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Show ▾") }
+                    TextButton(onClick = { optionsMenu = true }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Show ▾", softWrap = false) }
                     DropdownMenu(optionsMenu, onDismissRequest = { optionsMenu = false }) {
-                        PREVIEW_OPTIONS.forEachIndexed { i, (name, icon) ->
+                        PREVIEW_OPTIONS.forEach { (i, name, icon) ->
                             DropdownMenuItem(text = { Text(name) }, leadingIcon = { MenuIcon(icon) },
                                 trailingIcon = { androidx.compose.material3.Checkbox(options.getOrNull(i) == '1', onCheckedChange = null) },
                                 onClick = { onGl { Native.previewToggleOption(i) }; toggled++ })

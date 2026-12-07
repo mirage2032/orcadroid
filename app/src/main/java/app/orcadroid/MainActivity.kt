@@ -409,11 +409,12 @@ class MainActivity : ComponentActivity() {
 
     /** Orca's gizmos (keys M, R, S, F, C, U…), for the selection, with Orca's toolbar icons. */
     private class Tool(val gizmo: Int, val label: String, val icon: String)
+    // In GLGizmosManager::init_gizmos' order (the painting gizmos between Boolean and Text are not ported yet).
     private val tools = listOf(Tool(GIZMO_MOVE, "Move", "toolbar_move"), Tool(GIZMO_ROTATE, "Rotate", "toolbar_rotate"),
         Tool(GIZMO_SCALE, "Scale", "toolbar_scale"), Tool(GIZMO_FLATTEN, "Lay on face", "toolbar_flatten"),
-        Tool(GIZMO_CUT, "Cut", "toolbar_cut"), Tool(GIZMO_MEASURE, "Measure", "toolbar_measure"),
-        Tool(GIZMO_SIMPLIFY, "Simplify", "reduce_triangles"), Tool(GIZMO_BOOLEAN, "Boolean", "toolbar_meshboolean"),
-        Tool(GIZMO_TEXT, "Text", "toolbar_text"), Tool(GIZMO_SVG, "SVG", "svg_part"), Tool(GIZMO_BRIM, "Brim ears", "toolbar_brimears"))
+        Tool(GIZMO_CUT, "Cut", "toolbar_cut"), Tool(GIZMO_BOOLEAN, "Boolean", "toolbar_meshboolean"),
+        Tool(GIZMO_TEXT, "Text", "toolbar_text"), Tool(GIZMO_SVG, "SVG", "svg_part"), Tool(GIZMO_MEASURE, "Measure", "toolbar_measure"),
+        Tool(GIZMO_SIMPLIFY, "Simplify", "reduce_triangles"), Tool(GIZMO_BRIM, "Brim ears", "toolbar_brimears"))
     /** The tool card shows its controls; it starts folded on each new selection and opens when a tool is picked. */
     private var toolCardOpen by mutableStateOf(false)
 
@@ -440,16 +441,17 @@ class MainActivity : ComponentActivity() {
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 RailButton("topbar_undo", "Undo", enabled = !busy && scene.undoSteps.first > 0) { scene.undo() }
                 RailButton("topbar_redo", "Redo", enabled = !busy && scene.undoSteps.second > 0) { scene.undo(redo = true) }
-                RailButton("toolbar_arrange", "Arrange", enabled = !busy && scene.objectCount > 0, onClick = ::arrange)
-                RailButton("toolbar_orient", if (scene.selected >= 0) "Orient" else "Orient all", enabled = !busy && scene.objectCount > 0, onClick = ::orient)
-                // The rest of Orca's top toolbar: add a model, then what acts on the selection (shown only with one).
+                androidx.compose.material3.HorizontalDivider(Modifier.width(34.dp).padding(vertical = 4.dp))
+                // Orca's main toolbar, in GLCanvas3D::_init_main_toolbar's order; selection items greyed without one.
+                val sel = !busy && scene.selected >= 0
                 RailButton("toolbar_open", "Add model", enabled = !busy) { openFile() }
-                if (scene.selected >= 0) {
-                    RailButton("split_objects", "Split to objects", enabled = !busy) { scene.splitSelected(toParts = false)?.let { status = it } }
-                    RailButton("split_parts", "Split to parts", enabled = !busy) { scene.splitSelected(toParts = true)?.let { status = it } }
-                    RailButton("instance_add", "Add instance", enabled = !busy) { scene.changeInstances(add = true) }
-                    RailButton("instance_remove", "Remove instance", enabled = !busy) { scene.changeInstances(add = false) }
-                }
+                RailButton("toolbar_add_plate", "Add plate", enabled = !busy) { scene.addPlate() }
+                RailButton("toolbar_orient", if (scene.selected >= 0) "Orient" else "Orient all", enabled = !busy && scene.objectCount > 0, onClick = ::orient)
+                RailButton("toolbar_arrange", "Arrange", enabled = !busy && scene.objectCount > 0, onClick = ::arrange)
+                RailButton("instance_add", "Add instance", enabled = sel) { scene.changeInstances(add = true) }
+                RailButton("instance_remove", "Remove instance", enabled = sel) { scene.changeInstances(add = false) }
+                RailButton("split_objects", "Split to objects", enabled = sel) { scene.splitSelected(toParts = false)?.let { status = it } }
+                RailButton("split_parts", "Split to parts", enabled = sel) { scene.splitSelected(toParts = true)?.let { status = it } }
                 androidx.compose.material3.HorizontalDivider(Modifier.width(34.dp).padding(vertical = 4.dp))
                 tools.forEach { t ->
                     RailButton(t.icon, t.label, selected = scene.selected >= 0 && scene.gizmo == t.gizmo, enabled = scene.selected >= 0) {
