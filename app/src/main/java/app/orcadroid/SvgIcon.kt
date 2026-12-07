@@ -24,6 +24,15 @@ object SvgIcons {
         context.assets.open("icons/$name.svg").use { parse(it, ink) }
     }
 
+    private var names: Set<String>? = null
+
+    /** The icon if the app bundles it and it parses (Orca's optional param_<value> icons), else null. */
+    fun find(context: Context, name: String, ink: Color): ImageVector? {
+        val known = names ?: (context.assets.list("icons")?.toSet() ?: emptySet()).also { names = it }
+        if ("$name.svg" !in known) return null
+        return runCatching { get(context, name, ink) }.getOrNull()
+    }
+
     private fun parse(input: java.io.InputStream, ink: Color): ImageVector {
         val x = Xml.newPullParser().apply { setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false); setInput(input, null) }
         var b: ImageVector.Builder? = null

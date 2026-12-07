@@ -36,6 +36,9 @@ abstract class ProfilesZip : DefaultTask() {
             "toolbar_orient", "topbar_undo", "topbar_redo", "cog")
         out.resolve("icons").mkdirs()
         icons.forEach { images.get().asFile.resolve("$it.svg").copyTo(out.resolve("icons/$it.svg")) }
+        // Orca's choice icons: a setting's option "v" shows param_v.svg when it exists (Field.cpp).
+        images.get().asFile.listFiles { f -> f.name.startsWith("param_") && f.name.endsWith(".svg") }!!
+            .forEach { it.copyTo(out.resolve("icons/${it.name}")) }
     }
 }
 

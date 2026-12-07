@@ -258,11 +258,20 @@ private fun fmt(d: Double) = if (d == Math.floor(d) && Math.abs(d) < 1e9) d.toLo
 private fun EnumField(def: OptionDef, value: String, enabled: Boolean, commit: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     val label = def.enumLabels.getOrNull(def.enumValues.indexOf(value)) ?: value
+    // Orca's choice icons (param_<value>.svg), beside the value and each option.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val ink = androidx.compose.material3.MaterialTheme.colorScheme.onSurface
+    val icon = { v: String -> SvgIcons.find(context, "param_$v", ink) }
     Box {
-        TextButton(enabled = enabled, onClick = { open = true }) { Text("$label ▾", maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(150.dp)) }
+        TextButton(enabled = enabled, onClick = { open = true }) {
+            icon(value)?.let { androidx.compose.material3.Icon(it, null, Modifier.padding(end = 6.dp).size(22.dp), tint = androidx.compose.ui.graphics.Color.Unspecified) }
+            Text("$label ▾", maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(150.dp))
+        }
         DropdownMenu(open, onDismissRequest = { open = false }) {
             def.enumValues.forEachIndexed { i, v ->
-                DropdownMenuItem(text = { Text(def.enumLabels.getOrNull(i) ?: v) }, onClick = { open = false; commit(v) })
+                val vector = icon(v)
+                DropdownMenuItem(text = { Text(def.enumLabels.getOrNull(i) ?: v) }, onClick = { open = false; commit(v) },
+                    leadingIcon = vector?.let { { androidx.compose.material3.Icon(it, null, Modifier.size(24.dp), tint = androidx.compose.ui.graphics.Color.Unspecified) } })
             }
         }
     }
