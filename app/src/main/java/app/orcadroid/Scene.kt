@@ -464,6 +464,18 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         redraw()
     }
 
+    /** Orca's "Scale to fit" on the selected object (one undo step). */
+    fun scaleToFit() {
+        val i = selected
+        if (i < 0) return
+        Native.snapshot()
+        val state = Native.scaleToFit(i) ?: return
+        renderer.setState(i, state)
+        pose = poseOf(state)
+        changed()
+        redraw()
+    }
+
     fun rename(i: Int, name: String) {
         Native.renameObject(i, name)
         changed()

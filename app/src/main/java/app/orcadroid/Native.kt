@@ -129,6 +129,8 @@ object Native {
 
     /** Saves the model on the undo stack before a pose edit (the other edits save it themselves). */
     @JvmStatic external fun snapshot()
+    /** Orca's Scale to fit: the object scaled uniformly to fill the build volume, centred on the current plate; its new state. */
+    @JvmStatic external fun scaleToFit(obj: Int): FloatArray?
 
     /** Orca's Undo (Ctrl+Z), or Redo (Ctrl+Y) with [redo]; false when there is nothing to step to. */
     @JvmStatic external fun undo(redo: Boolean): Boolean

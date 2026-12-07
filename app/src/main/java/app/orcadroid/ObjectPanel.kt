@@ -43,6 +43,8 @@ fun ObjectPanel(scene: Scene, pose: Pose, modifier: Modifier = Modifier) {
                 NumField("Scale %", pose.scale * 100, Modifier.weight(1f)) {
                     if (it > 0f) scene.applyPose(pose.scaledBy(it / 100 / pose.scale))
                 }
+                // Orca's right-click "Scale to fit": fills the build volume, centred on the plate.
+                SmallButton("Scale to fit", Modifier.weight(1f).align(androidx.compose.ui.Alignment.CenterVertically)) { scene.scaleToFit() }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 val quarter = (PI / 2).toFloat()

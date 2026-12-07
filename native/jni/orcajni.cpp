@@ -671,8 +671,13 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
             g_model.update_print_volume_state(BuildVolume(shape, config.opt_float("printable_height"), {}, {}));
             bool any = false;
             for (const ModelObject *mo : g_model.objects)
-                for (const ModelInstance *mi : mo->instances)
+                for (const ModelInstance *mi : mo->instances) {
+                    // GLCanvas3D's object_clashed_text: Orca blocks slicing while anything straddles the plate edge.
+                    if (mi->printable && mi->print_volume_state == ModelInstancePVS_Partly_Outside)
+                        throw std::runtime_error("\"" + mo->name + "\" is laid over the boundary of the plate or exceeds the height limit. "
+                            "Move it totally on or off the plate, or scale it down (tap the object, then Scale to fit).");
                     any = any || mi->is_printable();
+                }
             if (!any)
                 throw std::runtime_error("Nothing to slice on this plate");
             print.set_plate_origin(Vec3d(o.x(), o.y(), 0.));
@@ -1969,6 +1974,31 @@ static jfloatArray instance_state(JNIEnv *env, ModelObject &mo)
     jfloatArray arr = env->NewFloatArray(31);
     env->SetFloatArrayRegion(arr, 0, 31, out);
     return arr;
+}
+
+// Orca's "Scale to fit" (Selection::scale_to_fit_print_volume): uniform scale so the object fills the build volume
+// of the current plate, centred on it and on the bed. Returns the instance state, like setInstance.
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_scaleToFit(JNIEnv *env, jclass, jint obj)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size())
+        return nullptr;
+    ModelObject &mo = *g_model.objects[obj];
+    ModelInstance &mi = *mo.instances.front();
+    const BoundingBoxf bed = bed_box();
+    const double height = current_config().opt_float("printable_height");
+    // 1/100 mm on all sides against false out-of-volume detections from rounding, as Orca.
+    const Vec3d box = mo.instance_bounding_box(0).size() + 0.01 * Vec3d::Ones();
+    const double s = std::min({bed.size().x() / box.x(), bed.size().y() / box.y(), height / box.z()});
+    if (s > 0. && std::abs(s - 1.) > 1e-6)
+        mi.set_scaling_factor(mi.get_scaling_factor() * s);
+    mo.invalidate_bounding_box();
+    const Vec2d target = bed.center() + plate_origin(bed, g_current_plate);
+    const Vec3d c = mo.instance_bounding_box(0).center();
+    mi.set_offset(mi.get_offset() + Vec3d(target.x() - c.x(), target.y() - c.y(), 0.));
+    mo.invalidate_bounding_box();
+    mo.ensure_on_bed();
+    return instance_state(env, mo);
 }
 
 JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_getInstance(JNIEnv *env, jclass, jint obj)
