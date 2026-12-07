@@ -732,9 +732,18 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_presetRows(JNIEnv *env,
             a = first(p.config, "filament_vendor");
             b = first(p.config, "filament_type");
         }
-        out.push_back(p.name + "\t" + (a.empty() ? "Other" : a) + "\t" + (b.empty() ? "Other" : b));
+        out.push_back(p.name + "\t" + (a.empty() ? "Other" : a) + "\t" + (b.empty() ? "Other" : b) + "\t" + (p.is_system ? "1" : "0"));
     }
     return to_java(env, out);
+}
+
+// Whether the preset of [type] named [name] is a maker's profile (locked: edits go to a user copy).
+JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_isSystemPreset(JNIEnv *env, jclass, jint type, jstring name)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    PresetCollection *c = collection(type);
+    const Preset *p = c == nullptr ? nullptr : c->find_preset(to_string(env, name), false);
+    return p != nullptr && p->is_system;
 }
 
 // Bed of the current config: printable_area bounding box min x, min y, max x, max y, then printable_height.

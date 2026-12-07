@@ -1503,6 +1503,7 @@ class MainActivity : ComponentActivity() {
                     if (i == editing) pickPreset(Native.FILAMENT, "Filament ${i + 1}")
                     else picker = presetPicker(Native.FILAMENT, "Filament ${i + 1}") { n -> Native.setFilament(i, n); filamentsChanged() }
                 }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (Native.isSystemPreset(Native.FILAMENT, name)) LockMark(Modifier.padding(end = 6.dp))
                     Text(name, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.primary)
                     if (edited && dirty[Native.FILAMENT] > 0) Text(" (modified)", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 }
@@ -1521,8 +1522,10 @@ class MainActivity : ComponentActivity() {
         val name = presetNames[Native.PROCESS] ?: return
         // One row, as Orca's Process title bar: the preset, the mode switch and save.
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("$name ▾", Modifier.weight(1f).clickable(enabled = !busy) { pickPreset(Native.PROCESS, "Process") },
-                style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(Modifier.weight(1f).clickable(enabled = !busy) { pickPreset(Native.PROCESS, "Process") }, verticalAlignment = Alignment.CenterVertically) {
+                if (Native.isSystemPreset(Native.PROCESS, name)) LockMark(Modifier.padding(end = 6.dp))
+                Text("$name ▾", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
             ModeMenu(mode) { mode = it; prefs.edit().putInt("mode", it).apply() }
             val ink = MaterialTheme.colorScheme.onSurface
             val save = remember(ink) { SvgIcons.get(this@MainActivity, "menu_save", ink) }
@@ -1531,6 +1534,7 @@ class MainActivity : ComponentActivity() {
             }
             if (Native.isUserPreset(Native.PROCESS)) TextButton(enabled = !busy, onClick = { deletePreset(Native.PROCESS) }) { Text("Delete") }
         }
+        LockedNote(Native.PROCESS)
         SettingsPanel(this, Native.PROCESS, mode, settingsRevision) { settingChanged(Native.PROCESS) }
     }
 
@@ -1543,6 +1547,7 @@ class MainActivity : ComponentActivity() {
                 Column(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         val which = if (type == Native.FILAMENT && filaments.size > 1) "Filament ${Native.editedFilament() + 1}: " else ""
+                        if (presetNames[type]?.let { Native.isSystemPreset(type, it) } == true) LockMark(Modifier.padding(end = 8.dp).size(18.dp))
                         Text(which + presetNames[type].orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (dirty[type] > 0) TextButton(onClick = {
@@ -1550,6 +1555,7 @@ class MainActivity : ComponentActivity() {
                         }) { Text("Revert all") }
                         TextButton(onClick = { settingsDialog = -1 }) { Text("Done") }
                     }
+                    LockedNote(type)
                     PresetActions(type)
                     ModeSwitch(mode) { mode = it; prefs.edit().putInt("mode", it).apply() }
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
@@ -1561,13 +1567,24 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun LockedNote(type: Int) {
+        // A maker's profile is never changed (copyIfSystem): say so before the first edit makes the copy.
+        if (presetNames[type]?.let { Native.isSystemPreset(type, it) } != true) return
+        Text("Maker profile: your first change is saved as your own copy.", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+
+    @Composable
     private fun PresetRow(label: String, value: String, type: Int, enabled: Boolean, onClick: () -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             // Plain clickable row: a TextButton's pill shape clips the first letters of left-aligned text.
             Column(Modifier.weight(1f).clickable(enabled = enabled, onClick = onClick).padding(vertical = 6.dp)) {
                 Text(label, style = MaterialTheme.typography.labelMedium)
-                Text(if (dirty[type] > 0) "$value (modified)" else value, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    color = MaterialTheme.colorScheme.primary)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (presetNames[type]?.let { Native.isSystemPreset(type, it) } == true) LockMark(Modifier.padding(end = 6.dp))
+                    Text(if (dirty[type] > 0) "$value (modified)" else value, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.primary)
+                }
             }
             if (type != Native.PROCESS && presetNames[type] != null) TextButton(enabled = enabled, onClick = { settingsDialog = type }) { Text("Edit") }
         }

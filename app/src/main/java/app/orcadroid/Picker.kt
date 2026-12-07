@@ -22,6 +22,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.window.Dialog
 
 /**
@@ -33,19 +37,28 @@ class Picker(val title: String, val rows: List<PickRow>, val onCancel: () -> Uni
              val favourites: () -> List<PickRow> = { emptyList() }, val isFavourite: (String) -> Boolean = { false },
              val star: ((String) -> Unit)? = null, val onPick: (String) -> Unit)
 
-/** One choice: drill-down labels (last one shown at the deepest level) and the value it picks. */
-data class PickRow(val path: List<String>, val value: String)
+/** One choice: drill-down labels (last one shown at the deepest level) and the value it picks; [locked]: a maker's profile. */
+data class PickRow(val path: List<String>, val value: String, val locked: Boolean = false)
 
 fun flatRows(values: Array<String>) = values.map { PickRow(listOf(it), it) }
 
 /** Printers: model, then nozzle. Filaments: brand, material, profile. Processes: one list. */
 fun presetRows(type: Int) = Native.presetRows(type).map { row ->
-    val (name, group, sub) = row.split('\t')
+    val (name, group, sub, system) = row.split('\t')
+    val locked = system == "1"
     when (type) {
-        Native.PRINTER -> PickRow(listOf(group, sub), name)
-        Native.FILAMENT -> PickRow(listOf(group, sub, name), name)
-        else -> PickRow(listOf(name), name)
+        Native.PRINTER -> PickRow(listOf(group, sub), name, locked)
+        Native.FILAMENT -> PickRow(listOf(group, sub, name), name, locked)
+        else -> PickRow(listOf(name), name, locked)
     }
+}
+
+/** Orca's lock: marks a maker's profile, which is never changed (its first edit makes a user copy). */
+@Composable
+fun LockMark(modifier: Modifier = Modifier) {
+    val ink = MaterialTheme.colorScheme.onSurfaceVariant
+    val icon = SvgIcons.get(LocalContext.current, "lock_closed", ink)
+    Icon(icon, "Maker profile", modifier.size(14.dp), tint = Color.Unspecified)
 }
 
 /** Drill-down list (maker > model > nozzle, brand > material > profile); levels with one choice are skipped. Search finds profiles at any level. */
@@ -56,9 +69,13 @@ fun PickerDialog(p: Picker, onClose: () -> Unit) {
     var stars by remember(p) { mutableStateOf(0) } // bumped by a star toggle, to redraw
     val dismiss = { onClose(); p.onCancel() }
     val depth = p.rows.maxOfOrNull { it.path.size } ?: 1
+    // Preset lists, as Orca's combos: the user's presets in a section of their own, then the makers' profiles.
+    val sectioned = p.rows.any { it.locked }
+    val own = if (sectioned) p.rows.filter { !it.locked }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.value }) else emptyList()
+    val browse = if (sectioned) p.rows.filter { it.locked } else p.rows
     // Follow single-choice levels down so nobody taps through a one-item list.
     var path = chosen
-    fun options(prefix: List<String>) = p.rows.filter { it.path.take(prefix.size) == prefix }
+    fun options(prefix: List<String>) = browse.filter { it.path.take(prefix.size) == prefix }
         .map { it.path[prefix.size] }.distinct()
         .sortedWith(compareBy<String> { it != "Generic" }.thenBy(String.CASE_INSENSITIVE_ORDER) { it }) // Generic: the usual pick
     while (path.size < depth - 1 && options(path).size == 1) path = path + options(path).single()
@@ -75,16 +92,21 @@ fun PickerDialog(p: Picker, onClose: () -> Unit) {
                     p.rows.filter { it.value.contains(q, true) || it.path.any { l -> l.contains(q, true) } }
                         .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.value }).map { it.value to it }
                 else options(path).map { label ->
-                    label to if (path.size == depth - 1) p.rows.first { it.path == path + label } else null
+                    label to if (path.size == depth - 1) browse.first { it.path == path + label } else null
                 }
+                val top = q.isEmpty() && chosen.isEmpty()
                 LazyColumn(Modifier.heightIn(max = 480.dp)) {
-                    // Favourites under their own heading, set off from the full list by a divider.
-                    if (favs.isNotEmpty()) {
-                        item { Text("Favourites", Modifier.padding(start = 12.dp, top = 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                        items(favs) { (label, row) -> Entry(p, label, row, onClose, { stars++ }) { chosen = path + label } }
-                        item { HorizontalDivider(Modifier.padding(vertical = 8.dp)) }
+                    // Sections at the top level, each under a heading and set off by a divider:
+                    // favourites, the user's own presets, then the makers' profiles.
+                    fun section(title: String, rows: List<Pair<String, PickRow?>>, last: Boolean = false) {
+                        item { Text(title, Modifier.padding(start = 12.dp, top = 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        items(rows) { (label, row) -> Entry(p, label, row, onClose, { stars++ }) { chosen = path + label } }
+                        if (!last) item { HorizontalDivider(Modifier.padding(vertical = 8.dp)) }
                     }
-                    items(entries) { (label, row) -> Entry(p, label, row, onClose, { stars++ }) { chosen = path + label } }
+                    if (favs.isNotEmpty()) section("Favourites", favs)
+                    if (top && own.isNotEmpty()) section("User presets", own.map { it.path.last() to it })
+                    if (top && sectioned) section("System presets", entries, last = true)
+                    else items(entries) { (label, row) -> Entry(p, label, row, onClose, { stars++ }) { chosen = path + label } }
                 }
                 Row(Modifier.align(Alignment.End)) {
                     if (chosen.isNotEmpty() && q.isEmpty()) TextButton(onClick = {
@@ -105,6 +127,7 @@ fun PickerDialog(p: Picker, onClose: () -> Unit) {
 private fun Entry(p: Picker, label: String, row: PickRow?, onClose: () -> Unit, starred: () -> Unit, open: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         TextButton(onClick = { if (row != null) { onClose(); p.onPick(row.value) } else open() }, modifier = Modifier.weight(1f)) {
+            if (row?.locked == true) LockMark(Modifier.padding(end = 6.dp))
             Text(if (row == null) "$label  ›" else label, modifier = Modifier.fillMaxWidth())
         }
         val star = p.star

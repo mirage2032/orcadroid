@@ -29,6 +29,8 @@ object Native {
 
     /** Compatible presets of [type] as "name\tgroup\tsubgroup" (printer: model, nozzle; filament: brand, material). */
     @JvmStatic external fun presetRows(type: Int): Array<String>
+    /** Whether the preset of [type] named [name] is a maker's profile (locked: the first edit makes a user copy). */
+    @JvmStatic external fun isSystemPreset(type: Int, name: String): Boolean
 
     /** Printable area min x, min y, max x, max y, then printable height (mm). */
     @JvmStatic external fun bed(): FloatArray
