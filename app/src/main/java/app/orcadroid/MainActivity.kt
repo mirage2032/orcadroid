@@ -138,6 +138,8 @@ class MainActivity : ComponentActivity() {
     private var copied = -1 // object index remembered by Ctrl+C
     /** Prepare, Preview or Device (Orca's top tabs). */
     private var tab by mutableIntStateOf(TAB_PREPARE)
+    // Orca's Collapse sidebar (Shift+Tab, or the button at the sidebar's edge): the 3D view takes the whole width.
+    private var sidebarOpen by mutableStateOf(true)
     /** Orca's Simple/Advanced/Expert mode (index into MODES). */
     private var mode by mutableIntStateOf(0)
     /** Bumped when presets are switched, so settings panels reload their values. */
@@ -1155,6 +1157,7 @@ class MainActivity : ComponentActivity() {
                 KeyEvent.KEYCODE_V -> { if (copied in 0 until scene.objectCount) scene.reload(select = Native.duplicateObject(copied)); true }
                 else -> false
             }
+            keyCode == KeyEvent.KEYCODE_TAB && event.isShiftPressed -> { sidebarOpen = !sidebarOpen; true }
             keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL -> { if (scene.group.isNotEmpty()) scene.deleteGroup() else scene.deleteSelected(); true }
             keyCode == KeyEvent.KEYCODE_A && event.isShiftPressed && scene.group.isNotEmpty() -> { status = scene.arrangeGroup(); true } // Arrange selection
             keyCode == KeyEvent.KEYCODE_A && !event.isShiftPressed -> { arrange(); true }
@@ -1322,6 +1325,8 @@ class MainActivity : ComponentActivity() {
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 // Tabs take the leftover width on phones; File keeps its one line.
+                if (wide && tab != TAB_DEVICE) LineIconButton(if (sidebarOpen) LineIcons.ChevronLeft else LineIcons.ChevronRight,
+                    if (sidebarOpen) "Collapse sidebar" else "Expand sidebar") { sidebarOpen = !sidebarOpen }
                 PillTabs(listOf("Prepare", "Preview", "Device"), tab, if (wide) Modifier else Modifier.weight(1f), fill = !wide) { tab = it }
                 if (wide) Spacer(Modifier.weight(1f))
                 FileMenu()
@@ -1330,7 +1335,7 @@ class MainActivity : ComponentActivity() {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (wide) Row(Modifier.fillMaxSize()) {
                     // Tablets keep Orca's sidebar: it sits beside the model, not over it.
-                    Column(Modifier.width(360.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(8.dp),
+                    if (sidebarOpen) Column(Modifier.width(360.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         StatusLine()
                         PresetsCard()

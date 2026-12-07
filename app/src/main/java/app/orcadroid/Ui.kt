@@ -103,6 +103,8 @@ object LineIcons {
             strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round, pathBuilder = block).build()
     val ChevronDown = line("down") { moveTo(6f, 9f); lineTo(12f, 15f); lineTo(18f, 9f) }
     val ChevronUp = line("up") { moveTo(6f, 15f); lineTo(12f, 9f); lineTo(18f, 15f) }
+    val ChevronLeft = line("left") { moveTo(15f, 6f); lineTo(9f, 12f); lineTo(15f, 18f) }
+    val ChevronRight = line("right") { moveTo(9f, 6f); lineTo(15f, 12f); lineTo(9f, 18f) }
     val Close = line("close") { moveTo(6f, 6f); lineTo(18f, 18f); moveTo(18f, 6f); lineTo(6f, 18f) }
     val More = line("more") { for (x in listOf(6f, 12f, 18f)) { moveTo(x, 12f); lineTo(x + 0.01f, 12f) } }
 }
