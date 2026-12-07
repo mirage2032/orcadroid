@@ -655,6 +655,32 @@ class MainActivity : ComponentActivity() {
     }
 
     private var calibrationDialog by mutableStateOf(false)
+    private var recentDialog by mutableStateOf(false)
+
+    // ---- recent projects (Orca's File > Recent projects: the last 3MF projects opened or saved) ----
+
+    /** "uri\tname", newest first. */
+    private fun recentProjects(): List<Pair<Uri, String>> =
+        prefs.getString("recent_projects", "").orEmpty().lines().filter { '\t' in it }
+            .map { Uri.parse(it.substringBefore('\t')) to it.substringAfter('\t') }
+
+    private fun setRecentProjects(list: List<Pair<Uri, String>>) =
+        prefs.edit().putString("recent_projects", list.joinToString("\n") { "${it.first}\t${it.second}" }).apply()
+
+    /** Keeps a project document to reopen later: Android's lasting read permission, then first in the list (at most 10). */
+    private fun rememberRecent(uri: Uri, write: Boolean = false) {
+        val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        } ?: return
+        if (!name.endsWith(".3mf", true)) return
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or (if (write) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+        if (runCatching { contentResolver.takePersistableUriPermission(uri, flags) }.isFailure) return
+        val list = (listOf(uri to name) + recentProjects().filter { it.first != uri }).take(10)
+        // Documents that fell off the list give their permission back (Android caps how many an app keeps).
+        recentProjects().filter { old -> list.none { it.first == old.first } }
+            .forEach { runCatching { contentResolver.releasePersistableUriPermission(it.first, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
+        setRecentProjects(list)
+    }
 
     /** Starts an Orca calibration test: a new project with its model and Orca's settings for it. */
     private fun calibrate(test: Calibration, run: () -> Int) {
@@ -1127,6 +1153,7 @@ class MainActivity : ComponentActivity() {
                     Native.saveProject(tmp.path)
                     contentResolver.openOutputStream(uri)!!.use { out -> tmp.inputStream().use { it.copyTo(out) } }
                     tmp.delete()
+                    withContext(Dispatchers.Main) { rememberRecent(uri, write = true) }
                     "Saved project $modelName.3mf"
                 }.getOrElse { "Save failed: ${it.message}" }
             }
@@ -1223,7 +1250,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun AppShell() {
         val openDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null) load { copyToCache(uri) }
+            if (uri != null) { rememberRecent(uri); load { copyToCache(uri) } }
         }
         val saveDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/x.gcode")) { uri ->
             if (uri != null) exportGcode(uri)
@@ -1466,6 +1493,8 @@ class MainActivity : ComponentActivity() {
                     open = false; Native.deleteAll(); scene.clearMeasure(); scene.reload()
                 })
                 DropdownMenuItem(text = { Text("Open…") }, onClick = { open = false; openFile() })
+                DropdownMenuItem(text = { Text("Recent projects…") }, enabled = recentProjects().isNotEmpty(),
+                    onClick = { open = false; recentDialog = true })
                 DropdownMenuItem(text = { Text("Save project…") }, enabled = scene.objectCount > 0, onClick = { open = false; saveProjectFile() })
                 DropdownMenuItem(text = { Text("Export all objects as STL…") }, enabled = scene.objectCount > 0, onClick = { open = false; exportStlFile(-1, false) })
                 DropdownMenuItem(text = { Text("Export all objects as one DRC…") }, enabled = scene.objectCount > 0, onClick = { open = false; exportStlFile(-1, true) })
@@ -1475,6 +1504,30 @@ class MainActivity : ComponentActivity() {
                     onClick = { open = false; exportConfigsFile() })
                 DropdownMenuItem(text = { Text("Calibration…") }, onClick = { open = false; calibrationDialog = true })
             }
+        }
+        if (recentDialog) {
+            var list by remember { mutableStateOf(recentProjects()) }
+            androidx.compose.material3.AlertDialog(onDismissRequest = { recentDialog = false }, title = { Text("Recent projects") },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        list.forEach { (uri, name) ->
+                            TextButton(onClick = {
+                                recentDialog = false
+                                // A document moved or deleted since, or its permission gone: it leaves the list.
+                                load { runCatching { copyToCache(uri) }.getOrElse {
+                                    setRecentProjects(recentProjects().filter { it.first != uri })
+                                    throw IllegalStateException("$name is no longer available")
+                                } }
+                                rememberRecent(uri)
+                            }, modifier = Modifier.fillMaxWidth()) { Text(name, Modifier.fillMaxWidth(), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { recentDialog = false }) { Text("Close") } },
+                dismissButton = { TextButton(onClick = {
+                    list.forEach { runCatching { contentResolver.releasePersistableUriPermission(it.first, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
+                    setRecentProjects(emptyList()); list = emptyList(); recentDialog = false
+                }) { Text("Clear") } })
         }
         if (calibrationDialog) CalibrationDialog(onDismiss = { calibrationDialog = false },
             onFlow = { type, pattern -> calibrationDialog = false; calibrate(Calibration.FLOW_RATE) { Native.calibrateFlow(type, pattern) } },
