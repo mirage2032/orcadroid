@@ -213,6 +213,8 @@ object Native {
      * Point: pt1. Edge: pt1-pt2. Circle: centre pt1, normal pt2, radius value. Plane: normal pt1, point pt2.
      */
     @JvmStatic external fun measureFeature(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float): FloatArray
+    /** Touch snap targets of the flat face under the ray: corner points, then edges and circles (12 floats each). */
+    @JvmStatic external fun measureCandidates(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float): FloatArray
 
     /** Between two features: has angle, angle (rad), has distance, distance, from (3), to (3), has xyz, dx, dy, dz. */
     @JvmStatic external fun measure(a: FloatArray, b: FloatArray): FloatArray

@@ -143,6 +143,8 @@ class MainActivity : ComponentActivity() {
         Native.init(filesDir.absolutePath, cacheDir.absolutePath, File(filesDir, "resources").absolutePath)
         val renderer = ModelRenderer().apply { meshSource = { Native.getMesh(it) }; overlaySource = { Native.getVolumeOverlay(it) } }
         scene = Scene(renderer) { if (::view.isInitialized) view.requestRender() }
+        scene.density = resources.displayMetrics.density
+        renderer.markerPx = 10 * resources.displayMetrics.density
         view = ModelView(this, scene)
         renderer.onFrame = { runOnUiThread { scene.frame++ } }
         moonrakerUrl = prefs.getString("moonraker_url", "")!!

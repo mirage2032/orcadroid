@@ -39,6 +39,10 @@ class ModelRenderer : GLSurfaceView.Renderer {
     @Volatile var cutPlane: FloatArray? = null
     /** Which halves the cut keeps (upper, lower): the selection is coloured by side of the plane, dropped halves grey. */
     @Volatile var cutKeep = true to true
+    /** Measure tool: corners of the face touched last (x y z each), ringed so a finger can aim at them. */
+    @Volatile var measureCorners = FloatArray(0)
+    /** On-screen radius of those rings, in pixels. */
+    @Volatile var markerPx = 30f
     /** Printable height (printable_height): with the plate areas, the box outside of which objects are drawn darker. */
     @Volatile var printHeight = 0f
     private var volumes: List<FloatArray?> = emptyList()
@@ -643,6 +647,27 @@ class ModelRenderer : GLSurfaceView.Renderer {
             val (features, result, planes) = synchronized(lock) { Triple(measureFeatures, measureResult, measurePlaneVbos) }
             val s = arrowLength() * 0.04f
             val colors = listOf(floatArrayOf(0.95f, 0.45f, 0.15f), floatArrayOf(0.1f, 0.7f, 0.7f))
+            // Snap rings at the touched face's corners: facing the camera, a fixed size on screen, over the model.
+            val corners = measureCorners
+            if (corners.isNotEmpty()) {
+                val eye = eye()
+                val mmPerPx = 2f * kotlin.math.tan(Math.toRadians(FOV_Y / 2.0)).toFloat() / height
+                glBindBuffer(GL_ARRAY_BUFFER, ringVbo); attribs()
+                glDisable(GL_DEPTH_TEST)
+                for (k in 0 until corners.size / 3) {
+                    val p = corners.copyOfRange(3 * k, 3 * k + 3)
+                    val to = FloatArray(3) { eye[it] - p[it] }
+                    val dist = kotlin.math.sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2])
+                    if (dist < 1e-3f) continue
+                    val r = markerPx * mmPerPx * dist
+                    // Dark ring inside a white one: visible on light and dark faces alike.
+                    glUniform3f(uColor, 1f, 1f, 1f)
+                    draw(frame(p, FloatArray(3) { to[it] / dist }, r * 1.08f, r * 1.08f), ringVertices)
+                    glUniform3f(uColor, 0.15f, 0.15f, 0.15f)
+                    draw(frame(p, FloatArray(3) { to[it] / dist }, r, r), ringVertices)
+                }
+                glEnable(GL_DEPTH_TEST)
+            }
             fun box(a: FloatArray, b: FloatArray, w: Float) {
                 val d = FloatArray(3) { b[it] - a[it] }
                 val len = kotlin.math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
@@ -750,7 +775,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
         return p
     }
 
-    private companion object {
+    companion object {
         const val FOV_Y = 40f
         val AXIS_COLORS = arrayOf(floatArrayOf(0.85f, 0.15f, 0.15f), floatArrayOf(0.15f, 0.7f, 0.2f), floatArrayOf(0.15f, 0.35f, 0.9f))
 

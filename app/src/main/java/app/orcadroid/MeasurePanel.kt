@@ -43,7 +43,7 @@ fun MeasurePanel(scene: Scene) {
     val f = scene.measureFeatures
     Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(when (f.size) {
-            0 -> "Tap a point, edge, circle or plane on the object."
+            0 -> "Tap a face, or near a corner or edge to pick it: the touched face's corners get rings."
             1 -> "Now tap a second feature."
             else -> "Tap again to start a new measurement."
         }, style = MaterialTheme.typography.bodySmall)

@@ -90,11 +90,50 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     var measureResult by mutableStateOf<FloatArray?>(null)
         private set
 
+    /** Screen pixels per dp, for touch sizes (set by the view). */
+    var density = 1f
+    /** Snap targets of the face touched last (Native.measureCandidates); its corners are drawn as rings. */
+    private var measureSnap = FloatArray(0)
+
+    /**
+     * Touch snapping: a tap within a fingertip of a corner of the touched face picks that corner as a point, near one of
+     * its edges the edge, near a circle's centre the circle. Orca snaps within half a millimetre of the mouse, which a
+     * finger cannot hit.
+     */
+    private fun snapFeature(targets: FloatArray, px: Float, py: Float): FloatArray? {
+        val corner = 24 * density; val edge = 14 * density
+        var best: FloatArray? = null; var bestD = Float.MAX_VALUE
+        for (pass in 0..1) { // corners and circle centres first, then edges
+            for (k in 0 until targets.size / 12) {
+                val f = targets.copyOfRange(12 * k, 12 * k + 12)
+                val type = f[0].toInt()
+                val dist = when {
+                    pass == 0 && (type == 1 || type == 4) -> renderer.project(f.copyOfRange(1, 4)).let { kotlin.math.hypot(it[0] - px, it[1] - py) }
+                        .takeIf { it < corner }
+                    pass == 1 && type == 2 -> {
+                        val a = renderer.project(f.copyOfRange(1, 4)); val b = renderer.project(f.copyOfRange(4, 7))
+                        ModelRenderer.segmentDistance(px, py, a[0], a[1], b[0], b[1]).takeIf { it < edge }
+                    }
+                    else -> null
+                } ?: continue
+                if (dist < bestD) { bestD = dist; best = f }
+            }
+            if (best != null) return best
+        }
+        return null
+    }
+
     /** Orca's measure selection: the first tap picks feature 1, the second feature 2, a third starts over. */
     fun measureTap(px: Float, py: Float) {
         val (o, d) = renderer.ray(px, py)
-        val f = Native.measureFeature(o[0], o[1], o[2], d[0], d[1], d[2])
-        if (f.isEmpty()) return
+        val fresh = Native.measureCandidates(o[0], o[1], o[2], d[0], d[1], d[2])
+        // The last face's targets also catch a tap just off the object, at a corner on its outline.
+        val f = snapFeature(fresh, px, py) ?: snapFeature(measureSnap, px, py) ?: Native.measureFeature(o[0], o[1], o[2], d[0], d[1], d[2])
+        if (fresh.isNotEmpty()) {
+            measureSnap = fresh
+            renderer.measureCorners = (0 until fresh.size / 12).filter { fresh[12 * it] == 1f }.flatMap { fresh.copyOfRange(12 * it + 1, 12 * it + 4).toList() }.toFloatArray()
+        }
+        if (f.isEmpty()) { redraw(); return }
         measureFeatures = if (measureFeatures.size >= 2) listOf(f) else measureFeatures + listOf(f)
         measureResult = if (measureFeatures.size == 2) Native.measure(measureFeatures[0], measureFeatures[1]) else null
         renderer.setMeasure(measureFeatures, measureResult)
@@ -283,6 +322,8 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     }
 
     fun clearMeasure() {
+        measureSnap = FloatArray(0)
+        renderer.measureCorners = FloatArray(0)
         measureFeatures = emptyList()
         measureResult = null
         renderer.setMeasure(emptyList(), null)

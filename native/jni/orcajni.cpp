@@ -1495,14 +1495,96 @@ static std::vector<float> feature_floats(const Measure::SurfaceFeature &f)
             float(f.get_value()), p3 ? 1.f : 0.f, p3 ? float(p3->x()) : 0.f, p3 ? float(p3->y()) : 0.f, p3 ? float(p3->z()) : 0.f};
 }
 
-static Measure::SurfaceFeature feature_from(JNIEnv *env, jfloatArray a)
+static Measure::SurfaceFeature feature_at(const float *f)
 {
-    float f[12];
-    env->GetFloatArrayRegion(a, 0, 12, f);
     std::optional<Vec3d> p3;
     if (f[8] != 0.f)
         p3 = Vec3d(f[9], f[10], f[11]);
     return Measure::SurfaceFeature(Measure::SurfaceFeatureType(int(f[0])), Vec3d(f[1], f[2], f[3]), Vec3d(f[4], f[5], f[6]), p3, f[7]);
+}
+
+// A plane carries, after its triangles, its edges and circles in world coordinates (count, then 12 floats each): Orca's
+// get_measurement reads them (world_plane_features) to measure a plane against an edge or circle.
+static Measure::SurfaceFeature feature_from(JNIEnv *env, jfloatArray a)
+{
+    std::vector<float> f(size_t(env->GetArrayLength(a)));
+    env->GetFloatArrayRegion(a, 0, jsize(f.size()), f.data());
+    Measure::SurfaceFeature sf = feature_at(f.data());
+    if (sf.get_type() == Measure::SurfaceFeatureType::Plane) {
+        sf.world_plane_features = std::make_shared<std::vector<Measure::SurfaceFeature>>();
+        const size_t at = f.size() > 12 ? 13 + size_t(f[12]) : f.size();
+        if (at < f.size())
+            for (size_t k = at + 1; k + 12 <= std::min(f.size(), at + 1 + size_t(f[at])); k += 12)
+                sf.world_plane_features->push_back(feature_at(&f[k]));
+    }
+    return sf;
+}
+
+// The hit volume's Measuring (cached) with its transforms: world, and base (world's linear part, already in the mesh).
+struct MeasureHit
+{
+    Measure::Measuring *m = nullptr;
+    Transform3d world, base;
+};
+static MeasureHit measuring_for(const RayHit &hit)
+{
+    const ModelObject &mo = *g_model.objects[hit.obj];
+    const ModelVolume &mv = *mo.volumes[hit.vol];
+    MeasureHit r;
+    r.world = mo.instances.front()->get_matrix() * mv.get_matrix();
+    r.base = Transform3d::Identity();
+    r.base.linear() = r.world.linear();
+    std::ostringstream key;
+    key << r.base.linear();
+    auto &m = g_measuring[{mv.id().id, key.str()}];
+    if (!m) {
+        indexed_triangle_set its = mv.mesh().its;
+        for (Vec3f &v : its.vertices)
+            v = (r.base * v.cast<double>()).cast<float>();
+        if (r.base.linear().determinant() < 0.)
+            its_flip_triangles(its);
+        m = std::make_unique<Measure::Measuring>(its);
+    }
+    r.m = m.get();
+    return r;
+}
+
+// Touch snapping (Orca snaps within 0.025..0.5 mm of the mouse, too fine for a finger): the snap targets of the flat face
+// under the world ray, in world coordinates, as feature_floats (12 each): a point per corner (edge end), then its edges
+// and circles. The app picks the one nearest the finger on screen.
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_measureCandidates(JNIEnv *env, jclass, jfloat ox, jfloat oy, jfloat oz,
+                                                                          jfloat dx, jfloat dy, jfloat dz)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<float> out;
+    const Vec3d o(ox, oy, oz), d(dx, dy, dz);
+    const RayHit hit = ray_hit(o, d);
+    if (hit.obj >= 0) {
+        const MeasureHit mh = measuring_for(hit);
+        const Transform3d to_world = mh.world * mh.base.inverse();
+        const Vec3d local_hit = mh.world.inverse() * (o + hit.t * d);
+        if (std::optional<Measure::SurfaceFeature> plane = mh.m->get_feature(hit.face, mh.base * local_hit, Transform3d::Identity(), true);
+            plane && plane->get_type() == Measure::SurfaceFeatureType::Plane) {
+            std::vector<Measure::SurfaceFeature> corners, rest;
+            for (Measure::SurfaceFeature f : mh.m->get_plane_features(unsigned(std::get<0>(plane->get_plane())))) {
+                f.translate(to_world);
+                if (f.get_type() == Measure::SurfaceFeatureType::Edge)
+                    for (const Vec3d &p : {f.get_pt1(), f.get_pt2()})
+                        if (std::none_of(corners.begin(), corners.end(), [&p](const auto &c) { return (c.get_pt1() - p).norm() < 1e-4; }))
+                            corners.emplace_back(p);
+                if (f.get_type() == Measure::SurfaceFeatureType::Edge || f.get_type() == Measure::SurfaceFeatureType::Circle)
+                    rest.push_back(f);
+            }
+            for (const auto *list : {&corners, &rest})
+                for (const Measure::SurfaceFeature &f : *list) {
+                    const std::vector<float> v = feature_floats(f);
+                    out.insert(out.end(), v.begin(), v.end());
+                }
+        }
+    }
+    jfloatArray arr = env->NewFloatArray(jsize(out.size()));
+    env->SetFloatArrayRegion(arr, 0, jsize(out.size()), out.data());
+    return arr;
 }
 
 // The feature (point, edge, circle or plane) under the world ray, as Orca's measure tool highlights it; empty if none.
@@ -1514,22 +1596,9 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_measureFeature(JNIEnv *e
     const Vec3d o(ox, oy, oz), d(dx, dy, dz);
     const RayHit hit = ray_hit(o, d);
     if (hit.obj >= 0) {
-        const ModelObject &mo = *g_model.objects[hit.obj];
-        const ModelVolume &mv = *mo.volumes[hit.vol];
-        const Transform3d world = mo.instances.front()->get_matrix() * mv.get_matrix();
-        Transform3d base = Transform3d::Identity();
-        base.linear() = world.linear();
-        std::ostringstream key;
-        key << base.linear();
-        auto &m = g_measuring[{mv.id().id, key.str()}];
-        if (!m) {
-            indexed_triangle_set its = mv.mesh().its;
-            for (Vec3f &v : its.vertices)
-                v = (base * v.cast<double>()).cast<float>();
-            if (base.linear().determinant() < 0.)
-                its_flip_triangles(its);
-            m = std::make_unique<Measure::Measuring>(its);
-        }
+        const MeasureHit mh = measuring_for(hit);
+        Measure::Measuring *m = mh.m;
+        const Transform3d &world = mh.world, &base = mh.base;
         const Vec3d local_hit = world.inverse() * (o + hit.t * d);
         if (std::optional<Measure::SurfaceFeature> f = m->get_feature(hit.face, base * local_hit, world * base.inverse(), false)) {
             out = feature_floats(*f);
@@ -1544,6 +1613,14 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_measureFeature(JNIEnv *e
                     }
                 out.push_back(float(tris.size()));
                 out.insert(out.end(), tris.begin(), tris.end());
+                std::vector<float> edges;
+                for (Measure::SurfaceFeature e : m->get_plane_features(unsigned(std::get<0>(f->get_plane())))) {
+                    e.translate(to_world);
+                    const std::vector<float> v = feature_floats(e);
+                    edges.insert(edges.end(), v.begin(), v.end());
+                }
+                out.push_back(float(edges.size()));
+                out.insert(out.end(), edges.begin(), edges.end());
             }
         }
     }
