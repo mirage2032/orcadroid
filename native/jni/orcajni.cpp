@@ -644,6 +644,93 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_loadModel(JNIEnv *env, jclass, 
     }
 }
 
+// Orca's toolbar "Add" (Plater::add_model, geometry only): appends the file's objects to the current plate, each at the
+// plate centre when the plate is empty, else in the nearest free spot (Plater::priv::load_model_objects).
+// shortcut: Orca's get_nearest_empty_cell scans the canvas; this tries spots around the centre, a footprint plus
+// 5 mm apart, ring by ring, and keeps the nearest that overlaps nothing on the plate.
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_addModel(JNIEnv *env, jclass, jstring path)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    try {
+        const std::string file = to_string(env, path);
+        Model loaded;
+        if (boost::algorithm::iends_with(file, ".3mf")) {
+            DynamicPrintConfig config;
+            ConfigSubstitutionContext substitutions(ForwardCompatibilitySubstitutionRule::Enable);
+            En3mfType type = En3mfType::From_BBS;
+            PlateDataPtrs plates;
+            std::vector<Preset *> presets;
+            Semver version;
+            loaded = Model::read_from_archive(file, &config, &substitutions, type, LoadStrategy::LoadModel, &plates, &presets, &version);
+            release_PlateData_list(plates);
+            for (Preset *p : presets)
+                delete p;
+        } else
+            loaded = Model::read_from_file(file, nullptr, nullptr, LoadStrategy::LoadModel | LoadStrategy::AddDefaultInstances);
+        if (loaded.objects.empty())
+            throw std::runtime_error("No objects in the file");
+        push_undo();
+        const BoundingBoxf bed = bed_box();
+        const Vec2d o = plate_origin(bed, g_current_plate);
+        const Vec2d centre = bed.center() + o;
+        auto footprint = [](const ModelObject &mo, size_t i) {
+            const BoundingBoxf3 b = mo.instance_bounding_box(i);
+            return BoundingBoxf(Vec2d(b.min.x(), b.min.y()), Vec2d(b.max.x(), b.max.y()));
+        };
+        std::vector<BoundingBoxf> taken;
+        for (const ModelObject *mo : g_model.objects)
+            for (size_t i = 0; i < mo->instances.size(); ++i)
+                if (plate_of(bed, *mo, i) == g_current_plate)
+                    taken.push_back(footprint(*mo, i));
+        for (const ModelObject *src : loaded.objects) {
+            ModelObject *mo = g_model.add_object(*src);
+            if (mo->instances.empty())
+                mo->add_instance();
+            mo->center_around_origin(); // also on Z = 0, as load_model_objects
+            for (size_t i = 0; i < mo->instances.size(); ++i) {
+                ModelInstance *inst = mo->instances[i];
+                inst->set_offset(Vec3d(centre.x(), centre.y(), inst->get_offset().z()));
+                const BoundingBoxf f = footprint(*mo, i);
+                const Vec2d size = f.size(), shift = centre - f.center();
+                const double gap = 5.;
+                auto free_at = [&](const Vec2d &c) {
+                    const BoundingBoxf b(c - size / 2 - Vec2d(gap, gap), c + size / 2 + Vec2d(gap, gap));
+                    if (b.min.x() < bed.min.x() + o.x() || b.min.y() < bed.min.y() + o.y() ||
+                        b.max.x() > bed.max.x() + o.x() || b.max.y() > bed.max.y() + o.y())
+                        return false;
+                    for (const BoundingBoxf &t : taken)
+                        if (b.min.x() < t.max.x() && t.min.x() < b.max.x() && b.min.y() < t.max.y() && t.min.y() < b.max.y())
+                            return false;
+                    return true;
+                };
+                Vec2d best = centre;
+                bool found = taken.empty();
+                const Vec2d step = size + Vec2d(gap, gap);
+                for (int r = 1; !found && r < 20; ++r) {
+                    double best_d = 1e30;
+                    for (int dx = -r; dx <= r; ++dx)
+                        for (int dy = -r; dy <= r; ++dy) {
+                            if (std::max(std::abs(dx), std::abs(dy)) != r)
+                                continue;
+                            const Vec2d c = centre + Vec2d(dx * step.x(), dy * step.y());
+                            if ((c - centre).squaredNorm() < best_d && free_at(c)) {
+                                best = c; best_d = (c - centre).squaredNorm(); found = true;
+                            }
+                        }
+                }
+                // No room: stays at the centre, as Orca leaves it to Arrange.
+                inst->set_offset(inst->get_offset() + Vec3d(best.x() - centre.x() + shift.x(), best.y() - centre.y() + shift.y(), 0));
+                taken.push_back(footprint(*mo, i));
+            }
+            mo->ensure_on_bed();
+        }
+        return jint(loaded.objects.size());
+    } catch (const std::exception &e) {
+        throw_java(env, e.what());
+        return 0;
+    }
+}
+
 // Saves the plate as an Orca project, as File > Save project (Plater::export_3mf with SplitModel | ShareMesh):
 // one plate with every object, the edited settings and the user presets they use. No thumbnails yet.
 JNIEXPORT void JNICALL Java_app_orcadroid_Native_saveProject(JNIEnv *env, jclass, jstring path)

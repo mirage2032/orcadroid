@@ -103,6 +103,7 @@ class MainActivity : ComponentActivity() {
     private var moonrakerUrl by mutableStateOf("")
     /** Opens the system file picker; set by the composition (it owns the launcher). */
     private var openFile: () -> Unit = {}
+    private var addFile: () -> Unit = {}
     private var saveProjectFile: () -> Unit = {}
     private var exportStlFile: () -> Unit = {}
     private var copied = -1 // object index remembered by Ctrl+C
@@ -350,6 +351,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Orca's toolbar Add: the file's objects join the plate (File > Open replaces it). */
+    private fun addModel(uri: Uri) {
+        busy = true
+        status = "Adding…"
+        lifecycleScope.launch {
+            startup.join()
+            status = withContext(Dispatchers.Default) {
+                runCatching {
+                    val model = copyToCache(uri)
+                    if (scene.objectCount == 0) modelName = model.nameWithoutExtension.ifBlank { "plate" }
+                    "${model.name}: ${Native.addModel(model.path)} object(s) added"
+                }.getOrElse { "Failed: ${it.message}" }
+            }
+            scene.reload()
+            busy = false
+        }
+    }
+
     private var calibrationDialog by mutableStateOf(false)
 
     /** Starts an Orca calibration test: a new project with its model and Orca's settings for it. */
@@ -444,7 +463,7 @@ class MainActivity : ComponentActivity() {
                 androidx.compose.material3.HorizontalDivider(Modifier.width(34.dp).padding(vertical = 4.dp))
                 // Orca's main toolbar, in GLCanvas3D::_init_main_toolbar's order; selection items greyed without one.
                 val sel = !busy && scene.selected >= 0
-                RailButton("toolbar_open", "Add model", enabled = !busy) { openFile() }
+                RailButton("toolbar_open", "Add model", enabled = !busy) { addFile() }
                 RailButton("toolbar_add_plate", "Add plate", enabled = !busy) { scene.addPlate() }
                 RailButton("toolbar_orient", if (scene.selected >= 0) "Orient" else "Orient all", enabled = !busy && scene.objectCount > 0, onClick = ::orient)
                 RailButton("toolbar_arrange", "Arrange", enabled = !busy && scene.objectCount > 0, onClick = ::arrange)
@@ -766,6 +785,10 @@ class MainActivity : ComponentActivity() {
             if (uri != null) exportGcode(uri)
         }
         openFile = { openDocument.launch(arrayOf("*/*")) }
+        val addDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) addModel(uri)
+        }
+        addFile = { addDocument.launch(arrayOf("*/*")) }
         val saveProjectDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("model/3mf")) { uri ->
             if (uri != null) exportProject(uri)
         }

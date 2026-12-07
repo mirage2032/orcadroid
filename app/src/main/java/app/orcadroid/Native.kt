@@ -98,6 +98,8 @@ object Native {
      * project's settings replaced the selected presets. Throws RuntimeException on failure.
      */
     @JvmStatic external fun loadModel(path: String, geometryOnly: Boolean): Int
+    /** Orca's toolbar Add: appends the file's objects to the current plate (geometry only), each in a free spot. */
+    @JvmStatic external fun addModel(path: String): Int
 
     /** Saves the plate and the edited settings as an Orca project (.3mf). Throws RuntimeException on failure. */
     @JvmStatic external fun saveProject(path: String)
