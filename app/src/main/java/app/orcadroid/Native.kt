@@ -305,6 +305,12 @@ object Native {
 
     @JvmStatic external fun removeObjectOption(obj: Int, vol: Int, key: String)
 
+    /** Mirrors along world axis 0/1/2 through the object's origin. */
+    @JvmStatic external fun mirrorObject(obj: Int, axis: Int)
+    /** Orca's Split to objects / to parts; returns the piece count (1: nothing to split). */
+    @JvmStatic external fun splitToObjects(obj: Int): Int
+    @JvmStatic external fun splitToParts(obj: Int): Int
+
     /** Returns the index of the copy. */
     @JvmStatic external fun duplicateObject(obj: Int): Int
 }

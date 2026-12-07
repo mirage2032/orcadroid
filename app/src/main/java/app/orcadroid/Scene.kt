@@ -576,6 +576,22 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         reload()
     }
 
+    fun mirrorSelected(axis: Int) {
+        if (selected < 0) return
+        Native.mirrorObject(selected, axis)
+        reload(select = selected)
+    }
+
+    /** Orca's Split: returns a message when nothing was split. */
+    fun splitSelected(toParts: Boolean): String? {
+        if (selected < 0) return null
+        val n = runCatching { if (toParts) Native.splitToParts(selected) else Native.splitToObjects(selected) }
+            .getOrElse { return it.message }
+        if (n <= 1) return "The selected object couldn't be split."
+        reload(select = if (toParts) selected else -1)
+        return null
+    }
+
     fun duplicateSelected() {
         if (selected < 0) return
         reload(select = Native.duplicateObject(selected))

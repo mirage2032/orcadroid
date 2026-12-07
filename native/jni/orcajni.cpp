@@ -852,7 +852,15 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_getMesh(JNIEnv *env, jcl
         return nullptr;
     }
     // shortcut: unindexed copy (72 bytes/triangle); fine for typical prints, index it if multi-million-triangle models matter.
-    const indexed_triangle_set its = g_model.objects[obj]->raw_mesh().its;
+    // ModelObject::raw_mesh, but mirrored parts keep their faces outward (fix_left_handed) for the normals below.
+    TriangleMesh all;
+    for (const ModelVolume *v : g_model.objects[obj]->volumes)
+        if (v->is_model_part()) {
+            TriangleMesh m(v->mesh());
+            m.transform(v->get_matrix(), true);
+            all.merge(m);
+        }
+    const indexed_triangle_set &its = all.its;
     std::vector<float> out;
     out.reserve(its.indices.size() * 18);
     for (const stl_triangle_vertex_indices &f : its.indices) {
@@ -2419,6 +2427,82 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_duplicateObject(JNIEnv *env, jc
     mi.set_offset(mi.get_offset() + Vec3d(10., 10., 0.));
     copy->invalidate_bounding_box();
     return jint(g_model.objects.size() - 1);
+}
+
+// Orca's Mirror > Along X/Y/Z axis: a mirror along the world axis through the instance origin (Selection::mirror).
+// shortcut: Orca puts the mirror into the instance transformation; the app's pose (rotation, scale) has no mirror, so
+// it goes into the parts' meshes instead, which slices the same (a text part's text can no longer be edited after it).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_mirrorObject(JNIEnv *env, jclass, jint obj, jint axis)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size() || axis < 0 || axis > 2) {
+        throw_java(env, "Bad object index or axis");
+        return;
+    }
+    push_undo();
+    ModelObject &mo = *g_model.objects[obj];
+    Transform3d m = mo.instances.front()->get_matrix_no_offset();
+    Vec3d s = Vec3d::Ones();
+    s(axis) = -1.;
+    const Transform3d local = m.inverse() * Geometry::scale_transform(s) * m;
+    // In each part's mesh (faces turned back outward), so no transformation is mirrored: Orca's split re-centres pieces
+    // by an offset that ignores the part's own matrix.
+    for (ModelVolume *v : mo.volumes) { // ModelVolume::transform_this_mesh, which is protected
+        TriangleMesh mesh = v->mesh();
+        mesh.transform(Transform3d(v->get_matrix().inverse() * local * v->get_matrix()), true);
+        v->set_mesh(std::move(mesh));
+        v->calculate_convex_hull();
+        v->set_new_unique_id();
+    }
+    mo.invalidate_bounding_box();
+    mo.ensure_on_bed();
+}
+
+// Orca's Split > To objects (Plater::priv::split_object): one object per unconnected piece, kept in place.
+// Returns how many objects it made (1: nothing to split).
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_splitToObjects(JNIEnv *env, jclass, jint obj)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size()) {
+        throw_java(env, "Bad object index");
+        return 0;
+    }
+    Model copy = g_model;
+    ModelObjectPtrs pieces;
+    copy.objects[obj]->split(&pieces, false);
+    const jint n = jint(pieces.size());
+    if (n > 1) {
+        push_undo();
+        g_model.delete_object(size_t(obj));
+        for (ModelObject *p : pieces) {
+            ModelObject *added = g_model.add_object(*p);
+            added->ensure_on_bed();
+        }
+    }
+    return n;
+}
+
+// Orca's Split > To parts (ObjectList::split): the object's single part becomes one part per unconnected piece.
+// Returns the part count (1: nothing to split); throws when the object already has several parts.
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_splitToParts(JNIEnv *env, jclass, jint obj)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size()) {
+        throw_java(env, "Bad object index");
+        return 0;
+    }
+    ModelObject &mo = *g_model.objects[obj];
+    if (mo.volumes.size() != 1) {
+        throw_java(env, "Split to parts works on an object with one part.");
+        return 0;
+    }
+    if (!mo.volumes.front()->is_splittable())
+        return 1;
+    push_undo();
+    mo.volumes.front()->split(1, false);
+    mo.input_file.clear();
+    mo.invalidate_bounding_box();
+    return jint(mo.volumes.size());
 }
 
 // Arranges every object on the bed, as Orca's Arrange (A) with its default settings: auto spacing,

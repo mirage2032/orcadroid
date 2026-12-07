@@ -53,6 +53,17 @@ fun ObjectPanel(scene: Scene, pose: Pose, modifier: Modifier = Modifier) {
                 SmallButton("Copy", Modifier.weight(1f)) { scene.duplicateSelected() }
                 SmallButton("Delete", Modifier.weight(1f)) { scene.deleteSelected() }
             }
+            // Orca's right-click Mirror and Split menus.
+            var note by remember { mutableStateOf<String?>(null) }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for ((axis, name) in listOf("X", "Y", "Z").withIndex())
+                    SmallButton("Mirror $name", Modifier.weight(1f)) { note = null; scene.mirrorSelected(axis) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SmallButton("Split to objects", Modifier.weight(1f)) { note = scene.splitSelected(toParts = false) }
+                SmallButton("Split to parts", Modifier.weight(1f)) { note = scene.splitSelected(toParts = true) }
+            }
+            note?.let { Text(it, style = androidx.compose.material3.MaterialTheme.typography.bodySmall) }
         }
     }
 }
