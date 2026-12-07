@@ -1038,14 +1038,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Printer, filament and process (Orca's sidebar top). */
+    /** Printer and filament (Orca's sidebar top); the process is picked in its settings header, as Orca's Process section. */
     @Composable
     private fun PresetsCard() {
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp)) {
                 PresetRow("Printer", presetNames[Native.PRINTER] ?: "Choose…", Native.PRINTER, !busy, ::pickPrinter)
                 presetNames[Native.FILAMENT]?.let { PresetRow("Filament", it, Native.FILAMENT, !busy) { pickPreset(Native.FILAMENT, "Filament") } }
-                presetNames[Native.PROCESS]?.let { PresetRow("Process", it, Native.PROCESS, !busy) { pickPreset(Native.PROCESS, "Process") } }
             }
         }
     }
@@ -1056,7 +1055,7 @@ class MainActivity : ComponentActivity() {
         val name = presetNames[Native.PROCESS] ?: return
         // One row, as Orca's Process title bar: the preset, the mode switch and save.
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(name, Modifier.weight(1f).clickable(enabled = !busy) { pickPreset(Native.PROCESS, "Process") },
+            Text("$name ▾", Modifier.weight(1f).clickable(enabled = !busy) { pickPreset(Native.PROCESS, "Process") },
                 style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             ModeMenu(mode) { mode = it; prefs.edit().putInt("mode", it).apply() }
             val ink = MaterialTheme.colorScheme.onSurface
