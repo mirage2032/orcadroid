@@ -1161,6 +1161,8 @@ class MainActivity : ComponentActivity() {
         // A plate sliced earlier shows its own result again (the preview holds one at a time).
         androidx.compose.runtime.LaunchedEffect(scene.currentPlate, plateSliced) { if (plateSliced) Native.showPlateResult(scene.currentPlate) }
         // Objects in their filament's colour (shortcut: a part on another filament is drawn in its object's colour).
+        // The prime tower follows the objects (its height), the filaments, the plate and the settings.
+        androidx.compose.runtime.LaunchedEffect(scene.revision, filaments, settingsRevision, scene.currentPlate) { scene.refreshWipeTower() }
         androidx.compose.runtime.LaunchedEffect(scene.revision, filaments) {
             val cols = filaments.map { hexColour(it.colour).let { c -> floatArrayOf(c.red, c.green, c.blue) } }
             scene.renderer.objectColors = runCatching { readObjectList() }.getOrDefault(emptyList()).map { cols.getOrNull(it.extruder - 1) ?: floatArrayOf(0.95f, 0.55f, 0.15f) }

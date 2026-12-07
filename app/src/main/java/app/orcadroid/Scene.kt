@@ -546,6 +546,19 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         if (g.isNotEmpty() && g.all { it < objectCount }) selectGroup(g, primary)
     }
 
+    /** Re-reads the current plate's prime tower (several filaments) for the 3D view. */
+    fun refreshWipeTower() {
+        renderer.wipeTower = Native.wipeTower().takeIf { it.size >= 5 }
+        redraw()
+    }
+
+    /** Orca's prime tower drag, ended at world (x, y): the slice is out of date. */
+    fun moveWipeTower(x: Float, y: Float) {
+        Native.setWipeTower(x, y)
+        refreshWipeTower() // kept on the bed by the native side
+        changed()
+    }
+
     /** Rebuilds the scene from the native model (after load, delete, duplicate). */
     fun reload(select: Int = -1) {
         renderer.clear()

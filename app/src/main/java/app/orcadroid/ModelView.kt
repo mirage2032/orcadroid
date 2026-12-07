@@ -30,7 +30,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
     private val renderer = scene.renderer
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
 
-    private enum class Mode { NONE, ORBIT, PAN, DRAG_OBJECT, DRAG_AXIS, DRAG_ROTATE, DRAG_SCALE, DRAG_CUT, TWO_FINGER, AIM, PAINT }
+    private enum class Mode { NONE, ORBIT, PAN, DRAG_OBJECT, DRAG_AXIS, DRAG_ROTATE, DRAG_SCALE, DRAG_CUT, DRAG_TOWER, TWO_FINGER, AIM, PAINT }
 
     private var mode = Mode.NONE
     private var lastX = 0f
@@ -120,8 +120,12 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                     axis >= 0 && renderer.gizmo == GIZMO_SCALE -> Mode.DRAG_SCALE
                     axis >= 0 -> Mode.DRAG_AXIS
                     scene.selected >= 0 && renderer.pick(e.x, e.y) in scene.members -> Mode.DRAG_OBJECT
+                    // Orca: the prime tower is dragged straight away; an object in front of it wins.
+                    renderer.wipeTowerAt(e.x, e.y) && renderer.pick(e.x, e.y) < 0 -> Mode.DRAG_TOWER
                     else -> Mode.ORBIT
                 }
+                towerStart = if (mode == Mode.DRAG_TOWER) renderer.wipeTower?.copyOf() else null
+                if (mode == Mode.DRAG_TOWER) { renderer.wipeTowerActive = true; requestRender() }
                 startPose = scene.pose
                 groupStarts = if (scene.group.isNotEmpty()) scene.groupMatrices() else null
                 startCenter = if (renderer.gizmo == GIZMO_CUT) scene.cutCenter?.copyOf() else renderer.gizmoCenter()
@@ -166,7 +170,14 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
         return super.onGenericMotionEvent(e)
     }
 
+    private var towerStart: FloatArray? = null
+
     private fun endGesture() {
+        if (mode == Mode.DRAG_TOWER) {
+            renderer.wipeTowerActive = false
+            renderer.wipeTower?.let { t -> if (moved) scene.moveWipeTower(t[0], t[1]) }
+            requestRender()
+        }
         if (mode == Mode.PAINT) scene.paintStop()
         mode = Mode.NONE
         if (renderer.activeAxis >= 0) { renderer.activeAxis = -1; requestRender() }
@@ -195,6 +206,19 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 val my = dx * right[1] + dy * away[1]
                 groupStarts?.let { g -> scene.applyGroup(g, GroupXf.move(mx, my, 0f)); return }
                 scene.applyPose(p.copy(x = p.x + mx, y = p.y + my))
+            }
+            Mode.DRAG_TOWER -> {
+                // As objects: screen-aligned at a constant mm-per-pixel rate.
+                val t = towerStart ?: return
+                val c = floatArrayOf(t[0] + t[2] / 2, t[1] + t[3] / 2, 0f)
+                val yaw = Math.toRadians(renderer.yaw.toDouble())
+                val right = floatArrayOf(-sin(yaw).toFloat(), cos(yaw).toFloat(), 0f)
+                val away = floatArrayOf(-cos(yaw).toFloat(), -sin(yaw).toFloat(), 0f)
+                val s = renderer.screenPerMm(c, right)
+                val mmPerPx = 1f / hypot(s[0], s[1]).coerceAtLeast(1e-3f)
+                val dx = (e.x - downX) * mmPerPx
+                val dy = -(e.y - downY) * mmPerPx
+                renderer.wipeTower = t.copyOf().also { it[0] += dx * right[0] + dy * away[0]; it[1] += dx * right[1] + dy * away[1] }
             }
             Mode.DRAG_AXIS -> {
                 // Move along one world axis by the finger's travel along that axis's on-screen direction.

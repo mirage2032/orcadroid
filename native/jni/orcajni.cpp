@@ -228,6 +228,8 @@ template<class T, class Opt> static void set_config_values(DynamicPrintConfig *c
 extern "C" {
 
 static void pa_pattern_gcode(const DynamicPrintConfig &config); // the PA pattern's plate G-code, before each slice
+static void reset_wipe_towers(); // a new printer: every plate's prime tower back to Orca's default place
+static void store_wipe_tower_positions(); // the towers into Orca's project wipe_tower_x/y, before saving
 
 // Must be called once before anything else: Orca writes logs/data and temp files here (Android has no /tmp);
 // resourcesDir holds profiles/ (unpacked from the APK).
@@ -470,6 +472,7 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_selectPreset(JNIEnv *env, j
         set_first_filament(n);
     g_bundle->update_compatible(PresetSelectCompatibleType::Always);
     if (type == 0) {
+        reset_wipe_towers(); // PartPlateList::set_default_wipe_tower_pos_for_plate on a printer change
         // Like Orca's setup wizard: a new printer gets the process and filament its profile recommends.
         const DynamicPrintConfig &pc = g_bundle->printers.get_selected_preset().config;
         auto pick = [](PresetCollection &col, const std::string &want) {
@@ -646,10 +649,15 @@ static int g_plate_count = 1;
 // plate names, per plate; resized lazily to g_plate_count.
 static std::vector<DynamicPrintConfig> g_plate_configs;
 static std::vector<std::string> g_plate_names;
+// Prime tower position per plate (plate-local mm), once dragged or loaded from a project; unset = Orca's default
+// corner. Orca keeps these as the project's wipe_tower_x/y lists, which is how projects carry them.
+static std::vector<std::optional<Vec2d>> g_tower_pos;
+static void reset_wipe_towers() { g_tower_pos.assign(g_tower_pos.size(), std::nullopt); }
 static void sync_plate_settings()
 {
     g_plate_configs.resize(size_t(g_plate_count));
     g_plate_names.resize(size_t(g_plate_count));
+    g_tower_pos.resize(size_t(g_plate_count));
 }
 static int g_current_plate = 0;
 
@@ -771,6 +779,7 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_deletePlate(JNIEnv *env, jclass
     sync_plate_settings();
     g_plate_configs.erase(g_plate_configs.begin() + plate);
     g_plate_names.erase(g_plate_names.begin() + plate);
+    g_tower_pos.erase(g_tower_pos.begin() + plate);
     g_plate_count -= 1;
     g_current_plate = std::min(g_current_plate, g_plate_count - 1);
 }
@@ -926,6 +935,13 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_loadModel(JNIEnv *env, jclass, 
                 full.apply(static_cast<const ConfigBase &>(FullPrintConfig::defaults()));
                 full += std::move(config);
                 g_bundle->load_config_model(file, std::move(full), version);
+                // The towers where the project had them (Orca saves every plate's).
+                g_tower_pos.assign(size_t(project_plates), std::nullopt);
+                const auto *wx = g_bundle->project_config.option<ConfigOptionFloats>("wipe_tower_x");
+                const auto *wy = g_bundle->project_config.option<ConfigOptionFloats>("wipe_tower_y");
+                if (wx && wy)
+                    for (size_t p = 0; p < g_tower_pos.size() && p < wx->values.size() && p < wy->values.size(); ++p)
+                        g_tower_pos[p] = Vec2d(wx->values[p], wy->values[p]);
             }
             for (Preset *p : project_presets)
                 delete p;
@@ -1248,6 +1264,7 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_saveProject(JNIEnv *env, jclass
                     if (plate_of(bed, *g_model.objects[o], i) == p)
                         plate->objects_and_instances.emplace_back(int(o), int(i));
         }
+        store_wipe_tower_positions();
         DynamicPrintConfig config = g_bundle->full_config_secure();
         StoreParams params;
         params.path = to_string(env, path);
@@ -1272,17 +1289,17 @@ static std::map<int, std::pair<std::shared_ptr<GCodeProcessorResult>, std::vecto
 // PartPlateList::set_default_wipe_tower_pos_for_plate (GUI code there): the prime tower at Orca's default corner (back
 // right; back left for i3 printers), pulled inside the bed by the estimated tower and its brim plus 15 mm.
 // shortcut: recomputed for the plate on each slice, as the tower cannot be dragged here yet.
-static void default_wipe_tower_pos(DynamicPrintConfig &config)
+struct TowerBox { double x = 0., y = 0., w = 0., d = 0., h = 0.; };
+
+// The prime tower of [plate] (plate-local): where it was put, else Orca's default corner; sized as Orca estimates it.
+static TowerBox wipe_tower_box(const DynamicPrintConfig &config, int plate)
 {
-    const auto *structure = config.option<ConfigOptionEnum<PrinterStructure>>("printer_structure");
-    double x = structure != nullptr && structure->value == PrinterStructure::psI3 ? 0. : 165.;
-    double y = 250.;
     const BoundingBoxf bed = bed_box();
     double max_height = 0., layer_height = config.opt_float("layer_height");
     for (size_t o = 0; o < g_model.objects.size(); ++o) {
         const ModelObject &mo = *g_model.objects[o];
         for (size_t i = 0; i < mo.instances.size(); ++i)
-            if (plate_of(bed, mo, i) == g_current_plate) {
+            if (plate_of(bed, mo, i) == plate) {
                 max_height = std::max(max_height, mo.instance_convex_hull_bounding_box(i, true).size().z());
                 if (const ConfigOption *lh = mo.config.option("layer_height"))
                     layer_height = std::min(layer_height, lh->getFloat());
@@ -1290,15 +1307,91 @@ static void default_wipe_tower_pos(DynamicPrintConfig &config)
     }
     // As Orca's init_pos: sized for two filaments.
     const WipeTowerFootprint fp = estimate_wipe_tower_footprint(config, resolve_wipe_tower_type(config), {0u, 1u}, layer_height, max_height);
-    const double w = fp.width > 0. ? fp.width : config.opt_float("prime_tower_width"), d = fp.depth > 0. ? fp.depth : w;
+    TowerBox box;
+    box.w = fp.width > 0. ? fp.width : config.opt_float("prime_tower_width");
+    box.d = fp.depth > 0. ? fp.depth : box.w;
+    box.h = max_height;
+    sync_plate_settings();
+    if (plate >= 0 && plate < int(g_tower_pos.size()) && g_tower_pos[plate]) {
+        box.x = g_tower_pos[plate]->x();
+        box.y = g_tower_pos[plate]->y();
+        return box;
+    }
+    const auto *structure = config.option<ConfigOptionEnum<PrinterStructure>>("printer_structure");
+    double x = structure != nullptr && structure->value == PrinterStructure::psI3 ? 0. : 165.;
+    double y = 250.;
     const double margin = WIPE_TOWER_AUTO_MARGIN + fp.brim_width;
     const double max_x = bed.size().x(), max_y = bed.size().y();
-    if (x + margin + w > max_x) x = max_x - w - margin; else if (x < margin) x = margin;
-    if (y + margin + d > max_y) y = max_y - d - margin; else if (y < margin) y = margin;
+    if (x + margin + box.w > max_x) x = max_x - box.w - margin; else if (x < margin) x = margin;
+    if (y + margin + box.d > max_y) y = max_y - box.d - margin; else if (y < margin) y = margin;
     Polygons shape{Polygon::new_scale(config.option<ConfigOptionPoints>("printable_area")->values)};
-    const Vec2f move = WipeTower::move_box_inside_polygon(BoundingBox(Point::new_scale(x, y), Point::new_scale(x + w, y + d)), shape, scaled<coord_t>(margin));
-    config.set_key_value("wipe_tower_x", new ConfigOptionFloats{x + move.x()});
-    config.set_key_value("wipe_tower_y", new ConfigOptionFloats{y + move.y()});
+    const Vec2f move = WipeTower::move_box_inside_polygon(BoundingBox(Point::new_scale(x, y), Point::new_scale(x + box.w, y + box.d)),
+                                                          shape, scaled<coord_t>(margin));
+    box.x = x + move.x();
+    box.y = y + move.y();
+    return box;
+}
+
+// Whether the current settings print a prime tower (several filaments and the tower enabled).
+static bool has_wipe_tower(const DynamicPrintConfig &config)
+{
+    return g_bundle && g_bundle->filament_presets.size() > 1 && config.has("enable_prime_tower") && config.opt_bool("enable_prime_tower");
+}
+
+// The current plate's prime tower in world mm: x, y (front-left corner), width, depth, height; empty when none.
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_wipeTower(JNIEnv *env, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<float> out;
+    if (g_bundle) {
+        DynamicPrintConfig config = current_config();
+        sync_plate_settings();
+        config.apply(g_plate_configs[g_current_plate]);
+        if (has_wipe_tower(config)) {
+            const TowerBox b = wipe_tower_box(config, g_current_plate);
+            const Vec2d o = plate_origin(bed_box(), g_current_plate);
+            out = {float(b.x + o.x()), float(b.y + o.y()), float(b.w), float(b.d), float(std::max(b.h, 1.))};
+        }
+    }
+    jfloatArray arr = env->NewFloatArray(jsize(out.size()));
+    env->SetFloatArrayRegion(arr, 0, jsize(out.size()), out.data());
+    return arr;
+}
+
+// Orca's prime tower drag: puts the current plate's tower at world (x, y) (its front-left corner), kept on the bed.
+// shortcut: not an undo step (Orca records "Move wipe tower").
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_setWipeTower(JNIEnv *, jclass, jfloat x, jfloat y)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_bundle)
+        return;
+    DynamicPrintConfig config = current_config();
+    sync_plate_settings();
+    config.apply(g_plate_configs[g_current_plate]);
+    const TowerBox b = wipe_tower_box(config, g_current_plate);
+    const BoundingBoxf bed = bed_box();
+    const Vec2d o = plate_origin(bed, g_current_plate);
+    g_tower_pos[g_current_plate] = Vec2d(std::clamp(double(x) - o.x(), bed.min.x(), std::max(bed.min.x(), bed.max.x() - b.w)),
+                                         std::clamp(double(y) - o.y(), bed.min.y(), std::max(bed.min.y(), bed.max.y() - b.d)));
+}
+
+// Orca's project wipe_tower_x/y lists, one entry per plate, from the towers' current places (for saving).
+static void store_wipe_tower_positions()
+{
+    if (!g_bundle)
+        return;
+    DynamicPrintConfig config = current_config();
+    std::vector<double> xs, ys;
+    for (int p = 0; p < g_plate_count; ++p) {
+        DynamicPrintConfig plate_config = config;
+        sync_plate_settings();
+        plate_config.apply(g_plate_configs[p]);
+        const TowerBox b = wipe_tower_box(plate_config, p);
+        xs.push_back(b.x);
+        ys.push_back(b.y);
+    }
+    g_bundle->project_config.set_key_value("wipe_tower_x", new ConfigOptionFloats(xs));
+    g_bundle->project_config.set_key_value("wipe_tower_y", new ConfigOptionFloats(ys));
 }
 
 // Slices the loaded model with the selected presets and writes G-code to outPath.
@@ -1318,8 +1411,11 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
             sync_plate_settings();
             plate = g_current_plate;
             config.apply(g_plate_configs[g_current_plate]); // BackgroundSlicingProcess::apply: the plate's settings win
-            if (g_bundle && g_bundle->filament_presets.size() > 1)
-                default_wipe_tower_pos(config);
+            if (has_wipe_tower(config)) {
+                const TowerBox b = wipe_tower_box(config, g_current_plate);
+                config.set_key_value("wipe_tower_x", new ConfigOptionFloats{b.x});
+                config.set_key_value("wipe_tower_y", new ConfigOptionFloats{b.y});
+            }
             // Orca slices the current plate: instances outside its area are left out, G-code is relative to it.
             const Vec2d o = plate_origin(bed_box(), g_current_plate);
             Pointfs shape = config.option<ConfigOptionPoints>("printable_area")->values;
@@ -3602,6 +3698,7 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_newProject(JNIEnv *, jclass)
     g_current_plate = 0;
     g_plate_configs.clear();
     g_plate_names.clear();
+    g_tower_pos.clear();
 }
 
 // Orca's File > Export > Export all objects as STL: every instance of every object, merged, as a binary STL.

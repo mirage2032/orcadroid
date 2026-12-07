@@ -281,6 +281,29 @@ class ModelRenderer : GLSurfaceView.Renderer {
         return Native.pick(o[0], o[1], o[2], d[0], d[1], d[2])
     }
 
+    /** The prime tower (several filaments): x, y (front-left corner), width, depth, height; null when there is none. */
+    @Volatile var wipeTower: FloatArray? = null
+    /** Drawn in the selection colour while it is dragged. */
+    @Volatile var wipeTowerActive = false
+
+    /** Whether the screen point is over the prime tower (ray against its box). */
+    fun wipeTowerAt(px: Float, py: Float): Boolean {
+        val t = wipeTower ?: return false
+        val (o, d) = ray(px, py)
+        val lo = floatArrayOf(t[0], t[1], 0f)
+        val hi = floatArrayOf(t[0] + t[2], t[1] + t[3], t[4])
+        var near = 0f
+        var far = Float.MAX_VALUE
+        for (k in 0..2) {
+            if (kotlin.math.abs(d[k]) < 1e-9f) { if (o[k] < lo[k] || o[k] > hi[k]) return false; continue }
+            val a = (lo[k] - o[k]) / d[k]
+            val b = (hi[k] - o[k]) / d[k]
+            near = maxOf(near, minOf(a, b))
+            far = minOf(far, maxOf(a, b))
+        }
+        return near <= far
+    }
+
     /** Orca's plates; the view frames and the preview sits on the [current] one. */
     fun setPlates(areas: List<FloatArray>, current: Int) = synchronized(lock) {
         plates = areas
@@ -571,6 +594,21 @@ class ModelRenderer : GLSurfaceView.Renderer {
             glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
             glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
             glDrawArrays(GL_TRIANGLES, 0, count)
+        }
+
+        // The prime tower as a box on the plate, as Orca shows it in Prepare (draggable).
+        wipeTower?.let { t ->
+            val m = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
+            Matrix.translateM(m, 0, t[0] + t[2] / 2, t[1] + t[3] / 2, t[4] / 2)
+            Matrix.scaleM(m, 0, t[2], t[3], t[4])
+            if (wipeTowerActive) glUniform3f(uColor, 1.0f, 0.78f, 0.45f) else glUniform3f(uColor, 0.6f, 0.66f, 0.74f)
+            Matrix.multiplyMM(mvp, 0, vp, 0, m, 0)
+            glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
+            glUniformMatrix4fv(uModel, 1, false, m, 0)
+            glBindBuffer(GL_ARRAY_BUFFER, cubeVbo)
+            glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
+            glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
+            glDrawArrays(GL_TRIANGLES, 0, cubeVertices)
         }
 
         // Modifiers, negative parts and support volumes: translucent in Orca's colours, over the solid parts.
