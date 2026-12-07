@@ -32,8 +32,8 @@ def read(path):
             config[k] = v
         elif line.startswith(";LAYER_CHANGE"):
             layer += 1
-        elif line.startswith(";TYPE:"):
-            feature = line[6:].strip()
+        elif line.startswith((";TYPE:", "; FEATURE:")):  # the prime tower is marked "; FEATURE: Prime tower"
+            feature = line.split(":", 1)[1].strip()
         elif (m := re.match(rf"; ({TOTALS})\s*[:=]\s*(.*)", line)):
             totals.setdefault(m.group(1), m.group(2).strip())
         elif line.startswith(("G1", "G2", "G3")) and " E" in line:
