@@ -53,6 +53,16 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     /** Cut preview: which halves will be kept. */
     fun setCutKeep(upper: Boolean, lower: Boolean) { renderer.cutKeep = upper to lower; redraw() }
 
+    /** Shows Native.groovePreview's result in place of the selected object (null or empty: the plain object again). */
+    fun setCutShape(data: FloatArray?) {
+        renderer.cutShape = data?.takeIf { it.size > 1 }?.let { d ->
+            val buf = java.nio.ByteBuffer.allocateDirect((d.size - 1) * 4).order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer()
+            buf.put(d, 1, d.size - 1).position(0)
+            buf to d[0].toInt()
+        }
+        redraw()
+    }
+
     fun showGizmo(g: Int) {
         endSimplifyPreview()
         gizmo = g
@@ -358,7 +368,12 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         showConnectors()
         endTool()
         reload(select = Native.objectCount() - n)
+        // Orca leaves the pieces where the object was (its arrange after a cut is disabled), so they can overlap.
+        if (n > 1) notice = "Cut into $n objects. They stay where the object was and may overlap: Arrange spreads them out."
     }
+
+    /** A one-off message for the status bubble (MainActivity shows it, then clears it). */
+    var notice by mutableStateOf("")
     private var lastPoseEdit = 0L
     private var lastPoseObject = -1
 

@@ -1165,6 +1165,62 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_cutObject(JNIEnv *env, jclass, 
     }
 }
 
+// Dovetail preview, as Orca's cut gizmo shows the tongue and groove before cutting: the groove cut of a copy of obj
+// (cutObject's plane and groove arguments, both halves kept as they are). Returns [upper float count, upper triangles...,
+// lower triangles...], each vertex x y z nx ny nz in obj's object coordinates (before its instance transformation).
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_groovePreview(JNIEnv *env, jclass, jint obj, jfloat cx, jfloat cy, jfloat cz,
+                                                                     jfloat rx, jfloat ry, jfloatArray jgroove)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<float> out{0.f};
+    std::vector<float> groove(env->GetArrayLength(jgroove));
+    env->GetFloatArrayRegion(jgroove, 0, jsize(groove.size()), groove.data());
+    if (obj < 0 || size_t(obj) >= g_model.objects.size() || g_model.objects[obj]->instances.empty() || groove.size() < 6)
+        return env->NewFloatArray(0);
+    try {
+        Model scratch;
+        ModelObject *mo = scratch.add_object(*g_model.objects[obj]);
+        const Transform3d to_object = mo->instances.front()->get_matrix().inverse();
+        const Vec3d offset = mo->instances.front()->get_offset();
+        const Transform3d rotation = Geometry::rotation_transform(Vec3d(rx, ry, 0.));
+        const Vec3d normal = rotation * Vec3d::UnitZ();
+        using A = ModelObjectCutAttribute;
+        Cut cut(mo, 0, Geometry::translation_transform(Vec3d(cx, cy, cz) - offset) * rotation, A::KeepUpper | A::KeepLower);
+        Cut::Groove g;
+        g.depth = g.depth_init = groove[0];
+        g.width = g.width_init = groove[1];
+        g.flaps_angle = g.flaps_angle_init = float(groove[2] * PI / 180.);
+        g.angle = g.angle_init = float(groove[3] * PI / 180.);
+        const ModelObjectPtrs &pieces = cut.perform_with_groove(g, rotation, std::max(1, int(groove[4])), groove[5],
+                                                                float(mo->instance_bounding_box(0).radius()));
+        std::vector<float> halves[2]; // upper, lower
+        for (const ModelObject *p : pieces) {
+            const Transform3d inst = p->instances.front()->get_matrix();
+            const bool upper = normal.dot(p->instance_bounding_box(0).center() - Vec3d(cx, cy, cz)) > 0.;
+            for (const ModelVolume *mv : p->volumes) {
+                if (!mv->is_model_part())
+                    continue;
+                const Transform3f m = (to_object * inst * mv->get_matrix()).cast<float>();
+                const indexed_triangle_set &its = mv->mesh().its;
+                for (const stl_triangle_vertex_indices &f : its.indices) {
+                    const Vec3f a = m * its.vertices[f[0]], b = m * its.vertices[f[1]], d = m * its.vertices[f[2]];
+                    const Vec3f n = (b - a).cross(d - a).normalized();
+                    for (const Vec3f *v : {&a, &b, &d})
+                        halves[upper ? 0 : 1].insert(halves[upper ? 0 : 1].end(), {v->x(), v->y(), v->z(), n.x(), n.y(), n.z()});
+                }
+            }
+        }
+        out[0] = float(halves[0].size());
+        out.insert(out.end(), halves[0].begin(), halves[0].end());
+        out.insert(out.end(), halves[1].begin(), halves[1].end());
+    } catch (const std::exception &) {
+        return env->NewFloatArray(0); // no preview for a plane the groove does not fit; the cut itself reports why
+    }
+    jfloatArray arr = env->NewFloatArray(jsize(out.size()));
+    env->SetFloatArrayRegion(arr, 0, jsize(out.size()), out.data());
+    return arr;
+}
+
 // The world point where the ray meets the cut plane (through c, tilted rx, ry), if it lies inside obj's cross-section
 // there (Orca ignores clicks outside the cut contours); else empty.
 JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_cutPlanePoint(JNIEnv *env, jclass, jint obj, jfloat cx, jfloat cy,

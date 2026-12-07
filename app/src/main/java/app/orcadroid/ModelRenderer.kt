@@ -39,6 +39,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
     @Volatile var cutPlane: FloatArray? = null
     /** Which halves the cut keeps (upper, lower): the selection is coloured by side of the plane, dropped halves grey. */
     @Volatile var cutKeep = true to true
+    /** Dovetail preview drawn in place of the selected object: (triangles, upper half's float count), see Native.groovePreview. */
+    @Volatile var cutShape: Pair<FloatBuffer, Int>? = null
     // Cut connectors: world x, y, z, radius each, drawn as rings on the cut plane.
     @Volatile var cutConnectors = FloatArray(0)
     // Measure tool: selected features, their measurement, and the plane highlight's buffer (rebuilt on change).
@@ -400,6 +402,26 @@ class ModelRenderer : GLSurfaceView.Renderer {
                 glUniform4f(glGetUniformLocation(program, "uClip"), clip[3], clip[4], clip[5], clip[0] * clip[3] + clip[1] * clip[4] + clip[2] * clip[5])
                 val (up, low) = cutKeep
                 glUniform2f(glGetUniformLocation(program, "uKeep"), if (up) 1f else 0f, if (low) 1f else 0f)
+            }
+            val shape = cutShape?.takeIf { gizmo == GIZMO_CUT && i == selected }
+            if (shape != null) {
+                // The two halves of the groove cut, coloured as the plane preview; a dropped half in grey.
+                glUniform1f(uClipOn, 0f)
+                val (buf, upperFloats) = shape
+                val (up, low) = cutKeep
+                glBindBuffer(GL_ARRAY_BUFFER, 0)
+                for ((first, floats, keep) in listOf(Triple(0, upperFloats, up), Triple(upperFloats, buf.capacity() - upperFloats, low))) {
+                    if (floats <= 0) continue
+                    when {
+                        !keep -> glUniform3f(uColor, 0.78f, 0.78f, 0.78f)
+                        first == 0 -> glUniform3f(uColor, 1.0f, 0.78f, 0.45f)
+                        else -> glUniform3f(uColor, 0.35f, 0.6f, 0.95f)
+                    }
+                    buf.position(first); glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, buf)
+                    buf.position(first + 3); glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, buf)
+                    glDrawArrays(GL_TRIANGLES, 0, floats / 6)
+                }
+                return@forEachIndexed
             }
             glBindBuffer(GL_ARRAY_BUFFER, vbo)
             glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)

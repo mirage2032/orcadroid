@@ -46,6 +46,17 @@ fun CutPanel(scene: Scene) {
     var error by remember { mutableStateOf<String?>(null) }
     // Live preview on the model: dropped halves turn grey ("to parts" keeps both).
     androidx.compose.runtime.LaunchedEffect(keepUpper, keepLower, toParts) { scene.setCutKeep(toParts || keepUpper, toParts || keepLower) }
+    // Dovetail: the real tongue and groove on the model (Orca's cut of a copy), once the plane and fields settle.
+    androidx.compose.runtime.LaunchedEffect(mode, groove.toList(), c.toList(), scene.cutRx, scene.cutRy, scene.selected) {
+        if (mode != 1) { scene.setCutShape(null); return@LaunchedEffect }
+        kotlinx.coroutines.delay(250)
+        val obj = scene.selected
+        val data = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            runCatching { Native.groovePreview(obj, c[0], c[1], c[2], scene.cutRx, scene.cutRy, groove) }.getOrNull()
+        }
+        scene.setCutShape(data)
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { scene.setCutShape(null) } }
     Column(Modifier.fillMaxWidth()) { // inside the floating tool card, which has the frame and title
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (scene.editingConnectors) { ConnectorsEditor(scene); return@Column }

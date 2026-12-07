@@ -710,6 +710,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         androidx.compose.runtime.LaunchedEffect(scene.selected, scene.toolEnded) { toolCardOpen = false }
+        androidx.compose.runtime.LaunchedEffect(scene.notice) { if (scene.notice.isNotEmpty()) { status = scene.notice; scene.notice = "" } }
         // The printer is about to be used: Device tab, connection test, sending.
         androidx.compose.runtime.LaunchedEffect(tab == TAB_DEVICE || connectionDialog || sendDialog) {
             if (tab == TAB_DEVICE || connectionDialog || sendDialog) askLocalNetwork()
