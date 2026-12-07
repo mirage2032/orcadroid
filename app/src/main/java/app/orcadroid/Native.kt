@@ -113,7 +113,7 @@ object Native {
     const val NOTHING_TO_SLICE = "Nothing to slice on this plate"
 
     /** Slices the current model and writes G-code to [outPath]; returns "N layers, 1h20m", then one warning per line. */
-    @JvmStatic external fun slice(outPath: String): String
+    @JvmStatic external fun slice(outPath: String, nameBase: String): String
 
     /** Progress of a running slice() as "percent\tstep text"; safe to poll from any thread. */
     @JvmStatic external fun sliceProgress(): String

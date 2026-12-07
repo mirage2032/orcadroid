@@ -71,7 +71,8 @@ target_compile_definitions(libvgcode PRIVATE GLAD_GLES2_USE_SYSTEM_EGL=1)
 
 # The app's JNI library (System.loadLibrary("orcadroid")).
 add_library(orcadroid SHARED jni/orcajni.cpp jni/presets.cpp jni/tools.cpp jni/calib.cpp jni/config_toggles.cpp jni/preview.cpp
-    OrcaSlicer/src/slic3r/GUI/LibVGCode/LibVGCodeWrapper.cpp)
+    OrcaSlicer/src/slic3r/GUI/LibVGCode/LibVGCodeWrapper.cpp
+    OrcaSlicer/src/slic3r/Utils/ASCIIFolding.cpp) # fold_utf8_to_ascii for G-code names, as Plater
 target_include_directories(orcadroid BEFORE PRIVATE jni/shim) # wx-free stand-ins win over Orca's GUI headers
 target_include_directories(orcadroid PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated"
     # LibVGCodeWrapper includes <../../src/libvgcode/...>, relative to a directory two levels below OrcaSlicer/.

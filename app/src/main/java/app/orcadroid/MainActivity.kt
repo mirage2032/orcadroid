@@ -88,11 +88,17 @@ class MainActivity : ComponentActivity() {
     private lateinit var startup: Job
     private val prefs by lazy { getSharedPreferences("presets", MODE_PRIVATE) }
     private val presets by lazy { Presets(prefs) }
-    /** Saved / uploaded G-code name: with the plate number when there are several, as Orca's "_plate_2". */
-    private val gcodeName get() = if (scene.plateCount > 1) "${modelName}_plate_${scene.currentPlate + 1}.gcode" else "$modelName.gcode"
+    /** Saved / uploaded G-code name: the current plate's. */
+    private val gcodeName get() = plateGcodeName(scene.currentPlate)
     /** The current plate's G-code: each plate keeps its own slice, as in Orca. */
     private val gcodeFile get() = File(cacheDir, "plate_${scene.currentPlate + 1}.gcode")
-    private fun plateGcodeName(p: Int) = "${modelName}_plate_${p + 1}.gcode"
+    /** Orca's name for plate [p]'s G-code (the printer's filename_format, from the slice). Plates that come out with
+     *  the same name get "_plate_N", so saving or sending them all does not overwrite one with another. */
+    private fun plateGcodeName(p: Int): String {
+        val name = gcodeNames[p] ?: return "${modelName}_plate_${p + 1}.gcode"
+        return if (slicedPlates.count { gcodeNames[it] == name } > 1) name.substringBeforeLast('.') + "_plate_${p + 1}." + name.substringAfterLast('.', "gcode") else name
+    }
+    private val gcodeNames = mutableMapOf<Int, String>()
     private fun plateGcodeFile(p: Int) = File(cacheDir, "plate_${p + 1}.gcode")
     /** Plates whose G-code is up to date with the model (Orca's "all sliced plates"). */
     private val slicedPlates get() = (0 until scene.plateCount).filter { slicedAt[it] == scene.editRevision }
@@ -1012,10 +1018,12 @@ class MainActivity : ComponentActivity() {
                     result = withContext(Dispatchers.Default) {
                         // First line: the summary; then one line per warning (Orca's slicing notifications).
                         runCatching {
-                            val lines = Native.slice(file.path).split('\n')
+                            val lines = Native.slice(file.path, modelName).split('\n')
+                            val (summary, name) = lines[0].split('\t')
+                            gcodeNames[p] = name
                             val tag = if (plates.size > 1) "Plate ${p + 1}: " else ""
                             sliceWarnings = (sliceWarnings + lines.drop(1).map { tag + it }).distinct() // Orca shows a repeated message once
-                            "Sliced: ${lines[0]}, ${file.length() / 1024} KB"
+                            "Sliced: $summary, ${file.length() / 1024} KB"
                         }
                     }
                     if (result.isSuccess) slicedAt[p] = revision
@@ -1082,7 +1090,8 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             status = withContext(Dispatchers.IO) {
                 runCatching { Moonraker(moonrakerUrl, moonrakerKey).upload(gcodeFile, name, print) }
-                    .fold({ if (print) "Printing $it" else "Uploaded $it" }, { "Upload failed: ${it.message}" })
+                    .fold({ (path, queued) -> when { !print -> "Uploaded $path"; queued -> "Queued $path: the printer starts it when ready"; else -> "Printing $path" } },
+                        { "Upload failed: ${it.message}" })
             }
             busy = false
         }

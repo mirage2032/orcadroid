@@ -1,6 +1,7 @@
 // JNI bridge: app.orcadroid.Native <-> libslic3r. The core: model, undo, plates, files, slicing, object edits.
 // Presets (presets.cpp), the editing tools (tools.cpp) and calibration (calib.cpp) are next to it.
 #include "orcajni.hpp"
+#include "slic3r/Utils/ASCIIFolding.hpp"
 std::mutex g_mutex;
 Model g_model;
 // Undo/redo: whole-model snapshots, like Orca's Ctrl+Z/Ctrl+Y stack. g_mutex held.
@@ -798,7 +799,7 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_setWipeTower(JNIEnv *, jclass, 
                                          std::clamp(double(y) - o.y(), bed.min.y(), std::max(bed.min.y(), bed.max.y() - b.d)));
 }
 
-// Orca's project wipe_tower_x/y lists, one entry per plate, from the towers' current places (for saving).
+// Orca's project wipe_tower_x/y lists, one entry per plate, from the towers' current places (for saving and slicing).
 static void store_wipe_tower_positions()
 {
     if (!g_bundle)
@@ -818,8 +819,9 @@ static void store_wipe_tower_positions()
 }
 
 // Slices the loaded model with the selected presets and writes G-code to outPath.
-// Returns "layers=<n> seconds=<estimated print time>".
-JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, jstring outPath)
+// Returns "<summary>\t<file name>", then one line per warning. The file name is Orca's: the printer's filename_format
+// with nameBase as {input_filename_base} (BackgroundSlicingProcess::output_filepath_for_project), folded to ASCII.
+JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, jstring outPath, jstring nameBase)
 {
     Print print; // outside the try: its objects name the parts in SlicingErrors
     int plate = 0;
@@ -828,6 +830,8 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
         {
             // Print::apply copies the model, so edits can continue while process() runs.
             std::lock_guard<std::mutex> lock(g_mutex);
+            // Every plate's tower position, in the project's wipe_tower_x/y lists the print reads at its plate index.
+            store_wipe_tower_positions();
             // As Plater::priv::update_background_process: full_config(false) keeps the filament arrays one column per
             // variant and fills filament_self_index. shortcut: single extruder (Orca passes filament maps on multi).
             config = g_bundle ? g_bundle->full_config(false) : current_config();
@@ -836,11 +840,6 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
             sync_plate_settings();
             plate = g_current_plate;
             config.apply(g_plate_configs[g_current_plate]); // BackgroundSlicingProcess::apply: the plate's settings win
-            if (has_wipe_tower(config)) {
-                const TowerBox b = wipe_tower_box(config, g_current_plate);
-                config.set_key_value("wipe_tower_x", new ConfigOptionFloats{b.x});
-                config.set_key_value("wipe_tower_y", new ConfigOptionFloats{b.y});
-            }
             // Orca slices the current plate: instances outside its area are left out, G-code is relative to it.
             const Vec2d o = plate_origin(bed_box(), g_current_plate);
             Pointfs shape = config.option<ConfigOptionPoints>("printable_area")->values;
@@ -859,6 +858,7 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
             if (!any) // matched by text: Native.NOTHING_TO_SLICE
                 throw std::runtime_error("Nothing to slice on this plate");
             print.set_plate_origin(Vec3d(o.x(), o.y(), 0.));
+            print.set_plate_index(g_current_plate); // Orca's messages name the plate ("Plate %d: ...")
             print.set_calib_params(g_calib);
             pa_pattern_gcode(config);
             // As BackgroundSlicingProcess::process_fff: Bambu printers skip checks and take Bambu-only G-code paths.
@@ -906,15 +906,48 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
                 return list;
             };
         print.export_gcode(to_string(env, outPath), result.get(), thumbnails);
+        {
+            // GLCanvas3D's checks of the finished G-code (ToolHeightOutside, ToolpathOutside, GCodeConflict), with its
+            // wording. The moves are plate-local, so they are checked against the printer's own printable area.
+            float top = 0.f;
+            std::map<unsigned int, float> layer_z; // GCodeViewer's layers: by the moves' layer_id, at their top
+            for (const GCodeProcessorResult::MoveVertex &m : result->moves)
+                if (m.type == EMoveType::Extrude) {
+                    top = std::max(top, m.position.z());
+                    float &z = layer_z[m.layer_id];
+                    z = std::max(z, m.position.z());
+                }
+            const double height = config.opt_float("printable_height");
+            const bool inside = BuildVolume(config.option<ConfigOptionPoints>("printable_area")->values, height, {}, {})
+                                    .all_paths_inside(*result, BoundingBoxf3());
+            std::lock_guard<std::mutex> l(g_progress_mutex);
+            if (top - height >= 1e-6)
+                warnings->push_back("A G-code path goes beyond the max print height.");
+            else if (!inside)
+                warnings->push_back("A G-code path goes beyond plate boundaries.");
+            else if (const auto &c = result->conflict_result) {
+                // The layer as GCodeViewer gives it (libvgcode Layers::get_layer_id_at): how many layers are at or below Z.
+                const size_t layer = std::count_if(layer_z.begin(), layer_z.end(), [&](const auto &l) { return l.second <= float(c->_height); });
+                warnings->push_back((boost::format("Conflicts of G-code paths have been found at layer %d, Z = %.2lfmm. "
+                                                   "Please separate the conflicted objects farther (%s <-> %s).") %
+                                     layer % c->_height % c->_objName1 % c->_objName2).str());
+            }
+            // shortcut: Orca runs these (run_post_process_scripts); Android cannot run desktop scripts, so say so.
+            const auto *scripts = config.option<ConfigOptionStrings>("post_process");
+            if (scripts && std::any_of(scripts->values.begin(), scripts->values.end(), [](const std::string &v) { return !v.empty(); }))
+                warnings->push_back("Post-processing scripts are not run on Android: the G-code is as sliced.");
+        }
         const auto &mode = result->print_statistics.modes[size_t(PrintEstimatedStatistics::ETimeMode::Normal)];
         size_t layers = 0; // the tallest object's: each object has its own layer stack
         for (const PrintObject *po : print.objects())
             layers = std::max(layers, po->layer_count());
-        std::string summary = std::to_string(layers) + " layers, " + short_time(get_time_dhms(mode.time));
+        std::string summary = std::to_string(layers) + " layers, " + short_time(get_time_dhms(mode.time)) + "\t" +
+                              fold_utf8_to_ascii(print.output_filename(to_string(env, nameBase)));
         {
             std::lock_guard<std::mutex> l(g_progress_mutex); // the callback may still be writing from a worker
-            for (const std::string &w : *warnings)
-                summary += "\n" + w;
+            for (const std::string &w : *warnings) // Orca's texts often end in a newline
+                if (const std::string t = boost::trim_copy(w); !t.empty())
+                    summary += "\n" + t;
         }
         const auto *colors = config.option<ConfigOptionStrings>("filament_colour");
         std::vector<std::string> cols = colors != nullptr ? colors->values : std::vector<std::string>{};
@@ -1645,9 +1678,34 @@ static arrangement::ArrangeParams arrange_params(const DynamicPrintConfig &confi
     if (params.is_seq_print)
         params.bed_shrink_x = params.bed_shrink_y = BED_SHRINK_SEQ_PRINT;
     params.compacted_tower = !params.is_seq_print && wipe_tower_sparse_layers_skipped(pc);
-    // shortcut: belt printers, excluded bed regions and the wipe tower are not kept clear yet; add with plates (Phase D).
+    // shortcut: belt printers are not handled.
 
     return params;
+}
+
+// What arrange keeps clear on the current plate, as fixed items (plate-local): the bed's excluded areas, one box per
+// four points (PartPlateList::preprocess_exclude_areas), and the prime tower (ArrangeJob::prepare_wipe_tower).
+// shortcut: the newer bed_exclude_volume regions and the compacted tower's growth are not added.
+static void add_arrange_obstacles(const DynamicPrintConfig &config, arrangement::ArrangePolygons &unselected)
+{
+    auto fixed = [&](const BoundingBoxf &b, const char *name) {
+        arrangement::ArrangePolygon ap;
+        ap.poly.contour = Polygon({scaled(b.min), {scaled(b.max.x()), scaled(b.min.y())}, scaled(b.max), {scaled(b.min.x()), scaled(b.max.y())}});
+        ap.is_virt_object = true;
+        ap.bed_idx = 0;
+        ap.height = 1;
+        ap.name = name;
+        ap.itemid = int(unselected.size());
+        unselected.push_back(std::move(ap));
+    };
+    if (const auto *area = config.option<ConfigOptionPoints>("bed_exclude_area"))
+        for (size_t i = 0; i + 3 < area->values.size(); i += 4)
+            fixed(BoundingBoxf({area->values[i], area->values[i + 1], area->values[i + 2], area->values[i + 3]}), "ExcludedRegion");
+    if (has_wipe_tower(config)) {
+        const TowerBox t = wipe_tower_box(config, g_current_plate);
+        fixed(BoundingBoxf(Vec2d(t.x, t.y), Vec2d(t.x + t.w, t.y + t.d)), "WipeTower");
+        unselected.back().is_wipe_tower = true;
+    }
 }
 
 // Orca's "Fill bed with copies" / "Fill bed with instances" (FillBedJob): as many copies of the object as fit around
@@ -1687,6 +1745,7 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_fillBed(JNIEnv *env, jclass, ji
             }
         if (selected.empty())
             return 0;
+        add_arrange_obstacles(config, unselected);
         // The most copies that could fit by area; the arranger keeps those that really do.
         const double sc = scaled<double>(1.) * scaled<double>(1.);
         const ExPolygons grown = offset_ex(selected.front().poly, float(params.min_obj_distance / 2));
@@ -1839,6 +1898,7 @@ static jint arrange_on_plate(JNIEnv *env, const std::vector<bool> *chosen)
         }
         if (selected.empty())
             return 0;
+        add_arrange_obstacles(config, unselected);
         push_undo();
         arrangement::update_arrange_items(selected, unselected, &config, params);
         arrangement::arrange(selected, unselected, get_shrink_bedpts(&config, params), params);

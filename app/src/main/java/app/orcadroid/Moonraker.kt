@@ -16,8 +16,12 @@ class Moonraker(baseUrl: String, private val apiKey: String) {
         return "${r.optString("state")} (${r.optString("hostname")})"
     }
 
-    /** Uploads G-code to the gcodes root, optionally starting the print. Returns the stored file name. */
-    fun upload(gcode: File, name: String, print: Boolean): String {
+    /**
+     * Uploads G-code to the gcodes root, optionally starting the print. Returns the stored file name and whether
+     * Moonraker only queued the job (printer off or busy). As Orca's Moonraker::upload: when Moonraker neither started
+     * nor queued it, the print is started with /printer/print/start.
+     */
+    fun upload(gcode: File, name: String, print: Boolean): Pair<String, Boolean> {
         val boundary = "----orcadroid" + UUID.randomUUID()
         val body = { out: java.io.OutputStream ->
             fun part(header: String) = out.write("--$boundary\r\n$header\r\n\r\n".toByteArray())
@@ -28,7 +32,13 @@ class Moonraker(baseUrl: String, private val apiKey: String) {
             out.write("\r\n--$boundary--\r\n".toByteArray())
         }
         val r = JSONObject(request("POST", "/server/files/upload", "multipart/form-data; boundary=$boundary", body))
-        return r.optJSONObject("item")?.optString("path") ?: name
+        val path = r.optJSONObject("item")?.optString("path") ?: name
+        val queued = !r.optBoolean("print_started") && r.optBoolean("print_queued")
+        if (print && !r.optBoolean("print_started") && !queued) {
+            val start = JSONObject().put("filename", path).toString().toByteArray()
+            request("POST", "/printer/print/start", "application/json") { it.write(start) }
+        }
+        return path to queued
     }
 
     private fun request(method: String, path: String, contentType: String? = null, body: ((java.io.OutputStream) -> Unit)? = null): String {
