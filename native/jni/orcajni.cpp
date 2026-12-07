@@ -25,6 +25,8 @@
 #include "libslic3r/Geometry.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/TriangleSelector.hpp"
+#include <queue>
+#include <set>
 #include "libslic3r/ModelArrange.hpp"
 #include "libslic3r/Orient.hpp"
 #include "libslic3r/Print.hpp"
@@ -1944,6 +1946,73 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_paintClear(JNIEnv *, jclass, ji
     push_undo();
     for (ModelVolume *mv : g_model.objects[obj]->volumes)
         paint_facets(*mv, type).reset();
+}
+
+// Orca's Gap fill (TriangleSelectorPatch::update_triangles_per_patch + update_selector_triangles, GUI code there): every
+// connected patch of one state smaller than gap_area mm² takes the state of a neighbouring patch.
+struct GapFiller : TriangleSelector {
+    using TriangleSelector::TriangleSelector;
+    void gap_fill(float gap_area)
+    {
+        auto [neighbors, neighbors_propagated] = precompute_all_neighbors();
+        std::vector<bool> visited(m_triangles.size(), false);
+        for (size_t start = 0; start < m_triangles.size(); ++start) {
+            if (visited[start] || !m_triangles[start].valid() || m_triangles[start].is_split())
+                continue;
+            const EnforcerBlockerType state = m_triangles[start].get_state();
+            std::vector<int> facets;
+            std::set<EnforcerBlockerType> neighbor_types;
+            double area = 0.;
+            std::queue<int> queue;
+            queue.push(int(start));
+            while (!queue.empty()) {
+                const int f = queue.front();
+                queue.pop();
+                if (visited[f])
+                    continue;
+                visited[f] = true;
+                facets.push_back(f);
+                const auto &v = m_triangles[f].verts_idxs;
+                area += (m_vertices[v[0]].v - m_vertices[v[1]].v).cross(m_vertices[v[0]].v - m_vertices[v[2]].v).norm() / 2.;
+                std::vector<int> touching;
+                append_touching_subtriangles(neighbors[f](0), v[1], v[0], touching);
+                append_touching_subtriangles(neighbors[f](1), v[2], v[1], touching);
+                append_touching_subtriangles(neighbors[f](2), v[0], v[2], touching);
+                for (int n : neighbors_propagated[f])
+                    if (n != -1 && !m_triangles[n].is_split())
+                        touching.push_back(n);
+                for (int t : touching) {
+                    if (t < 0)
+                        continue;
+                    if (m_triangles[t].get_state() != state)
+                        neighbor_types.insert(m_triangles[t].get_state());
+                    else if (!visited[t])
+                        queue.push(t);
+                }
+            }
+            // Orca colours a fragment by the first (lowest) neighbouring state and applies that.
+            if (area < gap_area && !neighbor_types.empty())
+                for (int f : facets)
+                    m_triangles[f].set_state(*neighbor_types.begin());
+        }
+    }
+};
+
+// Applies Gap fill to the object's painting of one kind (one undo step, as Orca's "Perform" button).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_paintGapFill(JNIEnv *, jclass, jint obj, jint type, jfloat area)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size())
+        return;
+    push_undo();
+    for (ModelVolume *mv : g_model.objects[obj]->volumes) {
+        if (!mv->is_model_part())
+            continue;
+        GapFiller sel(mv->mesh());
+        sel.deserialize(paint_facets(*mv, type).get_data(), true);
+        sel.gap_fill(area);
+        paint_facets(*mv, type).set(sel);
+    }
 }
 
 // The painted triangles of one kind, in object coordinates with 10 floats per vertex (as getVolumeOverlay), in Orca's

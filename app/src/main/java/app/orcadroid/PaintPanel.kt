@@ -35,13 +35,21 @@ fun PaintPanel(scene: Scene) {
     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         PillTabs(actions, states.indexOf(scene.paintState).coerceAtLeast(0), small = true, fill = true) { scene.paintState = states[it] }
         // Orca's tools: Circle, Sphere and (support, fuzzy skin) Fill; the seam gizmo has the brushes only.
+        // Gap fill is the support gizmo's fourth tool (GLGizmoFdmSupports), not the fuzzy skin one's.
         val fills = scene.gizmo != GIZMO_SEAM
-        val tool = if (fills && scene.paintFill) 2 else if (scene.paintSphere) 1 else 0
-        PillTabs(listOf("Circle", "Sphere") + if (fills) listOf("Fill") else emptyList(), tool, small = true) {
+        val gaps = scene.gizmo == GIZMO_SUPPORT
+        val tool = if (gaps && scene.paintGap) 3 else if (fills && scene.paintFill) 2 else if (scene.paintSphere) 1 else 0
+        PillTabs(listOf("Circle", "Sphere") + (if (fills) listOf("Fill") else emptyList()) + (if (gaps) listOf("Gap fill") else emptyList()),
+            tool, small = true) {
+            scene.paintGap = it == 3
             scene.paintFill = it == 2
             if (it < 2) scene.paintSphere = it == 1
         }
-        if (tool == 2) {
+        if (tool == 3) {
+            Text("Gap area: ${"%.2f".format(scene.paintGapArea)} mm²", style = MaterialTheme.typography.labelLarge)
+            // TriangleSelectorPatch: GapAreaMin 0 .. GapAreaMax 5; patches smaller than this merge into their neighbour.
+            Slider(scene.paintGapArea, { scene.paintGapArea = (it * 20).roundToInt() / 20f }, valueRange = 0f..5f)
+        } else if (tool == 2) {
             Text("Smart fill angle: ${scene.paintFillAngle.roundToInt()}°", style = MaterialTheme.typography.labelLarge)
             Slider(scene.paintFillAngle, { scene.paintFillAngle = it.roundToInt().toFloat() }, valueRange = 0f..90f)
         } else {
@@ -49,7 +57,7 @@ fun PaintPanel(scene: Scene) {
             // GLGizmoPainterBase: cursor radius 0.05 mm up to 8 mm (Orca's CursorRadiusMax), set by Alt+wheel there.
             Slider(scene.paintRadius, { scene.paintRadius = (it * 20).roundToInt() / 20f }, valueRange = 0.25f..8f)
         }
-        if (scene.gizmo == GIZMO_SUPPORT) {
+        if (scene.gizmo == GIZMO_SUPPORT && tool != 3) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(scene.paintOverhang > 0f, { scene.paintOverhang = if (it) 30f else 0f })
                 Text("Only on overhangs" + if (scene.paintOverhang > 0f) " (≤ ${scene.paintOverhang.roundToInt()}°)" else "")
@@ -57,7 +65,8 @@ fun PaintPanel(scene: Scene) {
             if (scene.paintOverhang > 0f) Slider(scene.paintOverhang, { scene.paintOverhang = it.roundToInt().toFloat() }, valueRange = 1f..90f)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (tool == 2) "Tap a surface to fill it and the faces joined to it within the angle." else
+            if (tool == 3) SmallButton("Perform", Modifier, true) { scene.paintGapFill() }
+            Text(if (tool == 3) "Painted or unpainted patches smaller than the gap area take the state around them." else if (tool == 2) "Tap a surface to fill it and the faces joined to it within the angle." else
                 "Paint with one finger on the object; drag off it or use two fingers to turn the view.",
                 Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
             SmallButton("Erase all", Modifier, true) { scene.paintClear() }

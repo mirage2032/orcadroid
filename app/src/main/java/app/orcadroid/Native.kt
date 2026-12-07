@@ -114,6 +114,8 @@ object Native {
     @JvmStatic external fun paintAt(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float, ex: Float, ey: Float, ez: Float,
                                     radius: Float, state: Int, sphere: Boolean, overhang: Float, fill: Float): Boolean
     @JvmStatic external fun paintEnd()
+    /** Orca's Gap fill: painted or unpainted patches under [area] mm² take their neighbours' state. */
+    @JvmStatic external fun paintGapFill(obj: Int, type: Int, area: Float)
     @JvmStatic external fun paintClear(obj: Int, type: Int)
     /** Painted triangles (object coordinates, 10 floats per vertex with colour) of one kind; live during a stroke. */
     @JvmStatic external fun paintOverlay(obj: Int, type: Int): FloatArray

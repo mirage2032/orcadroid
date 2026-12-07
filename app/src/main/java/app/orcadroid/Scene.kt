@@ -85,6 +85,9 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     /** Orca's Smart fill tool (support and fuzzy skin) instead of the brush, and its face angle (default 30°). */
     var paintFill by mutableStateOf(false)
     var paintFillAngle by mutableStateOf(30f)
+    /** Orca's Gap fill tool (support painting): no brush, a Perform button with the gap area (mm², 0..5). */
+    var paintGap by mutableStateOf(false)
+    var paintGapArea by mutableStateOf(0f)
     private var painting = false
 
     /** Shows the selected object's painting of the current kind (none outside the painting tools). */
@@ -99,7 +102,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     /** A brush stroke on the selected object: start (false when the finger is not on it), dabs, end. */
     fun paintStart(px: Float, py: Float): Boolean {
         val i = selected
-        if (i < 0 || !isPaintGizmo(gizmo) || renderer.pick(px, py) != i) return false
+        if (i < 0 || !isPaintGizmo(gizmo) || (paintGap && gizmo == GIZMO_SUPPORT) || renderer.pick(px, py) != i) return false
         Native.paintBegin(i, gizmo - GIZMO_SUPPORT)
         painting = true
         paintMove(px, py)
@@ -120,6 +123,13 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         if (!painting) return
         painting = false
         Native.paintEnd()
+        changed()
+        showPaint()
+    }
+
+    fun paintGapFill() {
+        if (selected < 0) return
+        Native.paintGapFill(selected, gizmo - GIZMO_SUPPORT, paintGapArea)
         changed()
         showPaint()
     }
