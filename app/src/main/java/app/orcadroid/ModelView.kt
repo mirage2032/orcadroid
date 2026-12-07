@@ -24,6 +24,8 @@ import kotlin.math.sin
  */
 @SuppressLint("ViewConstructor")
 class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(context) {
+    /** A long press on empty space, at view pixels: Orca's right-click menu there. */
+    var onEmptyLongPress: ((Float, Float) -> Unit)? = null
     private val renderer = scene.renderer
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
 
@@ -76,10 +78,8 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 return
             }
             val hit = renderer.pick(e.x, e.y)
-            if (hit >= 0) {
-                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                scene.select(hit)
-            }
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            if (hit >= 0) scene.select(hit) else onEmptyLongPress?.invoke(e.x, e.y) // Orca's right click on empty space
         }
     })
 

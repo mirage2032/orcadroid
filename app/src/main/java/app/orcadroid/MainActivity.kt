@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
@@ -154,6 +155,7 @@ class MainActivity : ComponentActivity() {
         scene.density = resources.displayMetrics.density
         renderer.markerPx = 10 * resources.displayMetrics.density
         view = ModelView(this, scene)
+        view.onEmptyLongPress = { x, y -> if (tab == TAB_PREPARE && !busy) emptyMenuAt = androidx.compose.ui.geometry.Offset(x, y) }
         renderer.onFrame = { runOnUiThread { scene.frame++ } }
         moonrakerUrl = prefs.getString("moonraker_url", "")!!
         mode = prefs.getInt("mode", 0)
@@ -403,6 +405,77 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Orca's menu on empty space (MenuFactory::create_default_menu): Add Models, Add Primitive, Add Handy models. */
+    @Composable
+    private fun AddMenu(open: Boolean, offset: androidx.compose.ui.unit.DpOffset = androidx.compose.ui.unit.DpOffset.Zero, onClose: () -> Unit) {
+        var level by remember(open) { mutableStateOf(0) } // 0: the menu, 1: primitives, 2: handy models
+        DropdownMenu(open, onDismissRequest = onClose, offset = offset) {
+            val ink = MaterialTheme.colorScheme.onSurface
+            @Composable fun icon(name: String) {
+                val v = remember(name, ink) { SvgIcons.get(this@MainActivity, name, ink) }
+                androidx.compose.material3.Icon(v, null, Modifier.size(22.dp), tint = Color.Unspecified)
+            }
+            when (level) {
+                0 -> {
+                    DropdownMenuItem(text = { Text("Add Models…") }, leadingIcon = { icon("menu_add_part") }, onClick = { onClose(); addFile() })
+                    DropdownMenuItem(text = { Text("Add Primitive") }, leadingIcon = { icon("menu_add_part") }, trailingIcon = { Text("›") },
+                        onClick = { level = 1 })
+                    DropdownMenuItem(text = { Text("Add Handy models") }, leadingIcon = { icon("menu_add_part") }, trailingIcon = { Text("›") },
+                        onClick = { level = 2 })
+                }
+                1 -> for (shape in listOf("Cube", "Cylinder", "Sphere", "Cone", "Disc", "Torus"))
+                    DropdownMenuItem(text = { Text(shape) }, leadingIcon = { icon("menu_obj_${shape.lowercase()}") },
+                        onClick = { onClose(); addPrimitive(shape) })
+                else -> for ((label, files, arrange) in handyModels())
+                    DropdownMenuItem(text = { Text(label) }, onClick = { onClose(); addHandyModel(label, files, arrange) })
+            }
+        }
+    }
+
+    /** Where a long press on empty space opened Orca's add menu (view pixels), or null. */
+    private var emptyMenuAt by mutableStateOf<androidx.compose.ui.geometry.Offset?>(null)
+
+    private var handyModelList: List<Triple<String, List<String>, Boolean>>? = null
+    /** Orca's handy models, as tools/extract_tabs.py read them from MenuFactory::handy_models. */
+    private fun handyModels() = handyModelList ?: run {
+        val a = org.json.JSONObject(assets.open("tabs.json").bufferedReader().use { it.readText() }).getJSONArray("handy_models")
+        (0 until a.length()).map { i ->
+            val m = a.getJSONArray(i)
+            val f = m.getJSONArray(1)
+            Triple(m.getString(0), (0 until f.length()).map { f.getString(it) }, m.getBoolean(2))
+        }
+    }.also { handyModelList = it }
+
+    private fun addPrimitive(shape: String) {
+        if (busy) return
+        lifecycleScope.launch {
+            startup.join()
+            val obj = runCatching { Native.addPrimitive(shape) }.getOrElse { status = "Failed: ${it.message}"; -1 }
+            if (scene.objectCount == 0 && obj == 0) modelName = shape
+            scene.reload(select = obj)
+        }
+    }
+
+    /** MenuFactory::load_handy_model: Orca's bundled files join the plate; some are arranged after. */
+    private fun addHandyModel(label: String, files: List<String>, arrange: Boolean) {
+        if (busy) return
+        busy = true
+        status = "Adding $label…"
+        lifecycleScope.launch {
+            startup.join()
+            status = withContext(Dispatchers.Default) {
+                runCatching {
+                    if (scene.objectCount == 0) modelName = label.replace(' ', '_')
+                    files.forEach { Native.addModel(File(filesDir, "resources/handy_models/$it").path) }
+                    if (arrange) Native.arrange()
+                    "$label added"
+                }.getOrElse { "Failed: ${it.message}" }
+            }
+            scene.reload()
+            busy = false
+        }
+    }
+
     /** Orca's toolbar Add: the file's objects join the plate (File > Open replaces it). */
     private fun addModel(uri: Uri) {
         busy = true
@@ -516,7 +589,11 @@ class MainActivity : ComponentActivity() {
                 androidx.compose.material3.HorizontalDivider(Modifier.width(34.dp).padding(vertical = 4.dp))
                 // Orca's main toolbar, in GLCanvas3D::_init_main_toolbar's order; selection items greyed without one.
                 val sel = !busy && scene.selected >= 0
-                RailButton("toolbar_open", "Add model", enabled = !busy) { addFile() }
+                Box {
+                    var open by remember { mutableStateOf(false) }
+                    RailButton("toolbar_open", "Add", enabled = !busy) { open = true }
+                    AddMenu(open) { open = false }
+                }
                 RailButton("toolbar_add_plate", "Add plate", enabled = !busy) { scene.addPlate() }
                 RailButton("toolbar_orient", if (scene.selected >= 0) "Orient" else "Orient all", enabled = !busy && scene.objectCount > 0, onClick = ::orient)
                 RailButton("toolbar_arrange", "Arrange", enabled = !busy && scene.objectCount > 0, onClick = ::arrange)
@@ -916,6 +993,11 @@ class MainActivity : ComponentActivity() {
                 viewport()
                 if (tab == TAB_PREVIEW) PreviewOverlay(!previewing) { action -> view.queueEvent { action(); view.requestRender() } }
                 if (tab == TAB_PREPARE && (scene.objectCount > 0 || scene.undoSteps.first > 0)) PlateBar()
+                emptyMenuAt?.let { at ->
+                    Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(at.x.toInt(), at.y.toInt()) }.size(1.dp)) {
+                        AddMenu(true) { emptyMenuAt = null }
+                    }
+                }
                 if (tab == TAB_PREPARE && scene.selected >= 0 && scene.gizmo == GIZMO_MEASURE) MeasureLabels(scene)
                 if (tab == TAB_PREPARE && scene.selected >= 0 && scene.gizmo == GIZMO_CUT) CutLabel(scene)
                 if (tab == TAB_PREPARE) ToolRail(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 6.dp, bottom = 8.dp)

@@ -1271,6 +1271,56 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_volumeHighlight(JNIEnv *
     return arr;
 }
 
+// ObjectList's create_mesh with primitive_size_fields' defaults (10 % of the bed's larger side,
+// get_size_proportional_to_max_bed_size(0.1)); empty for an unknown shape.
+static TriangleMesh primitive_mesh(const std::string &name)
+{
+    const BoundingBoxf bed(current_config().option<ConfigOptionPoints>("printable_area")->values);
+    const double side = 0.1 * std::max(bed.size().x(), bed.size().y());
+    auto step = [](double r) { return std::clamp(2. * std::acos(1. - std::min(1., 0.002 / r)), 2. * PI / 720., 2. * PI / 16.); };
+    if (name == "Cube")
+        return TriangleMesh(its_make_cube(side, side, side));
+    if (name == "Cylinder")
+        return TriangleMesh(its_make_cylinder(0.5 * side, side, step(0.5 * side)));
+    if (name == "Disc")
+        return TriangleMesh(its_make_cylinder(0.5 * side, 0.2, step(0.5 * side)));
+    if (name == "Sphere")
+        return TriangleMesh(its_make_sphere(0.5 * side, step(0.5 * side)));
+    if (name == "Cone")
+        return TriangleMesh(its_make_cone(0.5 * side, side, step(0.5 * side)));
+    if (name == "Torus") {
+        const double tube = 0.5 * 0.25 * side, radius = 0.5 * 0.75 * side + tube;
+        return TriangleMesh(its_make_torus(radius, tube, step(radius + tube), step(tube)));
+    }
+    return {};
+}
+
+// Orca's "Add Primitive" on an empty spot (ObjectList::load_shape_object, default size, no size dialog): a new object
+// of that shape in a free spot of the current plate. Returns its index.
+// shortcut: Orca also turns non-cube shapes for cooling (orient_for_cooling with fan_direction); not done here.
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_addPrimitive(JNIEnv *env, jclass, jstring shape)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const std::string name = to_string(env, shape);
+    TriangleMesh mesh = primitive_mesh(name);
+    if (mesh.empty()) {
+        throw_java(env, "Unknown shape");
+        return -1;
+    }
+    push_undo();
+    const BoundingBoxf3 bb = mesh.bounding_box();
+    ModelObject *mo = g_model.add_object();
+    mo->name = name;
+    mo->add_instance();
+    mo->add_volume(std::move(mesh))->name = name;
+    mo->config.set_key_value("extruder", new ConfigOptionInt(1));
+    mo->invalidate_bounding_box();
+    mo->translate(-bb.center());
+    mo->ensure_on_bed();
+    FreeSpots().place(*mo, 0);
+    return jint(g_model.objects.size() - 1);
+}
+
 // Orca's "Add Part / Negative Part / Modifier / Support Blocker / Support Enforcer" > shape, as
 // ObjectList::load_generic_subobject with the primitive's default size (no size dialog): placed against the
 // object's right side, on its bottom. Returns the new volume's index.
@@ -1284,25 +1334,8 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_addVolume(JNIEnv *env, jclass, 
     const std::string name = to_string(env, shape);
     ModelObject &mo = *g_model.objects[obj];
     const BoundingBoxf3 ibb = mo.instance_bounding_box(0);
-    // primitive_size_fields(): 10 % of the bed's larger side (get_size_proportional_to_max_bed_size(0.1)).
-    const BoundingBoxf bed(current_config().option<ConfigOptionPoints>("printable_area")->values);
-    const double side = 0.1 * std::max(bed.size().x(), bed.size().y());
-    auto step = [](double r) { return std::clamp(2. * std::acos(1. - std::min(1., 0.002 / r)), 2. * PI / 720., 2. * PI / 16.); };
-    TriangleMesh mesh;
-    if (name == "Cube")
-        mesh = TriangleMesh(its_make_cube(side, side, side));
-    else if (name == "Cylinder")
-        mesh = TriangleMesh(its_make_cylinder(0.5 * side, side, step(0.5 * side)));
-    else if (name == "Disc")
-        mesh = TriangleMesh(its_make_cylinder(0.5 * side, 0.2, step(0.5 * side)));
-    else if (name == "Sphere")
-        mesh = TriangleMesh(its_make_sphere(0.5 * side, step(0.5 * side)));
-    else if (name == "Cone")
-        mesh = TriangleMesh(its_make_cone(0.5 * side, side, step(0.5 * side)));
-    else if (name == "Torus") {
-        const double tube = 0.5 * 0.25 * side, radius = 0.5 * 0.75 * side + tube;
-        mesh = TriangleMesh(its_make_torus(radius, tube, step(radius + tube), step(tube)));
-    } else {
+    TriangleMesh mesh = primitive_mesh(name);
+    if (mesh.empty()) {
         throw_java(env, "Unknown shape");
         return -1;
     }

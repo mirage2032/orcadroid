@@ -335,6 +335,8 @@ object Native {
     @JvmStatic external fun setInstances(obj: Int, count: Int): Int
     /** Orca's Edit > Delete all: the objects go, plates and settings stay. */
     @JvmStatic external fun deleteAll()
+    /** Orca's Add Primitive (Cube, Cylinder, Sphere, Cone, Disc, Torus) as a new object; returns its index. */
+    @JvmStatic external fun addPrimitive(shape: String): Int
     /** Orca's Import Configs: user presets from .json / .zip / .orca_* files. Returns how many were imported. */
     @JvmStatic external fun importPresets(paths: Array<String>): Int
     /** Orca's Export Configs: the selected non-system presets as .json files in [dir]; returns their paths. */

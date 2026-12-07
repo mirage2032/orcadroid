@@ -24,10 +24,11 @@ abstract class OrcaLayout : DefaultTask() {
     }
 }
 
-/** Packs Orca's printer/filament/process profiles (JSON only, no images) and its calibration models into assets/profiles.zip. */
+/** Packs Orca's printer/filament/process profiles (JSON only, no images), its calibration and handy models into assets/profiles.zip. */
 abstract class ProfilesZip : DefaultTask() {
     @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val profiles: DirectoryProperty
     @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val calib: DirectoryProperty
+    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val handyModels: DirectoryProperty
     @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val images: DirectoryProperty
     /** tools/extract_tabs.py's output: the settings page and group icons it names are bundled too. */
     @get:InputFile @get:PathSensitive(PathSensitivity.RELATIVE) abstract val tabs: RegularFileProperty
@@ -48,6 +49,12 @@ abstract class ProfilesZip : DefaultTask() {
             val calibRoot = calib.get().asFile
             calibRoot.walkTopDown().filter { it.isFile && it.extension != "py" }.sorted().forEach { f ->
                 zip.putNextEntry(ZipEntry("calib/" + f.relativeTo(calibRoot).invariantSeparatorsPath))
+                f.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+            // resources/handy_models: the "Add Handy models" menu's files.
+            handyModels.get().asFile.listFiles()!!.filter { it.isFile }.sorted().forEach { f ->
+                zip.putNextEntry(ZipEntry("handy_models/" + f.name))
                 f.inputStream().use { it.copyTo(zip) }
                 zip.closeEntry()
             }
@@ -83,6 +90,7 @@ val orcaLayout = tasks.register<OrcaLayout>("orcaLayout") {
 val profilesZip = tasks.register<ProfilesZip>("profilesZip") {
     profiles.set(rootProject.layout.projectDirectory.dir("native/OrcaSlicer/resources/profiles"))
     calib.set(rootProject.layout.projectDirectory.dir("native/OrcaSlicer/resources/calib"))
+    handyModels.set(rootProject.layout.projectDirectory.dir("native/OrcaSlicer/resources/handy_models"))
     images.set(rootProject.layout.projectDirectory.dir("native/OrcaSlicer/resources/images"))
     tabs.set(orcaLayout.flatMap { it.output.file("tabs.json") })
     code.set(layout.projectDirectory.dir("src/main/java"))

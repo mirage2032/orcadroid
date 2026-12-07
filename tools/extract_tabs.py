@@ -5,7 +5,8 @@ Usage: extract_tabs.py <OrcaSlicer dir> <out.json>   (the app build runs it; see
 The app shows exactly these pages, groups and lines, so the editor follows upstream when Orca is upgraded.
 Also takes the settings an object or part may override (Orca's "Add settings" menu, GUI_Factories.cpp) as
 "object_settings": {"object"|"part": {category: [[key, label], ...]}}, and the Preview's colour schemes in Orca's
-order with its names (GCodeViewer.cpp) as "view_types": [[libvgcode::EViewType ordinal, name], ...].
+order with its names (GCodeViewer.cpp) as "view_types": [[libvgcode::EViewType ordinal, name], ...], and the
+"Add Handy models" menu (MenuFactory::handy_models) as "handy_models": [[label, [file, ...], arrange], ...].
 Self-check: run with --test.
 """
 import json, re, sys
@@ -158,6 +159,12 @@ def view_types(viewer, types_hpp):
     items = items[:items.index('for (')]
     return [[ordinal[t], names[t]] for t in re.findall(r'view_type_items\.push_back\(libvgcode::EViewType::(\w+)\)', items)]
 
+def handy_models(src):
+    """MenuFactory::handy_models' table: {"id", L("Label"), {"file", ...}, arrange_after_import[, is_stringhell]}."""
+    table = strip_comments(braced(src, src.index('static const std::vector<HandyModel> models')))
+    rows = re.findall(r'\{\s*"\w+"\s*,\s*L\("([^"]+)"\)\s*,\s*\{([^}]*)\}\s*(?:,\s*(true|false))?', table)
+    return [[label, re.findall(r'"([^"]+)"', files), arrange == "true"] for label, files, arrange in rows]
+
 def test():
     code = '''
         auto page = add_options_page(L("Quality"), "x");
@@ -201,6 +208,14 @@ def test():
         view_type_items.push_back(libvgcode::EViewType::Tool);''',
         "enum class EViewType : uint8_t { Summary, // ORCA\n Jerk,\n Tool,\n COUNT };")
     assert v == [[1, "Jerk"], [0, "Summary"]], v
+    h = handy_models('''static const std::vector<HandyModel> models = {
+        {"orca_cube", L("Orca Cube"), {"OrcaCube_v2.drc", "OrcaPlug_v2.drc"}, true},
+        // {"gone", L("Gone"), {"g.drc"}},
+        {"3dbenchy", L("3DBenchy"), {"3DBenchy.drc"}},
+        {"hell", L("String Hell"), {"s.drc"}, false, true},
+    };''')
+    assert h == [["Orca Cube", ["OrcaCube_v2.drc", "OrcaPlug_v2.drc"], True], ["3DBenchy", ["3DBenchy.drc"], False],
+                 ["String Hell", ["s.drc"], False]], h
     print("ok")
 
 if __name__ == "__main__":
@@ -211,7 +226,9 @@ if __name__ == "__main__":
     src = read("src/slic3r/GUI/Tab.cpp")
     read_external_lists(read("src/libslic3r/PublishSettings.cpp"))
     tabs = {tab: [p for f in funcs for p in parse(body(src, f))] for tab, funcs in FUNCS.items()}
-    tabs["object_settings"] = object_settings(read("src/slic3r/GUI/GUI_Factories.cpp"))
+    factories = read("src/slic3r/GUI/GUI_Factories.cpp")
+    tabs["object_settings"] = object_settings(factories)
+    tabs["handy_models"] = handy_models(factories)
     tabs["view_types"] = view_types(read("src/slic3r/GUI/GCodeViewer.cpp"), read("src/libvgcode/include/Types.hpp"))
     with open(out, "w", encoding="utf-8") as f:
         json.dump(tabs, f, indent=1)
