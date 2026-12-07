@@ -446,7 +446,10 @@ object Native {
     /** Orca's prime tower drag: the current plate's tower to world (x, y), its front-left corner, kept on the bed. */
     @JvmStatic external fun setWipeTower(x: Float, y: Float)
 
-    @JvmStatic external fun importPresets(paths: Array<String>): Array<String>
+    @JvmStatic external fun importPresets(paths: Array<String>, keep: Array<String>): Array<String>
+
+    /** The presets in [paths] named like an existing user preset: Orca asks before overwriting each. */
+    @JvmStatic external fun importConflicts(paths: Array<String>): Array<String>
     /** Orca's Export Configs: the selected non-system presets as .json files in [dir]; returns their paths. */
     @JvmStatic external fun exportPresets(dir: String): Array<String>
     /** Orca's Printable toggle, for every instance of the object. */

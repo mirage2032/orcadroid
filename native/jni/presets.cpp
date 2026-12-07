@@ -525,7 +525,8 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_isSystemPreset(JNIEnv *env,
 // Bed of the current config: printable_area bounding box min x, min y, max x, max y, then printable_height.
 // Orca's File > Import > Import Configs (MainFrame::load_config_file): user presets from .json files or Orca's
 // .zip / .orca_printer / .orca_filament / .orca_bundle exports, saved to the user folder. Returns how many imported.
-// shortcut: Orca asks before overwriting a same-named user preset; here an import always overwrites ("Yes to all").
+// Orca asks before overwriting a same-named user preset (ConfigsOverwriteConfirmDialog); the app asks first, from
+// importConflicts, and passes the names answered No as [keep].
 // Moves the selection, unsaved edits and filament list of [from] to [to] (a reload with more makers).
 static void carry_state(PresetBundle &from, PresetBundle &to)
 {
@@ -548,7 +549,28 @@ static void carry_state(PresetBundle &from, PresetBundle &to)
  * Orca's Import Configs. Makers whose system presets the files inherit from are loaded first, so those presets are
  * not skipped. Returns one line per preset: "1\tname" imported, or "0\tname\treason" skipped.
  */
-JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_importPresets(JNIEnv *env, jclass, jobjectArray paths)
+JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_importConflicts(JNIEnv *env, jclass, jobjectArray paths)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<std::string> out;
+    if (!g_bundle)
+        return to_java(env, out);
+    std::vector<PresetFileInfo> presets;
+    for (jsize i = 0; i < env->GetArrayLength(paths); ++i) {
+        auto s = jstring(env->GetObjectArrayElement(paths, i));
+        read_preset_file(to_string(env, s), presets);
+        env->DeleteLocalRef(s);
+    }
+    for (const PresetFileInfo &p : presets) {
+        PresetCollection *c = collection(p.type);
+        const Preset *same = c ? c->find_preset(p.name, false) : nullptr;
+        if (same && !same->is_system && !same->is_default && std::find(out.begin(), out.end(), p.name) == out.end())
+            out.push_back(p.name);
+    }
+    return to_java(env, out);
+}
+
+JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_importPresets(JNIEnv *env, jclass, jobjectArray paths, jobjectArray jkeep)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_bundle) {
@@ -582,14 +604,25 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_importPresets(JNIEnv *e
                         out.insert(p.name);
             return out;
         };
+        std::set<std::string> keep;
+        for (jsize i = 0; i < env->GetArrayLength(jkeep); ++i) {
+            auto s = jstring(env->GetObjectArrayElement(jkeep, i));
+            keep.insert(to_string(env, s));
+            env->DeleteLocalRef(s);
+        }
         const std::set<std::string> before = user_names(*g_bundle);
         AppConfig config;
-        PresetsConfigSubstitutions subs = g_bundle->import_presets(files, [](const std::string &) { return 3; /* Yes to all */ },
+        // The callback's answer indexes Orca's {No, Yes, No to all, Yes to all}.
+        PresetsConfigSubstitutions subs = g_bundle->import_presets(files, [&keep](const std::string &name) { return keep.count(name) ? 0 : 1; },
                                                                    ForwardCompatibilitySubstitutionRule::Enable, config);
         g_bundle->update_compatible(PresetSelectCompatibleType::Never);
         const std::set<std::string> after = user_names(*g_bundle);
         std::vector<std::string> out;
         for (const PresetFileInfo &p : presets) {
+            if (keep.count(p.name)) {
+                out.push_back("0\t" + p.name + "\tkept the existing preset");
+                continue;
+            }
             // Present afterwards (new, or overwritten: "Yes to all"); bundled presets get a canonical name containing it.
             bool ok = after.count(p.name) > 0;
             if (!ok)

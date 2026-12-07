@@ -513,9 +513,10 @@ class MainActivity : ComponentActivity() {
     /** Orca's File > Import > Import Configs: user presets from .json or Orca's exported bundles. */
     private fun importConfigs(uris: List<Uri>) {
         lifecycleScope.launch {
+            val dir = File(cacheDir, "configs")
             val n = withContext(Dispatchers.IO) {
                 runCatching {
-                    val dir = File(cacheDir, "configs").apply { deleteRecursively(); mkdirs() }
+                    dir.apply { deleteRecursively(); mkdirs() }
                     val files = uris.map { uri ->
                         val display = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
                             if (it.moveToFirst()) it.getString(0) else null
@@ -524,8 +525,21 @@ class MainActivity : ComponentActivity() {
                         if ('.' !in name) name += if ("json" in contentResolver.getType(uri).orEmpty()) ".json" else ".zip"
                         File(dir, name).also { f -> contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { i.copyTo(it) } } }
                     }
-                    Native.importPresets(files.map { it.path }.toTypedArray()).also { dir.deleteRecursively() }
-                }
+                    val paths = files.map { it.path }.toTypedArray()
+                    // Orca's ConfigsOverwriteConfirmDialog for each name already taken: No, Yes, No to All, Yes to All.
+                    val keep = ArrayList<String>()
+                    var all = -1
+                    for (name in Native.importConflicts(paths)) {
+                        val answer = if (all >= 0) all else withContext(Dispatchers.Main) {
+                            val d = kotlinx.coroutines.CompletableDeferred<Int>()
+                            overwriteQuestion = name to d
+                            d.await().also { overwriteQuestion = null }
+                        }
+                        if (answer >= 2) all = answer - 2
+                        if ((if (answer >= 2) answer - 2 else answer) == 0) keep += name
+                    }
+                    Native.importPresets(paths, keep.toTypedArray())
+                }.also { dir.deleteRecursively() }
             }
             n.onSuccess { lines ->
                 refreshPresets()
@@ -660,6 +674,7 @@ class MainActivity : ComponentActivity() {
 
     private var calibrationDialog by mutableStateOf(false)
     private var recentDialog by mutableStateOf(false)
+    private var overwriteQuestion by mutableStateOf<Pair<String, kotlinx.coroutines.CompletableDeferred<Int>>?>(null)
     private var recentRevision by mutableIntStateOf(0) // the recent list changed: Home reads it again
 
     // ---- recent projects (Orca's File > Recent projects: the last 3MF projects opened or saved) ----
@@ -1609,6 +1624,17 @@ class MainActivity : ComponentActivity() {
                     onClick = { open = false; exportConfigsFile() })
                 DropdownMenuItem(text = { Text("Calibration…") }, onClick = { open = false; calibrationDialog = true })
             }
+        }
+        overwriteQuestion?.let { (name, answer) ->
+            // Orca's wording; dismissing answers No, its default button.
+            androidx.compose.material3.AlertDialog(onDismissRequest = { answer.complete(0) }, title = { Text("Overwrite config") },
+                text = { Text("A config exists with the same name: $name. Do you want to overwrite it?") },
+                confirmButton = { Column(horizontalAlignment = Alignment.End) {
+                    TextButton(onClick = { answer.complete(1) }) { Text("Yes") }
+                    TextButton(onClick = { answer.complete(0) }) { Text("No") }
+                    TextButton(onClick = { answer.complete(3) }) { Text("Yes to All") }
+                    TextButton(onClick = { answer.complete(2) }) { Text("No to All") }
+                } })
         }
         if (recentDialog) {
             var list by remember { mutableStateOf(recentProjects()) }
