@@ -20,6 +20,9 @@ set(OpenCV_DIR "${ORCA_DEPS_PREFIX}/sdk/native/jni" CACHE PATH "")
 set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE BOTH)
 # ...but never pick up host build trees that dep builds registered in ~/.cmake/packages.
 set(CMAKE_FIND_USE_PACKAGE_REGISTRY OFF)
+# Same rounding as Orca's x86-64 desktop builds: Clang fuses a*b+c into one FMA on arm64 by default, which rounds
+# differently and moves seams and loop starts against Orca on a PC (found by slicing one 3MF on both).
+add_compile_options(-ffp-contract=off)
 add_subdirectory(OrcaSlicer EXCLUDE_FROM_ALL)
 # Orca adds src/ via a directory-scoped include_directories() that does not reach this directory.
 include_directories(SYSTEM OrcaSlicer/src)
