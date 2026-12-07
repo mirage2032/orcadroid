@@ -114,6 +114,8 @@ object Native {
 
     /** Slices the current model and writes G-code to [outPath]; returns "N layers, 1h20m", then one warning per line. */
     @JvmStatic external fun slice(outPath: String, nameBase: String): String
+    /** The object index a failed slice() named (Orca's "Jump to" on the error), -1 for none. */
+    @JvmStatic external fun sliceErrorObject(): Int
 
     /** Progress of a running slice() as "percent\tstep text"; safe to poll from any thread. */
     @JvmStatic external fun sliceProgress(): String

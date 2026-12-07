@@ -843,8 +843,13 @@ static void store_wipe_tower_positions()
 // Slices the loaded model with the selected presets and writes G-code to outPath.
 // Returns "<summary>\t<file name>", then one line per notice ("<E|S|W>\t<object>\t<text>"). The file name is Orca's: the printer's filename_format
 // with nameBase as {input_filename_base} (BackgroundSlicingProcess::output_filepath_for_project), folded to ASCII.
+static int g_error_object = -1; // the model object the last failed slice named, -1 for none
+
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_sliceErrorObject(JNIEnv *, jclass) { return g_error_object; }
+
 JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, jstring outPath, jstring nameBase)
 {
+    g_error_object = -1;
     Print print; // outside the try: its objects name the parts in SlicingErrors
     int plate = 0;
     try {
@@ -889,9 +894,22 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
         }
         // Warnings Orca shows as notifications after slicing: validate()'s, then the steps' (support necessity, ...).
         std::vector<StringObjectException> checks;
-        std::string err = print.validate(&checks).string;
-        if (!err.empty())
-            throw std::runtime_error(err);
+        const StringObjectException err = print.validate(&checks);
+        if (!err.string.empty()) {
+            // The object it is about, for the error's "Jump to" (push_validate_error_notification).
+            const ModelObject *mo = nullptr;
+            if (auto *po = dynamic_cast<const PrintObjectBase *>(err.object))
+                mo = po->model_object();
+            else if (auto *mi = dynamic_cast<const ModelInstance *>(err.object))
+                mo = mi->get_object();
+            else
+                mo = dynamic_cast<const ModelObject *>(err.object);
+            std::lock_guard<std::mutex> lock(g_mutex);
+            auto it = mo ? std::find_if(g_model.objects.begin(), g_model.objects.end(), [&](const ModelObject *o) { return o->id() == mo->id(); })
+                         : g_model.objects.end();
+            g_error_object = it == g_model.objects.end() ? -1 : int(it - g_model.objects.begin());
+            throw std::runtime_error(err.string);
+        }
         // Each with Orca's notification level ('E' error, 'S' serious warning, 'W' warning) and the model object it
         // is about (Orca's "Jump to"), by ObjectID: the print's model copy keeps the IDs of g_model's objects.
         struct Notice { char level; ObjectID object; std::string text; };

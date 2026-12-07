@@ -1018,7 +1018,7 @@ class MainActivity : ComponentActivity() {
                     }
                     // A failed slice is an error notice that stays until closed, as Orca's slicing error.
                     result.exceptionOrNull()?.message?.takeIf { it != Native.CANCELED && !(plates.size > 1 && it == Native.NOTHING_TO_SLICE) }
-                        ?.let { notices = notices + Notice(Notice.Level.ERROR, it, plate = if (plates.size > 1) p else -1) }
+                        ?.let { notices = notices + Notice(Notice.Level.ERROR, it.trim(), Native.sliceErrorObject(), if (plates.size > 1) p else -1) }
                     if (result.isSuccess) slicedAt[p] = revision
                     else if (result.exceptionOrNull()?.message == Native.CANCELED) break
                     else if (plates.size > 1 && result.exceptionOrNull()?.message == Native.NOTHING_TO_SLICE) empty++ // Orca skips empty plates
