@@ -3,6 +3,7 @@
 #include "config_toggles.hpp"
 #include "preview.hpp"
 #include "libslic3r/Format/bbs_3mf.hpp"
+#include "libslic3r/Format/STL.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/GCode/WipeTower.hpp"
 #include "libslic3r/BuildVolume.hpp"
@@ -2411,6 +2412,42 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_deleteObject(JNIEnv *env, jclas
         return throw_java(env, "Bad object index");
     push_undo();
     g_model.delete_object(size_t(obj));
+}
+
+// Orca's File > New project: an empty plate, keeping the selected presets. Undoable here (Orca clears the history).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_newProject(JNIEnv *, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    push_undo();
+    g_model.clear_objects();
+    g_model.plates_custom_gcodes.clear();
+    g_calib = Calib_Params();
+    g_plate_count = 1;
+    g_current_plate = 0;
+}
+
+// Orca's File > Export > Export all objects as STL: every instance of every object, merged, as a binary STL.
+// shortcut: Orca subtracts negative parts first (CSG); here only the positive parts are written.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_exportStl(JNIEnv *env, jclass, jstring path)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    TriangleMesh all;
+    for (const ModelObject *mo : g_model.objects) {
+        TriangleMesh parts;
+        for (const ModelVolume *v : mo->volumes)
+            if (v->is_model_part()) {
+                TriangleMesh m(v->mesh());
+                m.transform(v->get_matrix(), true);
+                parts.merge(m);
+            }
+        for (const ModelInstance *i : mo->instances) {
+            TriangleMesh m = parts;
+            m.transform(i->get_matrix(), true);
+            all.merge(m);
+        }
+    }
+    if (all.empty() || !store_stl(to_string(env, path).c_str(), &all, true))
+        throw_java(env, "Nothing to export or the file could not be written");
 }
 
 // Copies an object, placed 10 mm further along X and Y. Returns the new object's index.

@@ -103,6 +103,7 @@ class MainActivity : ComponentActivity() {
     /** Opens the system file picker; set by the composition (it owns the launcher). */
     private var openFile: () -> Unit = {}
     private var saveProjectFile: () -> Unit = {}
+    private var exportStlFile: () -> Unit = {}
     private var copied = -1 // object index remembered by Ctrl+C
     /** Prepare, Preview or Device (Orca's top tabs). */
     private var tab by mutableIntStateOf(TAB_PREPARE)
@@ -670,6 +671,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun exportStl(uri: Uri) {
+        lifecycleScope.launch {
+            status = withContext(Dispatchers.IO) {
+                runCatching {
+                    val tmp = File(cacheDir, "export.stl")
+                    Native.exportStl(tmp.path)
+                    contentResolver.openOutputStream(uri)!!.use { out -> tmp.inputStream().use { it.copyTo(out) } }
+                    tmp.delete()
+                    "Exported $modelName.stl"
+                }.getOrElse { "Export failed: ${it.message}" }
+            }
+        }
+    }
+
     private fun exportGcode(uri: Uri) {
         lifecycleScope.launch {
             status = withContext(Dispatchers.IO) {
@@ -745,6 +760,10 @@ class MainActivity : ComponentActivity() {
             if (uri != null) exportProject(uri)
         }
         saveProjectFile = { if (!busy && scene.objectCount > 0) saveProjectDocument.launch("$modelName.3mf") }
+        val stlDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("model/stl")) { uri ->
+            if (uri != null) exportStl(uri)
+        }
+        exportStlFile = { if (!busy && scene.objectCount > 0) stlDocument.launch("$modelName.stl") }
         val save = { saveDocument.launch("$modelName.gcode") }
         val wide = LocalConfiguration.current.screenWidthDp >= 600
         val previewing = tab == TAB_PREVIEW && slicedRevision == scene.revision
@@ -920,8 +939,12 @@ class MainActivity : ComponentActivity() {
                 Text("File", maxLines = 1, softWrap = false)
             }
             DropdownMenu(open, onDismissRequest = { open = false }) {
+                DropdownMenuItem(text = { Text("New project") }, enabled = scene.objectCount > 0, onClick = {
+                    open = false; Native.newProject(); modelName = "plate"; scene.clearMeasure(); scene.reload()
+                })
                 DropdownMenuItem(text = { Text("Open…") }, onClick = { open = false; openFile() })
                 DropdownMenuItem(text = { Text("Save project…") }, enabled = scene.objectCount > 0, onClick = { open = false; saveProjectFile() })
+                DropdownMenuItem(text = { Text("Export all objects as STL…") }, enabled = scene.objectCount > 0, onClick = { open = false; exportStlFile() })
                 DropdownMenuItem(text = { Text("Calibration…") }, onClick = { open = false; calibrationDialog = true })
             }
         }

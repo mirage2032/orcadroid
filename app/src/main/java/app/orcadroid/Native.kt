@@ -311,6 +311,11 @@ object Native {
     @JvmStatic external fun splitToObjects(obj: Int): Int
     @JvmStatic external fun splitToParts(obj: Int): Int
 
+    /** Orca's New project: no objects, one plate; presets stay. */
+    @JvmStatic external fun newProject()
+    /** Every object as one binary STL (Orca's Export all objects as STL). */
+    @JvmStatic external fun exportStl(path: String)
+
     /** Returns the index of the copy. */
     @JvmStatic external fun duplicateObject(obj: Int): Int
 }
