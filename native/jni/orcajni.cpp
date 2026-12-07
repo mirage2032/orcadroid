@@ -26,6 +26,7 @@
 #include "libslic3r/ModelArrange.hpp"
 #include "libslic3r/Orient.hpp"
 #include "libslic3r/Print.hpp"
+#include "libslic3r/GCode/Thumbnails.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Utils.hpp"
@@ -83,6 +84,8 @@ Print *g_active_print = nullptr;
 
 // Profiles of the chosen vendor plus OrcaFilamentLibrary; null until loadVendor().
 std::unique_ptr<PresetBundle> g_bundle;
+// G-code thumbnails for the next slice, rendered by the app (Native.setThumbnails).
+static std::vector<ThumbnailData> g_thumbnails;
 
 PresetCollection *collection(int type)
 {
@@ -738,7 +741,20 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
         } active(&print);
         print.process();
         auto result = std::make_shared<GCodeProcessorResult>(); // kept by the preview
-        print.export_gcode(to_string(env, outPath), result.get(), nullptr);
+        // Thumbnails rendered by the app before slicing (setThumbnails), as Orca's GUI renders them on request.
+        ThumbnailsGeneratorCallback thumbnails = nullptr;
+        if (!g_thumbnails.empty())
+            thumbnails = [](const ThumbnailsParams &params) {
+                ThumbnailsList list;
+                for (const Vec2d &size : params.sizes)
+                    for (const ThumbnailData &t : g_thumbnails)
+                        if (t.width == unsigned(size.x()) && t.height == unsigned(size.y())) {
+                            list.push_back(t);
+                            break;
+                        }
+                return list;
+            };
+        print.export_gcode(to_string(env, outPath), result.get(), thumbnails);
         const auto &mode = result->print_statistics.modes[size_t(PrintEstimatedStatistics::ETimeMode::Normal)];
         std::string summary = "layers=" + std::to_string(print.objects().front()->layer_count()) +
                               " seconds=" + std::to_string(int(mode.time));
@@ -759,6 +775,38 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
     } catch (const std::exception &e) {
         throw_java(env, e.what());
         return nullptr;
+    }
+}
+
+// The thumbnail sizes the printer asks for (its "thumbnails" setting), as width, height pairs.
+JNIEXPORT jintArray JNICALL Java_app_orcadroid_Native_thumbnailSizes(JNIEnv *env, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<jint> out;
+    const DynamicPrintConfig config = current_config();
+    auto [list, errors] = GCodeThumbnails::make_and_check_thumbnail_list(config);
+    for (const auto &entry : list)
+        out.insert(out.end(), {jint(entry.second.x()), jint(entry.second.y())});
+    jintArray arr = env->NewIntArray(jsize(out.size()));
+    env->SetIntArrayRegion(arr, 0, jsize(out.size()), out.data());
+    return arr;
+}
+
+// The app's renders for the next slice: sizes as width, height pairs and one RGBA image each (rows bottom first).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_setThumbnails(JNIEnv *env, jclass, jintArray jsizes, jobjectArray images)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_thumbnails.clear();
+    std::vector<jint> sizes(env->GetArrayLength(jsizes));
+    env->GetIntArrayRegion(jsizes, 0, jsize(sizes.size()), sizes.data());
+    for (jsize k = 0; k < env->GetArrayLength(images) && size_t(2 * k + 1) < sizes.size(); ++k) {
+        auto img = jbyteArray(env->GetObjectArrayElement(images, k));
+        ThumbnailData t;
+        t.set(unsigned(sizes[2 * k]), unsigned(sizes[2 * k + 1]));
+        if (env->GetArrayLength(img) == jsize(t.pixels.size()))
+            env->GetByteArrayRegion(img, 0, jsize(t.pixels.size()), reinterpret_cast<jbyte *>(t.pixels.data()));
+        env->DeleteLocalRef(img);
+        g_thumbnails.push_back(std::move(t));
     }
 }
 

@@ -129,6 +129,10 @@ object Native {
 
     /** Saves the model on the undo stack before a pose edit (the other edits save it themselves). */
     @JvmStatic external fun snapshot()
+    /** The G-code thumbnail sizes the printer asks for, as width, height pairs. */
+    @JvmStatic external fun thumbnailSizes(): IntArray
+    /** RGBA renders (rows bottom first) for those sizes, used by the next slice. */
+    @JvmStatic external fun setThumbnails(sizes: IntArray, images: Array<ByteArray>)
     /** Names of the objects laid over their plate's boundary or taller than the printer (Orca's ObjectClashed). */
     @JvmStatic external fun clashes(): Array<String>
     /** Dovetail preview: [upper float count, upper triangles, lower triangles] (x y z nx ny nz, object coordinates). */

@@ -311,6 +311,84 @@ class ModelRenderer : GLSurfaceView.Renderer {
         glViewport(0, 0, w, h)
     }
 
+    /**
+     * Orca's G-code thumbnails (GLCanvas3D::render_thumbnail_internal): the current plate's objects seen from Orca's "iso"
+     * camera, zoomed to fit, on a transparent background. One RGBA image per (width, height) pair in [sizes], rows bottom
+     * first as glReadPixels gives them (what Orca's encoders expect). GL thread only. Empty when the plate has no object.
+     */
+    fun renderThumbnails(sizes: IntArray): List<ByteArray> {
+        val items = synchronized(lock) {
+            val b = plates.getOrNull(currentPlate) ?: return emptyList()
+            objs.filter { o ->
+                val cx = (o.state[16] + o.state[19]) / 2; val cy = (o.state[17] + o.state[20]) / 2
+                o.vbo != 0 && cx >= b[0] && cx <= b[2] && cy >= b[1] && cy <= b[3]
+            }.map { Triple(it.vbo, it.vertexCount, it.state.copyOf()) }
+        }
+        if (items.isEmpty()) return emptyList()
+        val lo = FloatArray(3) { k -> items.minOf { it.third[16 + k] } }
+        val hi = FloatArray(3) { k -> items.maxOf { it.third[19 + k] } }
+        val c = FloatArray(3) { (lo[it] + hi[it]) / 2 }
+        val r = 0.5f * kotlin.math.sqrt((0..2).sumOf { ((hi[it] - lo[it]) * (hi[it] - lo[it])).toDouble() }).toFloat().coerceAtLeast(1f)
+        // Camera::set_default_orientation: zenith 45°, azimuth 45°, i.e. from (-0.5, -0.5, 0.707).
+        val fov = 30f
+        val dist = r / kotlin.math.sin(Math.toRadians(fov / 2.0)).toFloat()
+        val view = FloatArray(16); val proj = FloatArray(16); val vp = FloatArray(16); val mvp = FloatArray(16)
+        Matrix.setLookAtM(view, 0, c[0] - 0.5f * dist, c[1] - 0.5f * dist, c[2] + 0.7071f * dist, c[0], c[1], c[2], 0f, 0f, 1f)
+        val out = ArrayList<ByteArray>()
+        val ids = IntArray(3)
+        glGenFramebuffers(1, ids, 0); glGenRenderbuffers(2, ids, 1)
+        glBindFramebuffer(GL_FRAMEBUFFER, ids[0])
+        glUseProgram(program)
+        glUniform1f(glGetUniformLocation(program, "uLit"), 1f)
+        glUniform1f(glGetUniformLocation(program, "uUseAttr"), 0f)
+        glUniform1f(glGetUniformLocation(program, "uAlpha"), 1f)
+        glUniform1f(glGetUniformLocation(program, "uClipOn"), 0f)
+        glUniform1f(glGetUniformLocation(program, "uVolOn"), 0f)
+        glUniform3f(glGetUniformLocation(program, "uColor"), 0.95f, 0.55f, 0.15f) // shortcut: Orca paints the filament colour
+        glEnableVertexAttribArray(0); glEnableVertexAttribArray(1); glDisableVertexAttribArray(2)
+        for (k in 0 until sizes.size / 2) {
+            val w = sizes[2 * k].coerceIn(1, 1024); val h = sizes[2 * k + 1].coerceIn(1, 1024)
+            glBindRenderbuffer(GL_RENDERBUFFER, ids[1]); glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, w, h)
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, ids[1])
+            glBindRenderbuffer(GL_RENDERBUFFER, ids[2]); glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h)
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, ids[2])
+            glViewport(0, 0, w, h)
+            glClearColor(0f, 0f, 0f, 0f)
+            glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
+            Matrix.perspectiveM(proj, 0, fov, w.toFloat() / h, dist / 20f, dist * 3f)
+            Matrix.multiplyMM(vp, 0, proj, 0, view, 0)
+            // Zoom to the objects' projected box, scaling and shifting in clip space with a 5 % margin.
+            // shortcut: Camera::zoom_to_volumes fits the convex hulls, tighter for objects that do not fill their box.
+            var x0 = 1e9f; var x1 = -1e9f; var y0 = 1e9f; var y1 = -1e9f
+            val p = FloatArray(4)
+            for (corner in 0 until 8) {
+                val v = floatArrayOf(if (corner and 1 != 0) hi[0] else lo[0], if (corner and 2 != 0) hi[1] else lo[1], if (corner and 4 != 0) hi[2] else lo[2], 1f)
+                Matrix.multiplyMV(p, 0, vp, 0, v, 0)
+                x0 = minOf(x0, p[0] / p[3]); x1 = maxOf(x1, p[0] / p[3]); y0 = minOf(y0, p[1] / p[3]); y1 = maxOf(y1, p[1] / p[3])
+            }
+            val zoom = 0.95f * 2f / maxOf(x1 - x0, y1 - y0, 1e-3f)
+            val fit = floatArrayOf(zoom, 0f, 0f, 0f, 0f, zoom, 0f, 0f, 0f, 0f, 1f, 0f, -zoom * (x0 + x1) / 2, -zoom * (y0 + y1) / 2, 0f, 1f)
+            Matrix.multiplyMM(mvp, 0, fit, 0, vp, 0)
+            mvp.copyInto(vp)
+            for ((vbo, count, state) in items) {
+                Matrix.multiplyMM(mvp, 0, vp, 0, state, 0)
+                glUniformMatrix4fv(glGetUniformLocation(program, "uMvp"), 1, false, mvp, 0)
+                glUniformMatrix4fv(glGetUniformLocation(program, "uModel"), 1, false, state, 0)
+                glBindBuffer(GL_ARRAY_BUFFER, vbo)
+                glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
+                glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
+                glDrawArrays(GL_TRIANGLES, 0, count)
+            }
+            val px = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
+            glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px)
+            out += ByteArray(w * h * 4).also { px.get(it) }
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, 0)
+        glDeleteRenderbuffers(2, ids, 1); glDeleteFramebuffers(1, ids, 0)
+        glViewport(0, 0, width, height)
+        return out
+    }
+
     /** Called on the GL thread at each frame, for overlays that follow the camera (labels on the model). */
     @Volatile var onFrame: (() -> Unit)? = null
 

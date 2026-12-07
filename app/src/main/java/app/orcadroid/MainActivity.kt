@@ -563,6 +563,20 @@ class MainActivity : ComponentActivity() {
     private val canSlice get() = !busy && presetNames[Native.PRINTER] != null && scene.objectCount > 0
     private val canSend get() = !busy && slicedRevision == scene.revision
 
+    /**
+     * The printer's G-code thumbnails, rendered on the GL thread before slicing (Orca renders them when the export asks).
+     * Without a render (no GL thread running), the G-code has none.
+     */
+    private suspend fun renderThumbnails() {
+        val sizes = runCatching { Native.thumbnailSizes() }.getOrDefault(IntArray(0))
+        val images = if (sizes.isEmpty()) emptyList() else {
+            val done = kotlinx.coroutines.CompletableDeferred<List<ByteArray>>()
+            view.queueEvent { done.complete(runCatching { scene.renderer.renderThumbnails(sizes) }.getOrDefault(emptyList())) }
+            kotlinx.coroutines.withTimeoutOrNull(5000) { done.await() } ?: emptyList()
+        }
+        Native.setThumbnails(sizes, images.toTypedArray())
+    }
+
     private fun slice() {
         if (!canSlice) return
         busy = true
@@ -577,6 +591,7 @@ class MainActivity : ComponentActivity() {
         }
         SliceService.start(this)
         lifecycleScope.launch {
+            renderThumbnails()
             val poll = launch {
                 var shown = -1
                 while (isActive) {
