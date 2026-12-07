@@ -610,6 +610,8 @@ class MainActivity : ComponentActivity() {
                 RailButton("instance_remove", "Remove instance", enabled = sel) { scene.changeInstances(add = false) }
                 RailButton("split_objects", "Split to objects", enabled = sel) { scene.splitSelected(toParts = false)?.let { status = it } }
                 RailButton("split_parts", "Split to parts", enabled = sel) { scene.splitSelected(toParts = true)?.let { status = it } }
+                RailButton("toolbar_variable_layer_height", "Variable layer height", selected = scene.selected >= 0 && scene.gizmo == GIZMO_LAYERS,
+                    enabled = sel) { scene.showGizmo(GIZMO_LAYERS); toolCardOpen = true; toolTab = true }
                 androidx.compose.material3.HorizontalDivider(Modifier.width(34.dp).padding(vertical = 4.dp))
                 tools.forEach { t ->
                     RailButton(t.icon, t.label, selected = scene.selected >= 0 && scene.gizmo == t.gizmo, enabled = scene.selected >= 0) {
@@ -665,7 +667,7 @@ class MainActivity : ComponentActivity() {
             Column {
                 Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     // Two tabs: the object (left) and the rail's tool (right); tapping one opens the card on it.
-                    val toolLabel = tools.firstOrNull { it.gizmo == scene.gizmo }?.label ?: "Move"
+                    val toolLabel = if (scene.gizmo == GIZMO_LAYERS) "Layer height" else tools.firstOrNull { it.gizmo == scene.gizmo }?.label ?: "Move"
                     PillTabs(listOf("Object", toolLabel), if (toolTab) 1 else 0, small = true) { i ->
                         val tool = i == 1
                         if (tool == toolTab) toolCardOpen = !open else { toolTab = tool; toolCardOpen = true }
@@ -692,6 +694,7 @@ class MainActivity : ComponentActivity() {
         GIZMO_TEXT -> TextPanel(scene)
         GIZMO_SVG -> SvgPanel(scene)
         GIZMO_BRIM -> BrimEarsPanel(scene)
+        GIZMO_LAYERS -> LayersPanel(scene)
         GIZMO_FLATTEN -> Column(Modifier.padding(8.dp)) {
             // Redrawn after each change: laying a face moves the others.
             androidx.compose.runtime.LaunchedEffect(scene.selected, scene.revision) { scene.showFlattenPlanes() }

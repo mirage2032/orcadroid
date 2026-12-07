@@ -30,6 +30,7 @@
 #include "libslic3r/GCode/Thumbnails.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/AppConfig.hpp"
+#include "libslic3r/Slicing.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Utils.hpp"
 
@@ -2992,6 +2993,46 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_fillBed(JNIEnv *env, jclass, ji
         throw_java(env, e.what());
         return 0;
     }
+}
+
+// Orca's Variable layer height panel (GLCanvas3D::LayersEditing): action 0 Reset, 1 Adaptive (quality 0..1, Orca's
+// "Quality / Speed"), 2 Smooth (radius 1..10, keep min), -1 only read. Returns the profile as z, height pairs (the
+// object's own, or the even default when it has none). One undo step per change.
+// shortcut: no brush on a height bar (Orca's mouse editing); shrinkage compensation is taken as none.
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_layerProfile(JNIEnv *env, jclass, jint obj, jint action, jfloat quality,
+                                                                     jint radius, jboolean keepMin)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (obj < 0 || size_t(obj) >= g_model.objects.size()) {
+        throw_java(env, "Bad object index");
+        return nullptr;
+    }
+    ModelObject &mo = *g_model.objects[obj];
+    std::vector<double> profile;
+    try {
+        const SlicingParameters sp = PrintObject::slicing_parameters(current_config(), mo, float(mo.max_z()), Vec3d::Ones());
+        if (action >= 0)
+            push_undo();
+        if (action == 0)
+            mo.layer_height_profile.clear();
+        else if (action == 1)
+            mo.layer_height_profile.set(layer_height_profile_adaptive(sp, mo, std::clamp(quality, 0.f, 1.f)));
+        else if (action == 2) {
+            std::vector<double> current = mo.layer_height_profile.get();
+            PrintObject::update_layer_height_profile(mo, sp, current);
+            mo.layer_height_profile.set(smooth_height_profile(current, sp,
+                HeightProfileSmoothingParams(unsigned(std::clamp(int(radius), 1, 10)), keepMin)));
+        }
+        profile = mo.layer_height_profile.get();
+        PrintObject::update_layer_height_profile(mo, sp, profile);
+    } catch (const std::exception &e) {
+        throw_java(env, e.what());
+        return nullptr;
+    }
+    std::vector<float> out(profile.begin(), profile.end());
+    jfloatArray arr = env->NewFloatArray(jsize(out.size()));
+    env->SetFloatArrayRegion(arr, 0, jsize(out.size()), out.data());
+    return arr;
 }
 
 // Arranges every object on the bed, as Orca's Arrange (A) with its default settings: auto spacing,

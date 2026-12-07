@@ -659,6 +659,8 @@ const val GIZMO_TEXT = 7
 const val GIZMO_SVG = 8
 const val GIZMO_BRIM = 9
 const val GIZMO_FLATTEN = 10
+/** Orca's Variable layer height (a main toolbar mode there, not a gizmo): no handles on the model. */
+const val GIZMO_LAYERS = 11
 
 /** Orca's emboss style as the text tool edits it; defaults are Orca's (10 mm text, 1 mm deep, a part, centred). */
 data class TextSpec(val text: String = "Text", val font: String = defaultFont(), val size: Float = 10f, val depth: Float = 1f,
