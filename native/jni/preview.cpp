@@ -33,6 +33,7 @@ std::unique_ptr<libvgcode::Viewer> g_viewer;
 // Last slice, kept to rebuild the preview after the GL context is recreated.
 std::shared_ptr<Slic3r::GCodeProcessorResult> g_result;
 std::vector<std::string> g_colors;
+std::vector<Slic3r::CustomGCode::Item> g_ticks; // the plate's layer G-codes now, see repaint_filament_changes()
 bool g_pending = false;   // g_result not yet loaded into g_viewer
 bool g_loaded = false;    // g_viewer holds data
 int g_pending_move = -1;  // the moves slider's latest value, applied by the next frame (-1: none)
@@ -44,7 +45,42 @@ std::vector<float> g_layer_z; // per layer, refreshed on each load
 
 void throw_java(JNIEnv *env, const std::string &msg) { env->ThrowNew(env->FindClass("java/lang/RuntimeException"), msg.c_str()); }
 
-int g_default_multi = -1; // the default colour scheme last applied: 1 by filament, 0 by line type
+// The filament each layer prints with after the filament changes (ToolChange items) in [ticks] at [z]: the last change at
+// or below it (0-based), or -1 below the first.
+int filament_at(const std::vector<Slic3r::CustomGCode::Item> &ticks, float z)
+{
+    int filament = -1;
+    for (const Slic3r::CustomGCode::Item &t : ticks)
+        if (t.type == Slic3r::CustomGCode::ToolChange && t.print_z <= z + 1e-4)
+            filament = t.extruder - 1;
+    return filament;
+}
+
+// A filament change added or removed on the layer slider since the slice is drawn before the plate is sliced again (Orca
+// waits for the new G-code): the moves of each layer whose filament now differs from the sliced one take the new
+// filament, in the filament schemes. shortcut: a layer that no change covers any more takes the first extrusion's
+// filament (an object on another filament is drawn in it), and the purges, the wipe tower and the legend's weights stay
+// as sliced until then.
+void repaint_filament_changes(std::vector<libvgcode::PathVertex> &vertices)
+{
+    const auto &sliced = g_result->custom_gcode_per_print_z;
+    if (g_ticks == sliced)
+        return;
+    uint8_t base = 0;
+    for (const libvgcode::PathVertex &v : vertices)
+        if (v.is_extrusion()) { base = v.extruder_id; break; }
+    const size_t colours = std::max<size_t>(g_colors.size(), 1);
+    float z = -1.f;
+    int now = -1, was = -1;
+    for (libvgcode::PathVertex &v : vertices) {
+        if (v.position[2] != z) { z = v.position[2]; now = filament_at(g_ticks, z); was = filament_at(sliced, z); }
+        if (now == was)
+            continue;
+        const uint8_t f = uint8_t(std::min<size_t>(now >= 0 ? size_t(now) : base, colours - 1));
+        v.extruder_id = f;
+        v.color_id = f;
+    }
+}
 
 // GL thread, g_preview_mutex held.
 void ensure_loaded()
@@ -53,7 +89,9 @@ void ensure_loaded()
         g_viewer = std::make_unique<libvgcode::Viewer>();
         const char *version = reinterpret_cast<const char *>(glGetString(GL_VERSION));
         g_viewer->init(version != nullptr ? version : "OpenGL ES 3.0");
-        g_viewer->set_view_type(libvgcode::EViewType::FeatureType);
+        // By filament, in the filaments' own colours, also with one filament (OrcaDroid's choice: Orca's "auto" default
+        // shows one filament by line type); the scheme picked by hand stays from one slice to the next.
+        g_viewer->set_view_type(libvgcode::EViewType::ColorPrint);
         // Orca's AppConfig defaults: the moves slider scrubs the top layer only (seq_top_layer_only = 1),
         // lower layers stay fully shown and undimmed (preview_dim_previous_layers = 0).
         if (!g_viewer->is_top_layer_only_view_range())
@@ -70,15 +108,10 @@ void ensure_loaded()
         const size_t old_count = g_loaded ? g_viewer->get_layers_count() : 0;
         const auto old_range = g_loaded ? g_viewer->get_layers_view_range() : libvgcode::Interval{0, 0};
         g_viewer->reset();
-        g_viewer->load(libvgcode::convert(*g_result, g_colors, g_colors, *g_viewer));
+        libvgcode::GCodeInputData input = libvgcode::convert(*g_result, g_colors, g_colors, *g_viewer);
+        repaint_filament_changes(input.vertices);
+        g_viewer->load(std::move(input));
         g_loaded = true;
-        // GCodeViewer::apply_default_view_type with Orca's default preference ("auto"): colour by filament when the
-        // G-code uses more than one, by line type otherwise; only when that changes, so a scheme picked by hand stays.
-        const bool multi = g_viewer->get_used_extruders_count() > 1;
-        if (g_default_multi != int(multi)) {
-            g_default_multi = int(multi);
-            g_viewer->set_view_type(multi ? libvgcode::EViewType::ColorPrint : libvgcode::EViewType::FeatureType);
-        }
         std::vector<float> zs(g_viewer->get_layers_count());
         for (size_t i = 0; i < zs.size(); ++i)
             zs[i] = g_viewer->get_layer_z(i);
@@ -124,11 +157,13 @@ double total_grams()
 }
 } // namespace
 
-void preview_set_result(std::shared_ptr<Slic3r::GCodeProcessorResult> result, std::vector<std::string> filament_colors)
+void preview_set_result(std::shared_ptr<Slic3r::GCodeProcessorResult> result, std::vector<std::string> filament_colors,
+                        std::vector<Slic3r::CustomGCode::Item> ticks)
 {
     std::lock_guard<std::mutex> lock(g_preview_mutex);
     g_result = std::move(result);
     g_colors = std::move(filament_colors);
+    g_ticks = ticks.empty() && g_result ? g_result->custom_gcode_per_print_z : std::move(ticks);
     g_pending = true;
     g_pending_move = -1;
 }
