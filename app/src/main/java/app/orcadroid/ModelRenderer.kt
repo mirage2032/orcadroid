@@ -491,6 +491,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
     @Volatile var wipeTower: FloatArray? = null
     /** Drawn in the selection colour while it is dragged. */
     @Volatile var wipeTowerActive = false
+    /** The other plates' prime towers, drawn only (Orca shows one on each plate holding objects). */
+    @Volatile var otherWipeTowers: List<FloatArray> = emptyList()
 
     /** Whether the screen point is over the prime tower (ray against its box). */
     fun wipeTowerAt(px: Float, py: Float): Boolean {
@@ -885,11 +887,11 @@ class ModelRenderer : GLSurfaceView.Renderer {
         }
 
         // The prime tower as a box on the plate, as Orca shows it in Prepare (draggable).
-        wipeTower?.let { t ->
+        (otherWipeTowers.map { it to false } + listOfNotNull(wipeTower?.let { it to wipeTowerActive })).forEach { (t, active) ->
             val m = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
             Matrix.translateM(m, 0, t[0] + t[2] / 2, t[1] + t[3] / 2, t[4] / 2)
             Matrix.scaleM(m, 0, t[2], t[3], t[4])
-            if (wipeTowerActive) g.color(SELECTED[0], SELECTED[1], SELECTED[2]) else g.color(0.6f, 0.66f, 0.74f)
+            if (active) g.color(SELECTED[0], SELECTED[1], SELECTED[2]) else g.color(0.6f, 0.66f, 0.74f)
             g.model(view, m)
             glBindBuffer(GL_ARRAY_BUFFER, cubeVbo)
             glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)

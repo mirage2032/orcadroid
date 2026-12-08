@@ -484,8 +484,9 @@ object Native {
      * Orca's Import Configs: user presets from .json / .zip / .orca_* files, loading the makers their parents come from.
      * One line per preset: "1\tname" imported, "0\tname\treason" skipped; a last "2\tcount" for settings substituted.
      */
-    /** The current plate's prime tower: x, y (front-left corner), width, depth, height in world mm; empty when none. */
-    @JvmStatic external fun wipeTower(): FloatArray
+    /** The prime towers of the plates holding objects: plate, x, y (front-left corner), width, depth, height in world
+     *  mm each; empty when none. */
+    @JvmStatic external fun wipeTowers(): FloatArray
 
     /** Orca's prime tower drag: the current plate's tower to world (x, y), its front-left corner, kept on the bed. */
     @JvmStatic external fun setWipeTower(x: Float, y: Float)

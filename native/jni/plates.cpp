@@ -301,18 +301,30 @@ bool has_wipe_tower(const DynamicPrintConfig &config)
     return g_bundle && g_bundle->filament_presets.size() > 1 && config.has("enable_prime_tower") && config.opt_bool("enable_prime_tower");
 }
 
-// The current plate's prime tower in world mm: x, y (front-left corner), width, depth, height; empty when none.
-JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_wipeTower(JNIEnv *env, jclass)
+// The prime towers in world mm, as GLCanvas3D::reload_scene shows them: one per plate holding objects, each
+// plate index, x, y (front-left corner), width, depth, height; empty when the settings print none.
+// shortcut: by-object plates get one too (Orca only for a single printable instance there).
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_wipeTowers(JNIEnv *env, jclass)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     std::vector<float> out;
     if (g_bundle) {
-        DynamicPrintConfig config = current_config();
-        config.apply(g_plates[g_current_plate].config);
-        if (has_wipe_tower(config)) {
-            const TowerBox b = wipe_tower_box(config, g_current_plate);
-            const Vec2d o = plate_origin(bed_box(), g_current_plate);
-            out = {float(b.x + o.x()), float(b.y + o.y()), float(b.w), float(b.d), float(std::max(b.h, 1.))};
+        const BoundingBoxf bed = bed_box();
+        const DynamicPrintConfig base = current_config();
+        for (int p = 0; p < plate_count(); ++p) {
+            DynamicPrintConfig config = base;
+            config.apply(g_plates[p].config);
+            if (!has_wipe_tower(config))
+                continue;
+            bool used = false;
+            for (const ModelObject *mo : g_model.objects)
+                for (size_t i = 0; i < mo->instances.size() && !used; ++i)
+                    used = plate_of(bed, *mo, i) == p;
+            if (!used)
+                continue;
+            const TowerBox b = wipe_tower_box(config, p);
+            const Vec2d o = plate_origin(bed, p);
+            out.insert(out.end(), {float(p), float(b.x + o.x()), float(b.y + o.y()), float(b.w), float(b.d), float(std::max(b.h, 1.))});
         }
     }
     jfloatArray arr = env->NewFloatArray(jsize(out.size()));
