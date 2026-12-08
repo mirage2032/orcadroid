@@ -231,7 +231,7 @@ class MainActivity : ComponentActivity() {
             // The process outlived the screen (Back, rotation…): show the plate the native side still holds.
             if (Native.objectCount() > 0 && scene.objectCount == 0) scene.reload()
             else if (ok && backupFile.exists() && intent.getStringExtra("model") == null && intent.action != Intent.ACTION_VIEW) restoreQuestion = true
-            if (ok && scene.objectCount == 0)
+            if (ok && scene.objectCount == 0 && !gcodeOnly)
                 status = if (presetNames[Native.PRINTER] == null) "Pick a printer, then open a model." else "Open an STL, OBJ or 3MF file."
             busy = false
         }
@@ -252,8 +252,10 @@ class MainActivity : ComponentActivity() {
     /** "Open with OrcaDroid" from a file manager, browser download or chat app. */
     private fun handleViewIntent(intent: Intent?) {
         val uri = intent?.data?.takeIf { intent.action == Intent.ACTION_VIEW } ?: return
+        // A G-code file opens in the preview, as Orca's load_files sends .gcode to load_gcode.
+        val gcode = contentResolver.getType(uri).orEmpty().contains("gcode") || displayName(uri).orEmpty().endsWith(".gcode", ignoreCase = true)
         // Into Recent projects when the sending app lets the permission last (most file managers do not: then skipped).
-        confirmClose { recent.remember(uri); load { copyToCache(uri) } }
+        confirmClose { if (gcode) loadGcodeFile(uri) else { recent.remember(uri); load { copyToCache(uri) } } }
     }
 
     override fun onResume() { super.onResume(); view.onResume() }
@@ -295,9 +297,10 @@ class MainActivity : ComponentActivity() {
 
     /** Orca's Open G-code (Plater::load_gcode): a new project whose plate 1 previews the file; Save and Send use it as is. */
     private fun loadGcodeFile(uri: Uri) {
-        busy = true
-        newProject()
         lifecycleScope.launch {
+            startup.join() // "Open with" at launch: after the profiles, whose status would replace this one
+            busy = true
+            newProject()
             val name = displayName(uri) ?: "file.gcode"
             val summary = withContext(Dispatchers.IO) {
                 runCatching {
