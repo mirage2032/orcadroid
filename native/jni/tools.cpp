@@ -285,10 +285,6 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_addVolume(JNIEnv *env, jclass, 
     return jint(it - mo.volumes.begin());
 }
 
-// Orca's Cut tool, cut by plane (GLGizmoCut3D::perform_cut without connectors or grooves): the plane goes through
-// world point c, tilted by rx, ry (radians, Orca's rotation convention) from horizontal. flags: bit 0 keep upper,
-// 1 keep lower, 2 cut to parts, 3 place upper on cut, 4 place lower on cut, 5 flip upper, 6 flip lower.
-// The pieces replace the object at the end of the list; returns how many there are.
 // GLGizmoCut3D's update_object_cut_id (a free function in the gizmo file, copied): the pieces of a full cut stay
 // linked as one cut object, counting dowels as pieces.
 static void update_object_cut_id(CutObjectBase &cut_id, ModelObjectCutAttributes attributes, const int dowels_count)
@@ -346,13 +342,13 @@ static int apply_connectors(ModelObject &mo, const Vec3d &cut_normal)
 }
 
 /*
- * Orca's cut (GLGizmoCut3D::perform_cut) by the plane through world point c, tilted rx, ry. flags: CUT_* bits.
+ * Orca's cut (GLGizmoCut3D::perform_cut) by the plane through world point c, turned rx, ry, rz. flags: CUT_* bits.
  * connectors: world x, y, z per connector on the plane; conn = size, depth, size tolerance, depth tolerance (mm, as the
  * gizmo's fields), rotation degrees; kind = type, style, shape (Orca's enums). groove (tongue and groove mode, else
  * empty) = depth, width, flap angle°, groove angle°, count, gap. Returns the number of resulting objects.
  */
 JNIEXPORT jint JNICALL Java_app_orcadroid_Native_cutObject(JNIEnv *env, jclass, jint obj, jfloat cx, jfloat cy, jfloat cz,
-                                                           jfloat rx, jfloat ry, jint flags, jfloatArray jconnectors,
+                                                           jfloat rx, jfloat ry, jfloat rz, jint flags, jfloatArray jconnectors,
                                                            jfloatArray jconn, jintArray jkind, jfloatArray jgroove)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -372,7 +368,7 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_cutObject(JNIEnv *env, jclass, 
         push_undo();
         ModelObject *mo = g_model.objects[obj];
         const Vec3d offset = mo->instances.front()->get_offset();
-        const Transform3d rotation = Geometry::rotation_transform(Vec3d(rx, ry, 0.));
+        const Transform3d rotation = Geometry::rotation_transform(Vec3d(rx, ry, rz));
         // Orca's connectors are in instance coordinates without the offset, like the cut matrix.
         for (size_t i = 0; has_connectors && i + 2 < connectors.size(); i += 3)
             mo->cut_connectors.emplace_back(Vec3d(connectors[i], connectors[i + 1], connectors[i + 2]) - offset, rotation,
@@ -424,7 +420,7 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_cutObject(JNIEnv *env, jclass, 
 // (cutObject's plane and groove arguments, both halves kept as they are). Returns [upper float count, upper triangles...,
 // lower triangles...], each vertex x y z nx ny nz in obj's object coordinates (before its instance transformation).
 JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_groovePreview(JNIEnv *env, jclass, jint obj, jfloat cx, jfloat cy, jfloat cz,
-                                                                     jfloat rx, jfloat ry, jfloatArray jgroove)
+                                                                     jfloat rx, jfloat ry, jfloat rz, jfloatArray jgroove)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     std::vector<float> out{0.f};
@@ -437,7 +433,7 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_groovePreview(JNIEnv *en
         ModelObject *mo = scratch.add_object(*g_model.objects[obj]);
         const Transform3d to_object = mo->instances.front()->get_matrix().inverse();
         const Vec3d offset = mo->instances.front()->get_offset();
-        const Transform3d rotation = Geometry::rotation_transform(Vec3d(rx, ry, 0.));
+        const Transform3d rotation = Geometry::rotation_transform(Vec3d(rx, ry, rz));
         const Vec3d normal = rotation * Vec3d::UnitZ();
         using A = ModelObjectCutAttribute;
         Cut cut(mo, 0, Geometry::translation_transform(Vec3d(cx, cy, cz) - offset) * rotation, A::KeepUpper | A::KeepLower);
@@ -476,17 +472,17 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_groovePreview(JNIEnv *en
     return arr;
 }
 
-// The world point where the ray meets the cut plane (through c, tilted rx, ry), if it lies inside obj's cross-section
+// The world point where the ray meets the cut plane (through c, turned rx, ry, rz), if it lies inside obj's cross-section
 // there (Orca ignores clicks outside the cut contours); else empty.
 JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_cutPlanePoint(JNIEnv *env, jclass, jint obj, jfloat cx, jfloat cy,
-                                                                     jfloat cz, jfloat rx, jfloat ry, jfloat ox, jfloat oy,
+                                                                     jfloat cz, jfloat rx, jfloat ry, jfloat rz, jfloat ox, jfloat oy,
                                                                      jfloat oz, jfloat dx, jfloat dy, jfloat dz)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     jfloatArray none = env->NewFloatArray(0);
     if (obj < 0 || size_t(obj) >= g_model.objects.size() || g_model.objects[obj]->instances.empty())
         return none;
-    const Transform3d rot = Geometry::rotation_transform(Vec3d(rx, ry, 0.));
+    const Transform3d rot = Geometry::rotation_transform(Vec3d(rx, ry, rz));
     const Vec3d n = rot * Vec3d::UnitZ(), c(cx, cy, cz), o(ox, oy, oz), d(dx, dy, dz);
     const double den = n.dot(d);
     if (std::abs(den) < 1e-9)

@@ -88,6 +88,14 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
     @Volatile var measureHover: FloatArray? = null
     /** On-screen radius of those rings, in pixels. */
     @Volatile var markerPx = 30f
+    /** Pixels per dp (the screen's density): Orca's gizmo sizes are in desktop pixels, here in dp. */
+    @Volatile var dp = 1f
+    /** The cut gizmo's dovetail grabbers: 0 none (planar cut), 1 turn about the normal and slide along X, 2 also along Y. */
+    @Volatile var cutDovetail = 0
+    /** While a rotate ring is dragged: how far it has turned (radians), which moves its grabber round, as in Orca. */
+    @Volatile var gizmoAngle = 0f
+    /** The angle dial a rotation drag shows (Orca's scale, snap marks and reference radius); null when none. */
+    @Volatile var dial: Dial? = null
     /** Printable height (printable_height): with the plate areas, the box outside of which objects are drawn darker. */
     @Volatile var printHeight = 0f
     private var volumes: List<FloatArray?> = emptyList()
@@ -145,8 +153,6 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
     /** Every plate's area (min x, min y, max x, max y) and the current plate's index. */
     private var plates = listOf(floatArrayOf(0f, 0f, 200f, 200f))
     private var currentPlate = 0
-    private var arrowVbo = 0
-    private var arrowVertices = 0
     private var ringVbo = 0
     private var ringVertices = 0
     private var cubeVbo = 0
@@ -211,8 +217,109 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
     /** Arrow length in mm: a constant fraction of the view, so the gizmo keeps its on-screen size. */
     fun arrowLength() = distance * 0.15f
 
-    /** Rotate-gizmo ring radius in mm. */
-    fun ringRadius() = arrowLength() * 0.9f
+    /** Millimetres one dp covers at world point [p] (Orca's grabbers keep a fixed size on screen). */
+    fun mmPerDp(p: FloatArray): Float {
+        val e = eye()
+        val d = kotlin.math.sqrt((0..2).sumOf { ((e[it] - p[it]) * (e[it] - p[it])).toDouble() }).toFloat()
+        return dp * 2f * kotlin.math.tan(Math.toRadians(FOV_Y / 2.0)).toFloat() / height * d
+    }
+
+    /** GLGizmoRotate's ring radius: 5 mm past the selection's bounding sphere (here its box's half diagonal). */
+    fun ringRadius(): Float = groupBox()?.let { b ->
+        5f + 0.5f * kotlin.math.sqrt((0..2).sumOf { ((b[3 + it] - b[it]) * (b[3 + it] - b[it])).toDouble() }).toFloat()
+    } ?: arrowLength()
+
+    /** A grabber of the move, rotate or scale gizmo: the [axis] it works on (0..2, or UNIFORM), where it is, and the
+     *  [pivot] it acts about (the box centre). */
+    class Grabber(val axis: Int, val pos: FloatArray, val pivot: FloatArray)
+
+    /** The rotate rings' own frames (GLGizmoRotate::local_transform): the grabber's rest direction u, then v, with u x v
+     *  along the ring's axis, so angles from u towards v turn about the axis. */
+    private val ringFrames = arrayOf(
+        floatArrayOf(0f, -1f, 0f) to floatArrayOf(0f, 0f, -1f),
+        floatArrayOf(0f, 0f, 1f) to floatArrayOf(1f, 0f, 0f),
+        floatArrayOf(1f, 0f, 0f) to floatArrayOf(0f, 1f, 0f))
+
+    /** The selection's grabbers, in Orca's places: GLGizmoMove3D one per world axis 20 dp past the box's side;
+     *  GLGizmoRotate3D one per ring at 1.15 its radius (the dragged ring's turned by [gizmoAngle]); GLGizmoScale3D on the
+     *  object's own box: both sides of X and Y at the bottom, Z on top, the four bottom corners (uniform). */
+    fun grabbers(): List<Grabber> {
+        val b = groupBox() ?: return emptyList()
+        val c = FloatArray(3) { (b[it] + b[3 + it]) / 2 }
+        return when (gizmo) {
+            GIZMO_MOVE -> (0..2).map { k ->
+                Grabber(k, FloatArray(3) { c[it] + if (it == k) (b[3 + k] - b[k]) / 2 + 20 * mmPerDp(c) else 0f }, c)
+            }
+            GIZMO_ROTATE -> (0..2).map { k ->
+                val (u, v) = ringFrames[k]
+                val a = if (activeAxis == k) gizmoAngle else 0f
+                // While dragged the ring stays where the drag began (the box grows as the object turns).
+                val o = dial?.center ?: c
+                val r = 1.15f * (dial?.radius ?: ringRadius())
+                Grabber(k, FloatArray(3) { o[it] + r * (cos(a) * u[it] + sin(a) * v[it]) }, o)
+            }
+            GIZMO_SCALE -> {
+                // The object's own box and matrix; a group's world box.
+                val st = synchronized(lock) { if (group.isEmpty()) objs.getOrNull(selected)?.state else null }
+                val lo = st?.copyOfRange(31, 34) ?: b.copyOfRange(0, 3)
+                val hi = st?.copyOfRange(34, 37) ?: b.copyOfRange(3, 6)
+                fun world(x: Float, y: Float, z: Float): FloatArray {
+                    if (st == null) return floatArrayOf(x, y, z)
+                    return FloatArray(3) { st[it] * x + st[4 + it] * y + st[8 + it] * z + st[12 + it] }
+                }
+                val m = FloatArray(3) { (lo[it] + hi[it]) / 2 }
+                val pivot = world(m[0], m[1], m[2])
+                listOf(
+                    0 to floatArrayOf(lo[0], m[1], lo[2]), 0 to floatArrayOf(hi[0], m[1], lo[2]),
+                    1 to floatArrayOf(m[0], lo[1], lo[2]), 1 to floatArrayOf(m[0], hi[1], lo[2]),
+                    2 to floatArrayOf(m[0], m[1], hi[2]),
+                    UNIFORM to floatArrayOf(lo[0], lo[1], lo[2]), UNIFORM to floatArrayOf(hi[0], lo[1], lo[2]),
+                    UNIFORM to floatArrayOf(hi[0], hi[1], lo[2]), UNIFORM to floatArrayOf(lo[0], hi[1], lo[2]),
+                ).map { (k, p) -> Grabber(k, world(p[0], p[1], p[2]), pivot) }
+            }
+            else -> emptyList()
+        }
+    }
+
+    /** A rotation drag's dial: [center], its frame [u], [v] (turning from u towards v is positive), [radius] where its
+     *  scale is drawn, and the finger distances that snap the angle (Orca: to 45° in [coarse], 5° in [fine]). */
+    class Dial(val center: FloatArray, val u: FloatArray, val v: FloatArray, val radius: Float,
+               val coarse: ClosedFloatingPointRange<Float>, val fine: ClosedFloatingPointRange<Float>) {
+        /** The finger's point on the dial's plane: its angle from u and its distance from the centre; null edge-on. */
+        fun at(o: FloatArray, d: FloatArray): Pair<Float, Float>? {
+            val n = floatArrayOf(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+            fun dot(a: FloatArray, b: FloatArray) = a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+            val dn = dot(d, n)
+            if (kotlin.math.abs(dn) < 1e-6f) return null
+            val t = dot(FloatArray(3) { center[it] - o[it] }, n) / dn
+            val q = FloatArray(3) { o[it] + d[it] * t - center[it] }
+            val x = dot(q, u); val y = dot(q, v)
+            return kotlin.math.atan2(y, x) to kotlin.math.hypot(x, y)
+        }
+
+        /** [theta] snapped as GLGizmoRotate::on_dragging, by where the finger is ([distance] from the centre). */
+        fun snap(theta: Float, distance: Float): Float {
+            val step = when (distance) { in coarse -> 2 * Math.PI.toFloat() / 8; in fine -> 2 * Math.PI.toFloat() / 72; else -> return theta }
+            return step * kotlin.math.round(theta / step)
+        }
+    }
+
+    /** The dial of grabber [handle] of the current gizmo, as it stands now (taken when a drag starts). */
+    fun dialFor(handle: Int): Dial? {
+        if (gizmo == GIZMO_ROTATE && handle in 0..2) {
+            val b = groupBox() ?: return null
+            val (u, v) = ringFrames[handle]
+            val r = ringRadius()
+            return Dial(FloatArray(3) { (b[it] + b[3 + it]) / 2 }, u, v, r, r / 3..2 * r / 3, r..1.1f * r)
+        }
+        if (gizmo != GIZMO_CUT || handle !in listOf(CUT_ROTATE_X, CUT_ROTATE_Y, CUT_ROTATE_Z)) return null
+        val p = cutPlane ?: return null
+        val g = cutGrabbers(p)
+        val (u, v) = when (handle) { CUT_ROTATE_X -> g.y to g.n; CUT_ROTATE_Y -> g.n to g.x; else -> g.x to g.y }
+        // GLGizmoCut3D: the scale at m_grabber_radius (0.85 of the stalk), coarse snaps inside a third of it, fine near the stalk's length.
+        val r = 0.85f * g.length
+        return Dial(g.center, u, v, r, r / 3..2 * r / 3, 0.85f * g.length..1.15f * g.length)
+    }
 
     /** Camera position in world coordinates. */
     fun eye(): FloatArray = synchronized(lock) {
@@ -237,42 +344,41 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
         floatArrayOf(v[0] / n, v[1] / n, v[2] / n)
     }
 
-    /** Gizmo axis (0..2) whose arrow, ring or scale handle is within reach of a touch, or -1. For the cut gizmo, a touch
-     *  on the plane itself is its move handle too (GLGizmoCut3D's CutPlane), unless [cutPlaneMoves] is off. */
+    /** The grabber within reach of a touch, or -1: for move and rotate its axis (0..2), for scale its index in
+     *  grabbers(), for cut a CUT_* handle. For the cut gizmo, a touch on the plane itself is its move handle too
+     *  (GLGizmoCut3D's CutPlane), unless [cutPlaneMoves] is off. */
     fun axisAt(px: Float, py: Float, cutPlaneMoves: Boolean = true): Int {
-        val c = gizmoCenter() ?: return -1
-        val a = project(c)
         val reach = 0.05f * minOf(width, height) // finger-sized, ~70 px on a phone
-        var best = -1
-        var bestD = reach
-        for (axis in 0..(if (gizmo == GIZMO_SCALE) UNIFORM else 2)) {
-            if (gizmo == GIZMO_CUT) { // the stalk and its sphere slide the plane, the cone pairs turn it
-                val g = cutGrabbers(cutPlane ?: return -1)
-                val a0 = project(g.center); val top = project(g.top)
-                val d = when (axis) {
-                    CUT_MOVE -> segmentDistance(px, py, a0[0], a0[1], top[0], top[1])
-                    else -> g.cones(axis).minOf { (base, dir) -> project(FloatArray(3) { base[it] + dir[it] * g.size }).let { q -> kotlin.math.hypot(px - q[0], py - q[1]) } }
-                }
-                if (d < bestD) { bestD = d; best = axis }
-                continue
+        fun pointDistance(p: FloatArray) = project(p).let { q -> kotlin.math.hypot(px - q[0], py - q[1]) }
+        fun segment(a: FloatArray, b: FloatArray) = project(a).let { s -> project(b).let { e -> segmentDistance(px, py, s[0], s[1], e[0], e[1]) } }
+        val candidates: List<Pair<Int, Float>> = when (gizmo) {
+            GIZMO_CUT -> {
+                val p = cutPlane ?: return -1
+                cutGrabbers(p).handles().map { (h, segments) -> h to segments.minOf { (a, b) -> segment(a, b) } }
             }
-            val d = if (gizmo == GIZMO_ROTATE) {
-                // Distance to the ring's outline on screen.
-                val u = floatArrayOf(0f, 0f, 0f).also { it[(axis + 1) % 3] = ringRadius() }
-                val v = floatArrayOf(0f, 0f, 0f).also { it[(axis + 2) % 3] = ringRadius() }
-                val pts = (0..48).map { i ->
-                    val t = 2 * Math.PI * i / 48
-                    project(FloatArray(3) { k -> c[k] + u[k] * cos(t).toFloat() + v[k] * sin(t).toFloat() })
+            GIZMO_ROTATE -> {
+                val c = gizmoCenter() ?: return -1
+                val r = ringRadius()
+                grabbers().map { g ->
+                    // The ring's outline on screen, or its grabber.
+                    val (u, v) = ringFrames[g.axis]
+                    val pts = (0..48).map { i ->
+                        val t = 2 * Math.PI * i / 48
+                        project(FloatArray(3) { k -> c[k] + r * (u[k] * cos(t).toFloat() + v[k] * sin(t).toFloat()) })
+                    }
+                    g.axis to minOf(pts.zipWithNext { a, b -> segmentDistance(px, py, a[0], a[1], b[0], b[1]) }.min(), pointDistance(g.pos))
                 }
-                pts.zipWithNext { p, q -> segmentDistance(px, py, p[0], p[1], q[0], q[1]) }.min()
-            } else {
-                val dir = if (gizmo == GIZMO_SCALE) localAxis(axis) else floatArrayOf(0f, 0f, 0f).also { it[axis] = 1f }
-                val b = project(FloatArray(3) { c[it] + dir[it] * arrowLength() })
-                segmentDistance(px, py, a[0], a[1], b[0], b[1])
             }
-            if (d < bestD) { bestD = d; best = axis }
+            GIZMO_MOVE -> grabbers().map { g ->
+                // The connection line and the cone past it.
+                val tip = FloatArray(3) { g.pos[it] + if (it == g.axis) 24 * mmPerDp(g.pos) else 0f }
+                g.axis to segment(g.pivot, tip)
+            }
+            GIZMO_SCALE -> grabbers().mapIndexed { i, g -> i to pointDistance(g.pos) }
+            else -> emptyList()
         }
-        if (best < 0 && gizmo == GIZMO_CUT && cutPlaneMoves) {
+        candidates.filter { it.second < reach }.minByOrNull { it.second }?.let { return it.first }
+        if (gizmo == GIZMO_CUT && cutPlaneMoves) {
             // shortcut: the plane's inscribed circle (the square it is drawn as turns with the view's frame()).
             val p = cutPlane ?: return -1
             val (o, d) = ray(px, py)
@@ -283,7 +389,7 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
                 if (t > 0 && kotlin.math.sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]) <= cutPlaneSize() / 2) return CUT_MOVE
             }
         }
-        return best
+        return -1
     }
 
     /** The cut plane's drawn side: 1.3 times the selected object's largest extent. */
@@ -291,23 +397,48 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
         1.3f * maxOf(st[19] - st[16], st[20] - st[17], st[21] - st[18])
     } ?: arrowLength()
 
-    /** Where the cut gizmo's grabbers are: the plane's centre, the stalk's [top] ([length] along the normal) and the
-     *  grabbers' half size. */
-    class CutGrabbers(val center: FloatArray, val top: FloatArray, val x: FloatArray, val y: FloatArray, val length: Float, val size: Float) {
+    /** Where the cut gizmo's grabbers are (GLGizmoCut3D::render_cut_plane_grabbers): the plane's [center], its frame
+     *  [x], [y], [n] (normal), the stalk's [length] along the normal to its [top], the grabbers' half [size], and which
+     *  dovetail grabbers show ([dovetail], as cutDovetail). */
+    class CutGrabbers(val center: FloatArray, val x: FloatArray, val y: FloatArray, val n: FloatArray, val length: Float,
+                      val size: Float, val dovetail: Int) {
+        val top = at(n, length)
+        fun at(d: FloatArray, t: Float, from: FloatArray = center) = FloatArray(3) { from[it] + d[it] * t }
+
         /** The two cones of a tilt handle, as (base, outward direction): about X they point along the plane's Y, and back. */
         fun cones(handle: Int): List<Pair<FloatArray, FloatArray>> {
             val side = if (handle == CUT_ROTATE_X) y else x
-            return listOf(1f, -1f).map { k ->
-                FloatArray(3) { top[it] + k * 1.25f * size * side[it] } to FloatArray(3) { k * side[it] }
+            return listOf(1f, -1f).map { k -> at(side, k * 1.25f * size, top) to FloatArray(3) { k * side[it] } }
+        }
+
+        /** The dovetail's turning sphere, 1.75 stalks along -Y (3/4 the size of the others). */
+        val turn = at(y, -1.75f * length)
+        /** The dovetail's slide grabbers: a cube 3/4 of a stalk along the plane's X (or Y), and a cone past it. */
+        fun slide(d: FloatArray) = at(d, 0.75f * length)
+
+        /** Every grabber shown, as handle to the segments a touch is measured against. */
+        fun handles(): List<Pair<Int, List<Pair<FloatArray, FloatArray>>>> = buildList {
+            add(CUT_MOVE to listOf(center to at(n, length + size)))
+            for (h in listOf(CUT_ROTATE_X, CUT_ROTATE_Y))
+                add(h to cones(h).map { (base, dir) -> at(dir, 0.9f * size, base).let { it to it } })
+            if (dovetail > 0) {
+                add(CUT_ROTATE_Z to listOf(turn to turn))
+                add(CUT_MOVE_X to listOf(slide(x) to at(x, 0.75f * length + 2.8f * size)))
             }
+            if (dovetail > 1) add(CUT_MOVE_Y to listOf(slide(y) to at(y, 0.75f * length + 2.8f * size)))
         }
     }
 
-    // shortcut: sized from the view (constant on screen, finger-sized) where Orca sizes them from the object's box.
+    /** The grabbers of cut plane [p] (Renderer.cutPlane). Orca's sizes: the stalk half the object's bounding radius,
+     *  the grabbers 11 px. shortcut: the stalk is at least 50 dp long, so the grabbers stay apart for a finger. */
     fun cutGrabbers(p: FloatArray): CutGrabbers {
         val c = floatArrayOf(p[0], p[1], p[2])
-        val length = arrowLength()
-        return CutGrabbers(c, FloatArray(3) { c[it] + p[3 + it] * length }, p.copyOfRange(6, 9), p.copyOfRange(9, 12), length, 0.15f * length)
+        val radius = synchronized(lock) { objs.getOrNull(selected)?.state }?.let { st ->
+            0.5f * kotlin.math.sqrt((0..2).sumOf { ((st[19 + it] - st[16 + it]) * (st[19 + it] - st[16 + it])).toDouble() }).toFloat()
+        } ?: arrowLength()
+        val mm = mmPerDp(c)
+        return CutGrabbers(c, p.copyOfRange(6, 9), p.copyOfRange(9, 12), p.copyOfRange(3, 6), maxOf(0.5f * radius, 50 * mm),
+            11.2f * mm, cutDovetail)
     }
 
     fun count(): Int = synchronized(lock) { objs.size }
@@ -444,7 +575,6 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
             objs.forEach { it.vbo = 0; it.overlayVbo = 0 }
         }
         // Orca's handle shapes (Native.gizmoMesh), in unit frames.
-        arrowVbo = upload(Native.gizmoMesh(Native.SHAPE_ARROW).also { arrowVertices = it.size / 6 })
         ringVbo = upload(Native.gizmoMesh(Native.SHAPE_RING).also { ringVertices = it.size / 6 })
         cubeVbo = upload(Native.gizmoMesh(Native.SHAPE_CUBE).also { cubeVertices = it.size / 6 })
         sphereVbo = upload(Native.gizmoMesh(Native.SHAPE_SPHERE).also { sphereVertices = it.size / 6 })
@@ -740,7 +870,7 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
                 (if (previews.getOrElse(i) { false } || (i == selected && cutting != null && cutShape != null)) Native.PREPARE_OWN else 0)
         }
         val cut = cutting?.let { p -> floatArrayOf(p[3], p[4], p[5], p[0] * p[3] + p[1] * p[4] + p[2] * p[5]) }
-        val native = Native.prepareRender(view, proj, states, flags, cut)
+        val native = Native.prepareRender(view, proj, states, flags, cut, dark)
         fun own(i: Int) = !native || flags[i] and Native.PREPARE_OWN != 0
 
         // The app's own: Orca's gouraud shader with GLVolumeCollection::render's uniforms; the selected one highlighted.
@@ -914,21 +1044,57 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
             h.model(view, m)
             glDrawArrays(GL_TRIANGLES, 0, vertices)
         }
+        // GL_LINES in Orca's flat shader (its grabber connections, the dial): world points, one colour.
+        fun lines(points: FloatArray, rgb: FloatArray) {
+            val buf = ByteBuffer.allocateDirect(points.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().put(points)
+            buf.position(0)
+            flat.use(proj); flat.model(view, identity); flat.color(rgb[0], rgb[1], rgb[2])
+            glBindBuffer(GL_ARRAY_BUFFER, 0)
+            glDisableVertexAttribArray(1)
+            glVertexAttribPointer(0, 3, GL_FLOAT, false, 12, buf)
+            glLineWidth(1.5f * dp)
+            glDrawArrays(GL_LINES, 0, points.size / 3)
+            glEnableVertexAttribArray(1)
+            h.use(proj)
+        }
+        fun cube(p: FloatArray, sizeMm: Float, up: FloatArray = floatArrayOf(0f, 0f, 1f)) {
+            glBindBuffer(GL_ARRAY_BUFFER, cubeVbo); attribs()
+            draw(frame(p, up, sizeMm, sizeMm), cubeVertices)
+        }
+        fun cone(base: FloatArray, dir: FloatArray, length: Float, radius: Float) {
+            glBindBuffer(GL_ARRAY_BUFFER, coneVbo); attribs()
+            draw(frame(base, dir, length, radius), coneVertices)
+        }
+        val yellow = floatArrayOf(1f, 0.9f, 0.1f)
+        // The dragged rotation's dial (GLGizmoRotate render_scale, render_snap_radii, render_reference_radius): a circle,
+        // a tick every 5° (longer every 10°), the 45° snap marks inside, and the line it turns from.
+        dial?.let { d ->
+            val pts = ArrayList<Float>()
+            fun pt(r: Float, a: Double) = FloatArray(3) { d.center[it] + r * (cos(a).toFloat() * d.u[it] + sin(a).toFloat() * d.v[it]) }
+            fun seg(r1: Float, r2: Float, a: Double) { pts.addAll(pt(r1, a).asList()); pts.addAll(pt(r2, a).asList()) }
+            val r = d.radius
+            for (i in 0 until 64) { pts.addAll(pt(r, 2 * Math.PI * i / 64).asList()); pts.addAll(pt(r, 2 * Math.PI * (i + 1) / 64).asList()) }
+            for (i in 0 until 72) seg(r, r * (if (i % 2 == 0) 1.1f else 1.05f), 2 * Math.PI * i / 72)
+            for (i in 0 until 8) seg(r / 3, 2 * r / 3, 2 * Math.PI * i / 8)
+            seg(0f, r, 0.0)
+            lines(pts.toFloatArray(), floatArrayOf(1f, 1f, 1f))
+        }
         if (gizmo == GIZMO_ROTATE) {
-            // Rotate gizmo: a ring around each world axis.
-            glBindBuffer(GL_ARRAY_BUFFER, ringVbo); attribs()
-            val r = ringRadius()
-            for (axis in 0..2) {
+            // GLGizmoRotate3D: a ring around each world axis, a grey line out to its cube grabber. The dragged one alone.
+            val r = dial?.radius ?: ringRadius()
+            for (g in grabbers()) {
+                if (activeAxis >= 0 && activeAxis != g.axis) continue
+                val c = g.pivot
+                val (u, v) = ringFrames[g.axis]
                 val m = FloatArray(16)
                 Matrix.setIdentityM(m, 0)
-                Matrix.translateM(m, 0, c[0], c[1], c[2])
-                when (axis) { // the ring mesh lies around +Z
-                    0 -> Matrix.rotateM(m, 0, 90f, 0f, 1f, 0f)
-                    1 -> Matrix.rotateM(m, 0, -90f, 1f, 0f, 0f)
-                }
-                Matrix.scaleM(m, 0, r, r, r)
-                color(axis)
+                for (k in 0..2) { m[k] = u[k] * r; m[4 + k] = v[k] * r; m[8 + k] = (if (k == g.axis) 1f else 0f) * r; m[12 + k] = c[k] }
+                glBindBuffer(GL_ARRAY_BUFFER, ringVbo); attribs()
+                color(g.axis)
                 draw(m, ringVertices)
+                lines(c + g.pos, if (activeAxis == g.axis) yellow else floatArrayOf(0.6f, 0.6f, 0.6f))
+                color(g.axis)
+                cube(g.pos, 16 * mmPerDp(g.pos))
             }
             return
         }
@@ -1012,54 +1178,69 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
                     draw(frame(floatArrayOf(cc[4 * k], cc[4 * k + 1], cc[4 * k + 2]), floatArrayOf(p[3], p[4], p[5]), cc[4 * k + 3], cc[4 * k + 3]), ringVertices)
             }
             // GLGizmoCut3D::render_cut_plane_grabbers: a stalk along the normal with a sphere on top, and at the top a pair
-            // of cones for each tilt (red: about the plane's X axis, green: about its Y). The dragged one is highlighted
-            // and alone, as in Orca.
+            // of cones for each tilt (red: about the plane's X axis, green: about its Y); for a dovetail, a blue sphere
+            // to turn the plane about its normal and grabbers to slide it along its X (and Y). The dragged one is
+            // highlighted and alone, as in Orca.
             val g = cutGrabbers(p)
-            val n = floatArrayOf(p[3], p[4], p[5])
             fun shown(handle: Int) = activeAxis < 0 || activeAxis == handle
-            fun tint(handle: Int, rgb: FloatArray) = (if (activeAxis == handle) floatArrayOf(1f, 0.9f, 0.1f) else rgb).let { h.color(it[0], it[1], it[2]) }
+            fun tint(handle: Int, rgb: FloatArray) = (if (activeAxis == handle) yellow else rgb).let { h.color(it[0], it[1], it[2]) }
+            val grey = floatArrayOf(0.6f, 0.6f, 0.6f)
+            val planeColour = floatArrayOf(0.8f, 0.8f, 0.85f)
             if (shown(CUT_MOVE)) {
-                tint(CUT_MOVE, floatArrayOf(0.6f, 0.6f, 0.6f))
-                glBindBuffer(GL_ARRAY_BUFFER, cubeVbo); attribs()
-                draw(frame(FloatArray(3) { g.center[it] + n[it] * g.length / 2 }, n, g.length, g.size * 0.15f), cubeVertices)
+                lines(g.center + g.top, if (activeAxis == CUT_MOVE) yellow else grey)
+                tint(CUT_MOVE, grey)
                 glBindBuffer(GL_ARRAY_BUFFER, sphereVbo); attribs()
-                draw(frame(g.top, n, g.size, g.size), sphereVertices)
+                draw(frame(g.top, g.n, g.size, g.size), sphereVertices)
             }
-            glBindBuffer(GL_ARRAY_BUFFER, coneVbo); attribs()
             for (handle in listOf(CUT_ROTATE_X, CUT_ROTATE_Y)) {
                 if (!shown(handle)) continue
+                if (activeAxis == handle) lines(g.center + g.top, AXIS_COLORS[handle - 1])
                 tint(handle, AXIS_COLORS[handle - 1])
-                for ((base, dir) in g.cones(handle)) draw(frame(base, dir, 1.8f * g.size, 0.75f * g.size), coneVertices)
+                for ((base, dir) in g.cones(handle)) cone(base, dir, 1.8f * g.size, 0.75f * g.size)
+            }
+            if (g.dovetail > 0 && shown(CUT_ROTATE_Z)) {
+                val s = 0.75f * g.size
+                if (activeAxis == CUT_ROTATE_Z) {
+                    lines(g.center + g.turn, grey)
+                    tint(CUT_ROTATE_Z, AXIS_COLORS[2])
+                    for (k in listOf(1f, -1f)) cone(g.at(g.x, k * 1.25f * s, g.turn), FloatArray(3) { k * g.x[it] }, 1.8f * s, 0.75f * s)
+                }
+                tint(CUT_ROTATE_Z, if (activeAxis == CUT_ROTATE_Z) AXIS_COLORS[2] else planeColour)
+                glBindBuffer(GL_ARRAY_BUFFER, sphereVbo); attribs()
+                draw(frame(g.turn, g.n, s, s), sphereVertices)
+            }
+            for ((handle, d) in listOf(CUT_MOVE_X to g.x, CUT_MOVE_Y to g.y)) {
+                if (g.dovetail < (if (handle == CUT_MOVE_X) 1 else 2) || !shown(handle)) continue
+                val at = g.slide(d)
+                lines(g.center + at, grey)
+                tint(handle, if (activeAxis == handle) AXIS_COLORS[handle - CUT_MOVE_X] else planeColour)
+                cube(at, g.size, g.n)
+                cone(g.at(d, g.size, at), d, 1.8f * g.size, 0.5f * g.size)
             }
             return
         }
         if (gizmo == GIZMO_SCALE) {
-            // Scale gizmo: a stem and a cube handle along each of the object's own axes.
-            glBindBuffer(GL_ARRAY_BUFFER, cubeVbo); attribs()
-            val len = arrowLength()
-            // Plus Orca's uniform-scale corner handle (grey), on the diagonal of the three axes.
-            for (axis in 0..UNIFORM) {
-                val d = localAxis(axis)
-                color(axis)
-                draw(frame(FloatArray(3) { c[it] + d[it] * len / 2 }, d, len, len * 0.03f), cubeVertices)
-                draw(frame(FloatArray(3) { c[it] + d[it] * len }, d, len * 0.12f, len * 0.12f), cubeVertices)
+            // GLGizmoScale3D: cubes on the box (X and Y at both sides, Z on top, grey uniform ones at the bottom corners)
+            // and the bottom outline through the corners. The dragged one highlighted.
+            val gs = grabbers()
+            if (gs.size == 9) for ((a, b, k) in listOf(Triple(5, 6, 1), Triple(6, 7, 1), Triple(7, 8, 0), Triple(8, 5, 0)))
+                lines(gs[a].pos + gs[b].pos, AXIS_COLORS[k])
+            val up = localAxis(2)
+            gs.forEachIndexed { i, gr ->
+                val rgb = if (i == activeAxis) yellow else if (gr.axis == UNIFORM) floatArrayOf(0.75f, 0.75f, 0.75f) else AXIS_COLORS[gr.axis]
+                h.color(rgb[0], rgb[1], rgb[2])
+                cube(gr.pos, 16 * mmPerDp(gr.pos), up)
             }
             return
         }
         if (gizmo != GIZMO_MOVE) return // Simplify, Boolean: no handles, as in Orca
-        glBindBuffer(GL_ARRAY_BUFFER, arrowVbo); attribs()
-        val len = arrowLength()
-        val model = FloatArray(16)
-        for (axis in 0..2) {
-            Matrix.setIdentityM(model, 0)
-            Matrix.translateM(model, 0, c[0], c[1], c[2])
-            when (axis) { // the arrow mesh points along +Z
-                0 -> Matrix.rotateM(model, 0, 90f, 0f, 1f, 0f)
-                1 -> Matrix.rotateM(model, 0, -90f, 1f, 0f, 0f)
-            }
-            Matrix.scaleM(model, 0, len, len, len)
-            color(axis)
-            draw(model, arrowVertices)
+        // GLGizmoMove3D: a line from the centre to each axis's grabber, a cone (PosZ extension: 9 dp wide, 24 long).
+        for (g in grabbers()) {
+            val dir = floatArrayOf(0f, 0f, 0f).also { it[g.axis] = 1f }
+            lines(g.pivot + g.pos, if (activeAxis == g.axis) yellow else AXIS_COLORS[g.axis])
+            color(g.axis)
+            val mm = mmPerDp(g.pos)
+            cone(g.pos, dir, 24 * mm, 9 * mm)
         }
     }
 
@@ -1195,7 +1376,11 @@ void main() {
 
 /** The scale gizmo's uniform (corner) handle, after the X, Y, Z handles 0..2. */
 const val UNIFORM = 3
-/** The cut gizmo's handles: the stalk and sphere (slide the plane), the cones turning it about its X and Y axes. */
+/** The cut gizmo's handles: the stalk and sphere (slide the plane along its normal), the cones turning it about its X and Y axes. */
 const val CUT_MOVE = 0
 const val CUT_ROTATE_X = 1
 const val CUT_ROTATE_Y = 2
+/** Dovetail only: turn the plane about its normal, slide it along its own X or Y. */
+const val CUT_ROTATE_Z = 3
+const val CUT_MOVE_X = 4
+const val CUT_MOVE_Y = 5

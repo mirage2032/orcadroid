@@ -227,6 +227,7 @@ class MainActivity : ComponentActivity() {
         scene = Scene(renderer) { if (::view.isInitialized) view.requestRender() }
         scene.density = resources.displayMetrics.density
         renderer.markerPx = 10 * resources.displayMetrics.density
+        renderer.dp = resources.displayMetrics.density
         view = ModelView(this, scene)
         view.onEmptyLongPress = { x, y -> if (tab == TAB_PREPARE && !busy) emptyMenuAt = androidx.compose.ui.geometry.Offset(x, y) }
         renderer.onFrame = { runOnUiThread { scene.frame++ } }

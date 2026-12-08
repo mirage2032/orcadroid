@@ -82,13 +82,15 @@ void render_axes(const BuildVolume& build_volume, const Transform3d& view, const
 }
 
 // Bed3D::render_model: the bed model under the plate (its centre under the plate's, 0.45 mm down), in the hotbed shader.
-void render_bed_model(const BuildVolume& build_volume, const Transform3d& view, const Transform3d& projection)
+void render_bed_model(const BuildVolume& build_volume, const Transform3d& view, const Transform3d& projection, bool dark)
 {
     const std::string file = bed_model_file();
     if (file.empty())
         return;
-    if (g_bed.get_filename() != file && g_bed.init_from_file(file))
-        g_bed.set_color({ 0.255f, 0.255f, 0.283f, 1.0f }); // Bed3D::DEFAULT_MODEL_COLOR_DARK
+    if (g_bed.get_filename() != file)
+        g_bed.init_from_file(file);
+    // Bed3D::DEFAULT_MODEL_COLOR_DARK / DEFAULT_MODEL_COLOR, by the app's theme as Orca's m_is_dark
+    g_bed.set_color(dark ? ColorRGBA{ 0.255f, 0.255f, 0.283f, 1.0f } : ColorRGBA{ 0.3255f, 0.337f, 0.337f, 1.0f });
     GLShaderProgram* shader = GUI::gl_shaders().get_shader("hotbed");
     if (g_bed.get_filename() != file || shader == nullptr)
         return;
@@ -165,13 +167,15 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_prepareSurfaceCreated(JNIEnv*, 
 // app instead (a mesh preview); [cut]: the cut gizmo's plane on the selection (normal x, y, z,
 // offset) or null. False when nothing could be drawn this way (no presets or shaders yet).
 JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_prepareRender(JNIEnv* env, jclass, jfloatArray view, jfloatArray projection,
-                                                                  jfloatArray states, jintArray flags, jfloatArray cut)
+                                                                  jfloatArray states, jintArray flags, jfloatArray cut, jboolean dark)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_bundle)
         return false;
     if (!g_shaders_loaded) {
-        // Orca's ES set lacks wireframe and dashed_lines (only used by its wireframe and edge views): reported, not fatal.
+        // shortcut: Orca's ES set lacks wireframe and dashed_lines (only used by its wireframe and edge views): reported, not
+        // fatal. So there's no simplify wireframe view and gizmo lines are solid, not dashed; porting the two shaders to
+        // ES (no geometry shader there) would bring them back.
         const auto [ok, error] = GUI::gl_shaders().init();
         if (!ok)
             __android_log_print(ANDROID_LOG_WARN, "orcadroid", "Orca shaders not loaded: %s", error.c_str());
@@ -225,7 +229,7 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_prepareRender(JNIEnv* env, 
 
     glsafe(::glEnable(GL_DEPTH_TEST));
     render_axes(build_volume, camera.view, camera.projection);
-    render_bed_model(build_volume, camera.view, camera.projection);
+    render_bed_model(build_volume, camera.view, camera.projection, dark);
 
     shader->start_using();
     shader->set_uniform("shadow_intensity", 0.0f);
@@ -259,16 +263,14 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_prepareRender(JNIEnv* env, 
 }
 
 // The shapes of Orca's gizmo handles, from its own builders, as triangles of x y z, normal (the app's vertex layout),
-// each in a unit frame: [shape] 0 arrow along +Z from 0 to 1 (GCodeViewer's stilized_arrow proportions), 1 ring of
-// radius 1 around +Z (smooth_torus), 2 sphere of radius 1 (GLGizmoCut3D's grabber), 3 cone of radius 1 from 0 to 1
+// each in a unit frame: [shape] 1 ring of radius 1 around +Z (smooth_torus), 2 sphere of radius 1 (GLGizmoCut3D's grabber), 3 cone of radius 1 from 0 to 1
 // along +Z (GLGizmoCut3D's rotation grabbers), 4 cube of side 1 centred on 0 (GLGizmoBase's grabber).
 JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_gizmoMesh(JNIEnv* env, jclass, jint shape)
 {
     std::vector<float> out;
     auto vertex = [&out](const Vec3f& p, const Vec3f& n) { out.insert(out.end(), { p.x(), p.y(), p.z(), n.x(), n.y(), n.z() }); };
-    if (shape <= 1) {
-        const GUI::GLModel::Geometry g = shape == 0 ? GUI::stilized_arrow(16, 0.07f, 0.22f, 0.025f, 0.78f)
-                                                    : GUI::smooth_torus(64, 8, 1.0f, 0.02f);
+    if (shape == 1) {
+        const GUI::GLModel::Geometry g = GUI::smooth_torus(64, 8, 1.0f, 0.02f);
         for (size_t i = 0; i < g.indices_count(); ++i) {
             const unsigned int id = g.extract_index(i);
             vertex(g.extract_position_3(id), g.extract_normal_3(id));

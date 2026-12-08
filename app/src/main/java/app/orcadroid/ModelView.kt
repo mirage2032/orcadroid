@@ -43,6 +43,15 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
 
     // Gesture start values.
     private var axis = -1
+    /** The grabber taken (Renderer.axisAt): the axis itself for move and rotate, an index for scale, CUT_* for cut. */
+    private var handle = -1
+    /** A scale grabber's place when the finger went down. */
+    private var startGrabber: FloatArray? = null
+    /** A rotation drag's dial and the finger's angle on it when it went down. */
+    private var dial: ModelRenderer.Dial? = null
+    private var startAngle = 0f
+    /** The cut plane's rotation (rx, ry, rz) when the finger went down. */
+    private var startRotation = FloatArray(3)
     private var startPose: Pose? = null
     private var startCenter: FloatArray? = null
     /** The cut plane (Renderer.cutPlane) when the finger went down. */
@@ -135,7 +144,15 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 groupStarts = if (scene.group.isNotEmpty()) scene.groupMatrices() else null
                 startCenter = if (renderer.gizmo == GIZMO_CUT) scene.cutCenter?.copyOf() else renderer.gizmoCenter()
                 startCut = renderer.cutPlane?.copyOf()
-                if (axis >= 0) { renderer.activeAxis = axis; requestRender() }
+                startRotation = floatArrayOf(scene.cutRx, scene.cutRy, scene.cutRz)
+                handle = axis
+                if (mode == Mode.DRAG_SCALE) renderer.grabbers().getOrNull(handle)?.let { g ->
+                    axis = g.axis; startCenter = g.pivot; startGrabber = g.pos
+                }
+                dial = if (mode == Mode.DRAG_ROTATE || mode == Mode.DRAG_CUT) renderer.dialFor(handle) else null
+                dial?.let { d -> renderer.ray(e.x, e.y).let { (o, dir) -> d.at(o, dir) }?.let { startAngle = it.first } ?: run { dial = null } }
+                renderer.dial = dial
+                if (handle >= 0) { renderer.activeAxis = handle; requestRender() }
             }
             MotionEvent.ACTION_POINTER_DOWN -> if (e.pointerCount == 2) {
                 if (mode == Mode.PAINT) scene.paintStop() // a second finger turns a stroke into a view gesture
@@ -197,7 +214,17 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
         }
         if (mode == Mode.PAINT) scene.paintStop()
         mode = Mode.NONE
-        if (renderer.activeAxis >= 0) { renderer.activeAxis = -1; requestRender() }
+        if (renderer.activeAxis >= 0 || renderer.dial != null) {
+            renderer.activeAxis = -1; renderer.dial = null; renderer.gizmoAngle = 0f; requestRender()
+        }
+    }
+
+    /** A rotation drag's angle: the finger's on the dial now less where it went down, snapped by its distance. */
+    private fun turned(e: MotionEvent): Float? {
+        val d = dial ?: return null
+        val (o, dir) = renderer.ray(e.x, e.y)
+        val (angle, distance) = d.at(o, dir) ?: return null
+        return d.snap(angle - startAngle, distance)
     }
 
     private fun onMove(e: MotionEvent) {
@@ -271,51 +298,33 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
             }
             Mode.DRAG_CUT -> {
                 val c = startCenter ?: return
-                val p = renderer.cutPlane ?: return
-                if (axis != CUT_MOVE) {
-                    // A tilt cone, as GLGizmoCut3D::dragging_grabber_rotation: the finger's point on the plane through
-                    // the centre across the turning axis sets the angle, so the cone follows the finger. Measured from
-                    // where the finger went down (Orca from the grabber's rest direction, a small jump at the start).
-                    // shortcut: no snapping (Orca snaps in its marked coarse/fine rings).
-                    val start = startCut ?: return
-                    val x0 = start.copyOfRange(6, 9); val y0 = start.copyOfRange(9, 12); val z0 = start.copyOfRange(3, 6)
-                    val pivot = if (axis == CUT_ROTATE_X) x0 else y0
-                    fun dot(a: FloatArray, b: FloatArray) = a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-                    // Angle of the finger's point in that plane: about X, Z turns towards -Y; about Y, towards +X.
-                    fun angle(px: Float, py: Float): Float? {
-                        val (o, d) = renderer.ray(px, py)
-                        val dn = dot(d, pivot)
-                        if (kotlin.math.abs(dn) < 1e-6f) return null // the plane edge-on: no point
-                        val t = dot(FloatArray(3) { c[it] - o[it] }, pivot) / dn
-                        val q = FloatArray(3) { o[it] + d[it] * t - c[it] }
-                        return if (axis == CUT_ROTATE_X) atan2(-dot(q, y0), dot(q, z0)) else atan2(dot(q, x0), dot(q, z0))
-                    }
-                    val theta = (angle(e.x, e.y) ?: return) - (angle(downX, downY) ?: return)
-                    val side = if (axis == CUT_ROTATE_X) y0 else x0
-                    val k = if (axis == CUT_ROTATE_X) -1f else 1f
-                    val n = FloatArray(3) { cos(theta) * z0[it] + k * sin(theta) * side[it] }
-                    // Back to the panel's tilts (R = Ry * Rx, no turn about the normal: it does not change a plane cut).
-                    scene.setCut(c, -asin(n[1].coerceIn(-1f, 1f)), atan2(n[0], n[2]))
+                val start = startCut ?: return
+                if (handle == CUT_ROTATE_X || handle == CUT_ROTATE_Y || handle == CUT_ROTATE_Z) {
+                    // GLGizmoCut3D::dragging_grabber_rotation: the finger's point on the plane across the turning axis
+                    // sets the angle (the cone follows it), snapped near the dial's marks; the plane turns about its own
+                    // axis from where it was. Measured from where the finger went down (Orca from the grabber's rest
+                    // direction, a small jump at the start).
+                    val theta = turned(e) ?: return
+                    val r = Transform.rotateLocal(startRotation, handle - CUT_ROTATE_X, theta)
+                    scene.setCut(c, r[0], r[1], r[2])
                     return
                 }
-                // The sphere, stalk or plane: slide the plane along its normal by the finger's travel along the stalk on screen.
-                val n = floatArrayOf(p[3], p[4], p[5])
-                val s = renderer.screenPerMm(c, n)
+                // The sphere, stalk or plane slide the plane along its normal; a dovetail's slide grabbers along its X
+                // or Y: by the finger's travel along that direction on screen.
+                val d = when (handle) { CUT_MOVE_X -> start.copyOfRange(6, 9); CUT_MOVE_Y -> start.copyOfRange(9, 12); else -> start.copyOfRange(3, 6) }
+                val s = renderer.screenPerMm(c, d)
                 val len2 = s[0] * s[0] + s[1] * s[1]
                 if (len2 < 0.01f) return
                 val t = ((e.x - downX) * s[0] + (e.y - downY) * s[1]) / len2
-                scene.setCut(FloatArray(3) { c[it] + n[it] * t }, scene.cutRx, scene.cutRy)
+                scene.setCut(FloatArray(3) { c[it] + d[it] * t }, scene.cutRx, scene.cutRy)
             }
             Mode.DRAG_ROTATE -> {
-                // Turn about the world axis by the finger's angle around the gizmo centre on screen, like Orca's rings.
+                // GLGizmoRotate::on_dragging: the finger's point on the ring's plane sets the angle, snapped near the dial's
+                // marks; turned about the world axis through the box centre (from where the finger went down).
                 val p = startPose ?: return
                 val c = startCenter ?: return
-                val cp = renderer.project(c)
-                val turned = atan2(e.y - cp[1], e.x - cp[0]) - atan2(downY - cp[1], downX - cp[0])
-                // Screen y points down: a positive screen angle is clockwise, which is a negative turn about an axis
-                // that points at the camera.
-                val toEye = renderer.eye()[axis] - c[axis]
-                val theta = if (toEye >= 0) -turned else turned
+                val theta = turned(e) ?: return
+                renderer.gizmoAngle = theta
                 // A group turns as one about its common centre: each member turned, and carried round it.
                 groupStarts?.let { g -> scene.applyGroup(g, GroupXf.rotate(c, axis, theta)); return }
                 val r = Transform.rotateWorld(p, axis, theta)
@@ -324,14 +333,15 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 scene.applyPose(r.copy(x = c[0] + off[0], y = c[1] + off[1], z = c[2] + off[2]))
             }
             Mode.DRAG_SCALE -> {
-                // Scale along the object's own axis by how far the finger moved along the handle, measured from the centre.
+                // Scale along the object's own axis (all three at a corner) by how far the finger moved along the line
+                // from the box centre to the grabber, about the centre, as GLGizmoScale3D without Ctrl.
                 val p = startPose ?: return
                 val c = startCenter ?: return
                 val cp = renderer.project(c)
                 val d = renderer.localAxis(axis)
-                val h = renderer.screenPerMm(c, d).let { s -> floatArrayOf(s[0] * renderer.arrowLength(), s[1] * renderer.arrowLength()) }
+                val h = renderer.project(startGrabber ?: return).let { q -> floatArrayOf(q[0] - cp[0], q[1] - cp[1]) }
                 val h2 = h[0] * h[0] + h[1] * h[1]
-                if (h2 < 1f) return // the axis points at the camera
+                if (h2 < 1f) return // the grabber is over the centre on screen
                 val start = ((downX - cp[0]) * h[0] + (downY - cp[1]) * h[1]).coerceAtLeast(0.2f * h2)
                 val ratio = (((e.x - cp[0]) * h[0] + (e.y - cp[1]) * h[1]) / start).coerceIn(0.01f, 100f)
                 // A group stretches along the dragged world axis about its centre, as Orca (rotated members skew).

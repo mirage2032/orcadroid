@@ -28,15 +28,18 @@ object Transform {
 
     private fun mul(a: FloatArray, b: FloatArray) = FloatArray(9) { i -> (0..2).sumOf { k -> (a[i / 3 * 3 + k] * b[k * 3 + i % 3]).toDouble() }.toFloat() }
 
+    /** Inverse of matrix(): rx, ry, rz. ry from -m20, then rx and rz (shortcut: gimbal lock at ry = ±90° folds rz into
+     *  rx, as Eigen does). */
+    private fun euler(m: FloatArray) = floatArrayOf(atan2(m[7], m[8]), asin((-m[6]).coerceIn(-1f, 1f)), atan2(m[3], m[0]))
+
     /** [p] turned by [theta] about world [axis] (on top of its rotation), as Orca's rotate gizmo does. */
     fun rotateWorld(p: Pose, axis: Int, theta: Float): Pose {
-        val m = mul(axisMatrix(axis, theta), matrix(p.rx, p.ry, p.rz))
-        // Inverse of matrix(): ry from -m20, then rx and rz (shortcut: gimbal lock at ry = ±90° folds rz into rx, as Eigen does).
-        val ry = asin((-m[6]).coerceIn(-1f, 1f))
-        val rx = atan2(m[7], m[8])
-        val rz = atan2(m[3], m[0])
+        val (rx, ry, rz) = euler(mul(axisMatrix(axis, theta), matrix(p.rx, p.ry, p.rz)))
         return p.copy(rx = rx, ry = ry, rz = rz)
     }
+
+    /** Rotation [r] (rx, ry, rz) turned by [theta] about its own [axis], as GLGizmoCut3D's m_rotation_m * rotation. */
+    fun rotateLocal(r: FloatArray, axis: Int, theta: Float): FloatArray = euler(mul(matrix(r[0], r[1], r[2]), axisMatrix(axis, theta)))
 
     fun rotateVector(v: FloatArray, axis: Int, theta: Float): FloatArray {
         val m = axisMatrix(axis, theta)
