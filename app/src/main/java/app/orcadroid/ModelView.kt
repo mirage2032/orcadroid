@@ -8,8 +8,6 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import kotlin.math.abs
-import kotlin.math.asin
-import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
@@ -152,7 +150,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 dial = if (mode == Mode.DRAG_ROTATE || mode == Mode.DRAG_CUT) renderer.dialFor(handle) else null
                 dial?.let { d -> renderer.ray(e.x, e.y).let { (o, dir) -> d.at(o, dir) }?.let { startAngle = it.first } ?: run { dial = null } }
                 renderer.dial = dial
-                if (handle >= 0) { renderer.activeAxis = handle; requestRender() }
+                if (handle >= 0) { renderer.activeHandle = handle; requestRender() }
             }
             MotionEvent.ACTION_POINTER_DOWN -> if (e.pointerCount == 2) {
                 if (mode == Mode.PAINT) scene.paintStop() // a second finger turns a stroke into a view gesture
@@ -214,8 +212,8 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
         }
         if (mode == Mode.PAINT) scene.paintStop()
         mode = Mode.NONE
-        if (renderer.activeAxis >= 0 || renderer.dial != null) {
-            renderer.activeAxis = -1; renderer.dial = null; renderer.gizmoAngle = 0f; requestRender()
+        if (renderer.activeHandle >= 0 || renderer.dial != null) {
+            renderer.activeHandle = -1; renderer.dial = null; renderer.gizmoAngle = 0f; requestRender()
         }
     }
 

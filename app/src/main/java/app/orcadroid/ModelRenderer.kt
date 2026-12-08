@@ -13,13 +13,14 @@ import kotlin.math.max
 import kotlin.math.sin
 
 /**
- * GLES 3 viewer: bed grid + flat-shaded meshes, Z-up world in millimetres.
+ * GLES 3 viewer, Z-up world in millimetres: the objects through Orca's GL layer (Native.prepareRender), the plate grid,
+ * gizmos, tool overlays and mesh previews drawn here with Orca's shaders, and the G-code preview (libvgcode).
  * Scene data is set from the UI thread; GL objects are only touched on the GL thread.
  */
-class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Renderer {
+class ModelRenderer : GLSurfaceView.Renderer {
     /**
-     * One of Orca's shaders (resources/shaders/ES: resources/shaders/140 made GLSL ES by the build), its uniforms set by name
-     * as GLShaderProgram::set_uniform does. Matrices as Orca's: view_model_matrix, projection_matrix, view_normal_matrix
+     * One of Orca's shaders, as its GLShadersManager loaded it (Native.shaderProgram), its uniforms set by name as
+     * GLShaderProgram::set_uniform does. Matrices as Orca's: view_model_matrix, projection_matrix, view_normal_matrix
      * and volume_world_matrix (unused ones are skipped by GL).
      */
     private class OrcaShader(val id: Int) {
@@ -71,8 +72,9 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
     /** Set once the app's resources (Orca's shaders among them) are unpacked: nothing is drawn before. */
     @Volatile var resourcesReady = false
     private var shadersLoaded = false
-    /** Gizmo axis being dragged (0 = X, 1 = Y, 2 = Z), drawn highlighted; -1 for none. */
-    @Volatile var activeAxis = -1
+    /** The grabber being dragged, drawn highlighted (the others hidden where Orca hides them); -1 for none. What axisAt
+     *  returned: the axis (0..2) for move and rotate, an index in grabbers() for scale, a CUT_* handle for cut. */
+    @Volatile var activeHandle = -1
     /** Which of Orca's gizmos the selection shows: GIZMO_MOVE, GIZMO_ROTATE or GIZMO_SCALE. */
     @Volatile var gizmo = GIZMO_MOVE
     /** Cut gizmo plane: point x, y, z, unit normal, then the plane's own X and Y axes; null when the cut gizmo is off. */
@@ -240,7 +242,7 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
             }
             GIZMO_ROTATE -> (0..2).map { k ->
                 val (u, v) = ringFrames[k]
-                val a = if (activeAxis == k) gizmoAngle else 0f
+                val a = if (activeHandle == k) gizmoAngle else 0f
                 // While dragged the ring stays where the drag began (the box grows as the object turns).
                 val o = dial?.center ?: c
                 val r = 1.15f * (dial?.radius ?: ringRadius())
@@ -431,16 +433,9 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
 
     fun count(): Int = synchronized(lock) { objs.size }
 
-    /** View-projection matrix for the current camera. */
     /** Camera view and projection matrices (column-major). */
     fun viewAndProj(): Pair<FloatArray, FloatArray> = synchronized(lock) {
-        val p = Math.toRadians(pitch.toDouble())
-        val y = Math.toRadians(yaw.toDouble())
-        val eye = floatArrayOf(
-            target[0] + (distance * cos(p) * cos(y)).toFloat(),
-            target[1] + (distance * cos(p) * sin(y)).toFloat(),
-            target[2] + (distance * sin(p)).toFloat(),
-        )
+        val eye = eye()
         val view = FloatArray(16)
         val proj = FloatArray(16)
         Matrix.setLookAtM(view, 0, eye[0], eye[1], eye[2], target[0], target[1], target[2], 0f, 0f, 1f)
@@ -719,7 +714,7 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
         onFrame?.invoke()
         if (!shadersLoaded) {
             if (!resourcesReady) { glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT); return }
-            fun orca(name: String) = OrcaShader(buildProgram(shaderFile("$name.vs"), shaderFile("$name.fs")))
+            fun orca(name: String) = OrcaShader(Native.shaderProgram(name).also { check(it != 0) { "Orca's $name shader did not load" } })
             gouraud = orca("gouraud"); gouraudLight = orca("gouraud_light"); flat = orca("flat"); printbed = orca("printbed")
             thumbnail = orca("thumbnail")
             shadersLoaded = true
@@ -966,7 +961,7 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
         h.use(proj)
         h.set("emission_factor", 0.1f)
         glEnableVertexAttribArray(1)
-        fun color(axis: Int) = (if (axis == activeAxis) floatArrayOf(1f, 0.9f, 0.1f) else if (axis == UNIFORM) floatArrayOf(0.75f, 0.75f, 0.75f) else AXIS_COLORS[axis]).also { h.color(it[0], it[1], it[2]) }
+        fun color(axis: Int) = (if (axis == activeHandle) floatArrayOf(1f, 0.9f, 0.1f) else if (axis == UNIFORM) floatArrayOf(0.75f, 0.75f, 0.75f) else AXIS_COLORS[axis]).also { h.color(it[0], it[1], it[2]) }
         fun attribs() {
             glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
             glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
@@ -977,8 +972,10 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
         }
         // GL_LINES in Orca's flat shader (its grabber connections, the dial): world points, one colour.
         fun lines(points: FloatArray, rgb: FloatArray) {
-            val buf = ByteBuffer.allocateDirect(points.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().put(points)
-            buf.position(0)
+            if (lineBuffer.capacity() < points.size)
+                lineBuffer = ByteBuffer.allocateDirect(points.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+            val buf = lineBuffer
+            buf.clear(); buf.put(points); buf.position(0)
             flat.use(proj); flat.model(view, identity); flat.color(rgb[0], rgb[1], rgb[2])
             glBindBuffer(GL_ARRAY_BUFFER, 0)
             glDisableVertexAttribArray(1)
@@ -1014,7 +1011,7 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
             // GLGizmoRotate3D: a ring around each world axis, a grey line out to its cube grabber. The dragged one alone.
             val r = dial?.radius ?: ringRadius()
             for (g in grabbers()) {
-                if (activeAxis >= 0 && activeAxis != g.axis) continue
+                if (activeHandle >= 0 && activeHandle != g.axis) continue
                 val c = g.pivot
                 val (u, v) = ringFrames[g.axis]
                 val m = FloatArray(16)
@@ -1023,7 +1020,7 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
                 glBindBuffer(GL_ARRAY_BUFFER, ringVbo); attribs()
                 color(g.axis)
                 draw(m, ringVertices)
-                lines(c + g.pos, if (activeAxis == g.axis) yellow else floatArrayOf(0.6f, 0.6f, 0.6f))
+                lines(c + g.pos, if (activeHandle == g.axis) yellow else floatArrayOf(0.6f, 0.6f, 0.6f))
                 color(g.axis)
                 cube(g.pos, 16 * mmPerDp(g.pos))
             }
@@ -1113,30 +1110,30 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
             // to turn the plane about its normal and grabbers to slide it along its X (and Y). The dragged one is
             // highlighted and alone, as in Orca.
             val g = cutGrabbers(p)
-            fun shown(handle: Int) = activeAxis < 0 || activeAxis == handle
-            fun tint(handle: Int, rgb: FloatArray) = (if (activeAxis == handle) yellow else rgb).let { h.color(it[0], it[1], it[2]) }
+            fun shown(handle: Int) = activeHandle < 0 || activeHandle == handle
+            fun tint(handle: Int, rgb: FloatArray) = (if (activeHandle == handle) yellow else rgb).let { h.color(it[0], it[1], it[2]) }
             val grey = floatArrayOf(0.6f, 0.6f, 0.6f)
             val planeColour = floatArrayOf(0.8f, 0.8f, 0.85f)
             if (shown(CUT_MOVE)) {
-                lines(g.center + g.top, if (activeAxis == CUT_MOVE) yellow else grey)
+                lines(g.center + g.top, if (activeHandle == CUT_MOVE) yellow else grey)
                 tint(CUT_MOVE, grey)
                 glBindBuffer(GL_ARRAY_BUFFER, sphereVbo); attribs()
                 draw(frame(g.top, g.n, g.size, g.size), sphereVertices)
             }
             for (handle in listOf(CUT_ROTATE_X, CUT_ROTATE_Y)) {
                 if (!shown(handle)) continue
-                if (activeAxis == handle) lines(g.center + g.top, AXIS_COLORS[handle - 1])
+                if (activeHandle == handle) lines(g.center + g.top, AXIS_COLORS[handle - 1])
                 tint(handle, AXIS_COLORS[handle - 1])
                 for ((base, dir) in g.cones(handle)) cone(base, dir, 1.8f * g.size, 0.75f * g.size)
             }
             if (g.dovetail > 0 && shown(CUT_ROTATE_Z)) {
                 val s = 0.75f * g.size
-                if (activeAxis == CUT_ROTATE_Z) {
+                if (activeHandle == CUT_ROTATE_Z) {
                     lines(g.center + g.turn, grey)
                     tint(CUT_ROTATE_Z, AXIS_COLORS[2])
                     for (k in listOf(1f, -1f)) cone(g.at(g.x, k * 1.25f * s, g.turn), FloatArray(3) { k * g.x[it] }, 1.8f * s, 0.75f * s)
                 }
-                tint(CUT_ROTATE_Z, if (activeAxis == CUT_ROTATE_Z) AXIS_COLORS[2] else planeColour)
+                tint(CUT_ROTATE_Z, if (activeHandle == CUT_ROTATE_Z) AXIS_COLORS[2] else planeColour)
                 glBindBuffer(GL_ARRAY_BUFFER, sphereVbo); attribs()
                 draw(frame(g.turn, g.n, s, s), sphereVertices)
             }
@@ -1144,7 +1141,7 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
                 if (g.dovetail < (if (handle == CUT_MOVE_X) 1 else 2) || !shown(handle)) continue
                 val at = g.slide(d)
                 lines(g.center + at, grey)
-                tint(handle, if (activeAxis == handle) AXIS_COLORS[handle - CUT_MOVE_X] else planeColour)
+                tint(handle, if (activeHandle == handle) AXIS_COLORS[handle - CUT_MOVE_X] else planeColour)
                 cube(at, g.size, g.n)
                 cone(g.at(d, g.size, at), d, 1.8f * g.size, 0.5f * g.size)
             }
@@ -1158,7 +1155,7 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
                 lines(gs[a].pos + gs[b].pos, AXIS_COLORS[k])
             val up = localAxis(2)
             gs.forEachIndexed { i, gr ->
-                val rgb = if (i == activeAxis) yellow else if (gr.axis == UNIFORM) floatArrayOf(0.75f, 0.75f, 0.75f) else AXIS_COLORS[gr.axis]
+                val rgb = if (i == activeHandle) yellow else if (gr.axis == UNIFORM) floatArrayOf(0.75f, 0.75f, 0.75f) else AXIS_COLORS[gr.axis]
                 h.color(rgb[0], rgb[1], rgb[2])
                 cube(gr.pos, 16 * mmPerDp(gr.pos), up)
             }
@@ -1168,12 +1165,15 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
         // GLGizmoMove3D: a line from the centre to each axis's grabber, a cone (PosZ extension: 9 dp wide, 24 long).
         for (g in grabbers()) {
             val dir = floatArrayOf(0f, 0f, 0f).also { it[g.axis] = 1f }
-            lines(g.pivot + g.pos, if (activeAxis == g.axis) yellow else AXIS_COLORS[g.axis])
+            lines(g.pivot + g.pos, if (activeHandle == g.axis) yellow else AXIS_COLORS[g.axis])
             color(g.axis)
             val mm = mmPerDp(g.pos)
             cone(g.pos, dir, 24 * mm, 9 * mm)
         }
     }
+
+    /** lines()'s client-side vertices, kept between frames (grown as needed). GL thread. */
+    private var lineBuffer: FloatBuffer = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder()).asFloatBuffer()
 
     private fun upload(data: FloatArray): Int {
         val buf: FloatBuffer = ByteBuffer.allocateDirect(data.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().put(data)
@@ -1211,7 +1211,8 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
         return id
     }
 
-    private fun buildProgram(vertex: String = VERTEX, fragment: String = FRAGMENT): Int {
+    /** The app's own shader (VERTEX, FRAGMENT). */
+    private fun buildProgram(): Int {
         fun shader(type: Int, src: String): Int = glCreateShader(type).also {
             glShaderSource(it, src)
             glCompileShader(it)
@@ -1219,23 +1220,19 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
             check(ok[0] != 0) { glGetShaderInfoLog(it) }
         }
         val p = glCreateProgram()
-        glAttachShader(p, shader(GL_VERTEX_SHADER, vertex))
-        glAttachShader(p, shader(GL_FRAGMENT_SHADER, fragment))
-        // Orca's shaders name their inputs; the app's buffers feed them at fixed slots.
-        glBindAttribLocation(p, 0, "v_position"); glBindAttribLocation(p, 1, "v_normal"); glBindAttribLocation(p, ATTR_TEX, "v_tex_coord")
+        glAttachShader(p, shader(GL_VERTEX_SHADER, VERTEX))
+        glAttachShader(p, shader(GL_FRAGMENT_SHADER, FRAGMENT))
         glLinkProgram(p)
         val ok = IntArray(1).also { glGetProgramiv(p, GL_LINK_STATUS, it, 0) }
         check(ok[0] != 0) { glGetProgramInfoLog(p) }
         return p
     }
 
-    private fun shaderFile(name: String) = java.io.File(resources, "shaders/ES/$name").readText()
-
     companion object {
         const val FOV_Y = 40f
         /** GPU time a moving preview frame aims to stay under: 60 frames a second with room for the rest. */
         private const val FRAME_MS = 12f
-        /** Vertex attribute slot of texture coordinates (Orca's v_tex_coord). */
+        /** Vertex attribute slot of texture coordinates (Orca's v_tex_coord, as Native.shaderProgram binds it). */
         private const val ATTR_TEX = 2
         /** Selection: light orange, not green/blue, so it does not read as a gizmo axis. */
         private val SELECTED = floatArrayOf(1.0f, 0.78f, 0.45f)

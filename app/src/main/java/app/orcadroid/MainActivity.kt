@@ -223,7 +223,7 @@ class MainActivity : ComponentActivity() {
         sidebarOpen = prefs.getBoolean("sidebar_open", true)
         if (appPrefs.defaultPage == 1) tab = TAB_PREPARE
         Native.init(filesDir.absolutePath, cacheDir.absolutePath, File(filesDir, "resources").absolutePath)
-        val renderer = ModelRenderer(File(filesDir, "resources")).apply { meshSource = { Native.getMesh(it) }; overlaySource = { Native.getVolumeOverlay(it) } }
+        val renderer = ModelRenderer().apply { meshSource = { Native.getMesh(it) }; overlaySource = { Native.getVolumeOverlay(it) } }
         scene = Scene(renderer) { if (::view.isInitialized) view.requestRender() }
         scene.density = resources.displayMetrics.density
         renderer.markerPx = 10 * resources.displayMetrics.density

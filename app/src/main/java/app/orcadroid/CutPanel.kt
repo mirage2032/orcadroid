@@ -45,7 +45,8 @@ fun CutPanel(scene: Scene) {
     var error by remember { mutableStateOf<String?>(null) }
     // Dovetail: the real tongue and groove on the model (Orca's cut of a copy), once the plane and fields settle.
     val mode = scene.cutMode
-    androidx.compose.runtime.LaunchedEffect(mode, groove[3]) { scene.setCutMode(mode, groove[3]) }
+    // The groove angle decides whether the dovetail can slide along Y (the chips set the mode itself).
+    androidx.compose.runtime.LaunchedEffect(groove[3]) { scene.setCutMode(scene.cutMode, groove[3]) }
     androidx.compose.runtime.LaunchedEffect(mode, groove.toList(), c.toList(), scene.cutRx, scene.cutRy, scene.cutRz, scene.selected) {
         if (mode != 1) { scene.setCutShape(null); return@LaunchedEffect }
         kotlinx.coroutines.delay(250)

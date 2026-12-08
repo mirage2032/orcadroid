@@ -87,6 +87,10 @@ object Native {
     const val PREPARE_SELECTED = 1
     const val PREPARE_OWN = 2
 
+    /** The GL program of Orca's shader [name] (gouraud, gouraud_light, flat, printbed or thumbnail), its attributes at
+     *  0 v_position, 1 v_normal, 2 v_tex_coord; 0 if it did not load. GL thread. */
+    @JvmStatic external fun shaderProgram(name: String): Int
+
     /** Orca's gizmo handle shapes as triangles (x y z, normal) in a unit frame: see SHAPE_*. */
     @JvmStatic external fun gizmoMesh(shape: Int): FloatArray
     /** Ring of radius 1 around +Z, sphere of radius 1, cone of radius 1 from 0 to 1 along +Z, cube of side 1. */

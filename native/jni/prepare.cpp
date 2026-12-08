@@ -149,6 +149,29 @@ void load_volumes(const std::vector<std::string>& colours)
     g_loaded_colours = colours;
 }
 
+// Orca's shaders (resources/shaders/ES), loaded once per GL context as GUI_App's OpenGLManager does. Caller holds g_mutex.
+void load_shaders()
+{
+    if (g_shaders_loaded)
+        return;
+    g_shaders_loaded = true;
+    // shortcut: Orca's ES set lacks wireframe and dashed_lines (only used by its wireframe and edge views): reported, not
+    // fatal. So there's no simplify wireframe view and gizmo lines are solid, not dashed; porting the two shaders to ES
+    // (no geometry shader there) would bring them back.
+    const auto [ok, error] = GUI::gl_shaders().init();
+    if (!ok)
+        __android_log_print(ANDROID_LOG_WARN, "orcadroid", "Orca shaders not loaded: %s", error.c_str());
+    // The app draws its own buffers with these (Native.shaderProgram), at fixed attribute slots: bound and relinked
+    // before Orca has looked any location up (GLShaderProgram caches them on first use).
+    for (const char* name : { "gouraud", "gouraud_light", "flat", "printbed", "thumbnail" })
+        if (GLShaderProgram* shader = GUI::gl_shaders().get_shader(name)) {
+            glsafe(::glBindAttribLocation(shader->get_id(), 0, "v_position"));
+            glsafe(::glBindAttribLocation(shader->get_id(), 1, "v_normal"));
+            glsafe(::glBindAttribLocation(shader->get_id(), 2, "v_tex_coord"));
+            glsafe(::glLinkProgram(shader->get_id()));
+        }
+}
+
 Transform3d to_transform(const float* m)
 {
     Transform3d t;
@@ -184,15 +207,7 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_prepareRender(JNIEnv* env, 
                                                                   jfloatArray states, jintArray flags, jfloatArray cut, jboolean dark)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (!g_shaders_loaded) {
-        // shortcut: Orca's ES set lacks wireframe and dashed_lines (only used by its wireframe and edge views): reported, not
-        // fatal. So there's no simplify wireframe view and gizmo lines are solid, not dashed; porting the two shaders to
-        // ES (no geometry shader there) would bring them back.
-        const auto [ok, error] = GUI::gl_shaders().init();
-        if (!ok)
-            __android_log_print(ANDROID_LOG_WARN, "orcadroid", "Orca shaders not loaded: %s", error.c_str());
-        g_shaders_loaded = true;
-    }
+    load_shaders();
     GLShaderProgram* shader = GUI::gl_shaders().get_shader("gouraud");
     if (shader == nullptr)
         return false;
@@ -271,6 +286,15 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_prepareRender(JNIEnv* env, 
     glsafe(::glBindBuffer(GL_ARRAY_BUFFER, 0));
     glsafe(::glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0));
     return true;
+}
+
+// The GL program of Orca's shader [name] (one of load_shaders' five), for the app's own drawing; 0 if it did not load.
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_shaderProgram(JNIEnv* env, jclass, jstring name)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    load_shaders();
+    const GLShaderProgram* shader = GUI::gl_shaders().get_shader(to_string(env, name));
+    return shader ? jint(shader->get_id()) : 0;
 }
 
 // The shapes of Orca's gizmo handles, from its own builders, as triangles of x y z, normal (the app's vertex layout),
