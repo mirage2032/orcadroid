@@ -791,6 +791,70 @@ static int g_error_object = -1; // the model object the last failed slice named,
 
 JNIEXPORT jint JNICALL Java_app_orcadroid_Native_sliceErrorObject(JNIEnv *, jclass) { return g_error_object; }
 
+// The Print a slice is using, from taking it until it is done (it runs outside g_mutex); guarded by g_mutex.
+static const Print *g_slicing = nullptr;
+
+// BackgroundSlicingProcess::apply for [plate]: its model and settings onto [print] (Print::apply invalidates only the steps
+// a change touches). Returns the config it sliced with. Throws when the plate cannot be sliced. g_mutex held.
+static DynamicPrintConfig apply_plate(Print &print, int plate)
+{
+    // Every plate's tower position, in the project's wipe_tower_x/y lists the print reads at its plate index.
+    store_wipe_tower_positions();
+    // As Plater::priv::update_background_process: full_config(false) keeps the filament arrays one column per
+    // variant and fills filament_self_index. shortcut: single extruder (Orca passes filament maps on multi).
+    DynamicPrintConfig config = g_bundle ? g_bundle->full_config(false) : current_config();
+    if (g_model.objects.empty())
+        throw std::runtime_error("No model loaded");
+    config.apply(g_plates[plate].config); // BackgroundSlicingProcess::apply: the plate's settings win
+    // Orca slices the current plate: instances outside its area are left out, G-code is relative to it.
+    const Vec2d o = plate_origin(bed_box(), plate);
+    Pointfs shape = config.option<ConfigOptionPoints>("printable_area")->values;
+    for (Vec2d &p : shape)
+        p += o;
+    g_model.update_print_volume_state(BuildVolume(shape, config.opt_float("printable_height"), {}, {}));
+    bool any = false;
+    for (const ModelObject *mo : g_model.objects)
+        for (const ModelInstance *mi : mo->instances) {
+            // GLCanvas3D's object_clashed_text: Orca blocks slicing while anything straddles the plate edge.
+            if (mi->printable && mi->print_volume_state == ModelInstancePVS_Partly_Outside)
+                throw std::runtime_error("\"" + mo->name + "\" is laid over the boundary of the plate or exceeds the height limit. "
+                    "Move it totally on or off the plate, or scale it down (tap the object, then Scale to fit).");
+            any = any || mi->is_printable();
+        }
+    if (!any) // matched by text: Native.NOTHING_TO_SLICE
+        throw std::runtime_error("Nothing to slice on this plate");
+    print.set_plate_origin(Vec3d(o.x(), o.y(), 0.));
+    print.set_plate_index(plate); // Orca's messages name the plate ("Plate %d: ...")
+    g_model.curr_plate_index = plate; // whose layer G-codes (pauses...) the print takes, as Orca's
+    print.set_calib_params(g_calib);
+    pa_pattern_gcode(config, plate);
+    // As BackgroundSlicingProcess::process_fff: Bambu printers skip checks and take Bambu-only G-code paths.
+    print.is_BBL_printer() = g_bundle && g_bundle->is_bbl_vendor();
+    print.apply(g_model, config);
+    return config;
+}
+
+// Whether [plate]'s kept slice is still its G-code: the current model and settings applied to its Print, as Orca's
+// background process does after each change, leave the G-code export done. Orca keeps other plates' slices this way
+// when one plate changes.
+JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_plateSliced(JNIEnv *, jclass, jint plate)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (plate < 0 || plate >= plate_count() || !g_plates[plate].print || !g_plates[plate].result)
+        return JNI_FALSE;
+    Print &print = *g_plates[plate].print;
+    if (g_slicing == &print)
+        return JNI_FALSE; // being sliced
+    bool done = false;
+    try {
+        apply_plate(print, plate);
+        done = print.is_step_done(psGCodeExport);
+    } catch (const std::exception &) {
+    }
+    g_model.curr_plate_index = g_current_plate;
+    return done;
+}
+
 JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, jstring outPath, jstring nameBase)
 {
     g_error_object = -1;
@@ -803,48 +867,18 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
         if (!kept)
             kept = std::make_shared<Print>();
         slot = kept;
+        g_slicing = slot.get();
     }
+    struct Slicing { ~Slicing() { std::lock_guard<std::mutex> lock(g_mutex); g_slicing = nullptr; } } slicing;
     Print &print = *slot; // outside the try: its objects name the parts in SlicingErrors
     try {
         DynamicPrintConfig config;
         {
             // Print::apply copies the model, so edits can continue while process() runs.
             std::lock_guard<std::mutex> lock(g_mutex);
-            // Every plate's tower position, in the project's wipe_tower_x/y lists the print reads at its plate index.
-            store_wipe_tower_positions();
-            // As Plater::priv::update_background_process: full_config(false) keeps the filament arrays one column per
-            // variant and fills filament_self_index. shortcut: single extruder (Orca passes filament maps on multi).
-            config = g_bundle ? g_bundle->full_config(false) : current_config();
-            if (g_model.objects.empty())
-                throw std::runtime_error("No model loaded");
             if (plate != g_current_plate)
                 throw std::runtime_error("The plate changed while slicing started");
-            config.apply(g_plates[g_current_plate].config); // BackgroundSlicingProcess::apply: the plate's settings win
-            // Orca slices the current plate: instances outside its area are left out, G-code is relative to it.
-            const Vec2d o = plate_origin(bed_box(), g_current_plate);
-            Pointfs shape = config.option<ConfigOptionPoints>("printable_area")->values;
-            for (Vec2d &p : shape)
-                p += o;
-            g_model.update_print_volume_state(BuildVolume(shape, config.opt_float("printable_height"), {}, {}));
-            bool any = false;
-            for (const ModelObject *mo : g_model.objects)
-                for (const ModelInstance *mi : mo->instances) {
-                    // GLCanvas3D's object_clashed_text: Orca blocks slicing while anything straddles the plate edge.
-                    if (mi->printable && mi->print_volume_state == ModelInstancePVS_Partly_Outside)
-                        throw std::runtime_error("\"" + mo->name + "\" is laid over the boundary of the plate or exceeds the height limit. "
-                            "Move it totally on or off the plate, or scale it down (tap the object, then Scale to fit).");
-                    any = any || mi->is_printable();
-                }
-            if (!any) // matched by text: Native.NOTHING_TO_SLICE
-                throw std::runtime_error("Nothing to slice on this plate");
-            print.set_plate_origin(Vec3d(o.x(), o.y(), 0.));
-            print.set_plate_index(g_current_plate); // Orca's messages name the plate ("Plate %d: ...")
-            g_model.curr_plate_index = g_current_plate; // whose layer G-codes (pauses...) the print takes, as Orca's
-            print.set_calib_params(g_calib);
-            pa_pattern_gcode(config);
-            // As BackgroundSlicingProcess::process_fff: Bambu printers skip checks and take Bambu-only G-code paths.
-            print.is_BBL_printer() = g_bundle && g_bundle->is_bbl_vendor();
-            print.apply(g_model, config);
+            config = apply_plate(print, plate);
         }
         // Warnings Orca shows as notifications after slicing: validate()'s, then the steps' (support necessity, ...).
         std::vector<StringObjectException> checks;

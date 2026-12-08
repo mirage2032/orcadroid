@@ -102,7 +102,7 @@ class MainActivity : ComponentActivity() {
     private val gcodeNames = mutableMapOf<Int, String>()
     private fun plateGcodeFile(p: Int) = File(cacheDir, "plate_${p + 1}.gcode")
     /** Plates whose G-code is up to date with the model (Orca's "all sliced plates"). */
-    private val slicedPlates get() = (0 until scene.plateCount).filter { slicedAt[it] == scene.editRevision }
+    private val slicedPlates get() = validPlates.filter { it < scene.plateCount }.sorted()
 
     /** Selected printer, filament and process names, by Native.PRINTER/FILAMENT/PROCESS; null before a printer is chosen. */
     private var presetNames by mutableStateOf(arrayOfNulls<String>(3))
@@ -114,10 +114,28 @@ class MainActivity : ComponentActivity() {
     private var busy by mutableStateOf(false)
     /** Running slice: percent and Orca's step text; null when not slicing. */
     private var progress by mutableStateOf<Pair<Int, String>?>(null)
-    /** Scene revision the G-code in cache/plate.gcode was sliced from; -1 for none. */
-    /** Per plate, the [Scene.editRevision] its G-code was sliced at; stale once the model changes. */
-    private val slicedAt = androidx.compose.runtime.mutableStateMapOf<Int, Int>()
-    private val plateSliced get() = slicedAt[scene.currentPlate] == scene.editRevision
+    /**
+     * Plates whose kept slice is still their G-code (Native.plateSliced, checked once edits settle): as Orca, a change
+     * on one plate leaves the others sliced. Send and Save check again before using a file.
+     */
+    private var validPlates by mutableStateOf(emptySet<Int>())
+    private val plateSliced get() = scene.currentPlate in validPlates
+
+    /** Null when [plates] are all still sliced, else the message to show instead of using their G-code. */
+    private fun staleMessage(plates: List<Int>) =
+        plates.firstOrNull { !Native.plateSliced(it) }?.let { "Plate ${it + 1} changed since it was sliced: slice it again" }
+
+    /** Orca's Delete plate; the plates after it move up with their G-code files, as their slices do natively. */
+    private fun deletePlate(p: Int) {
+        val count = scene.plateCount
+        runCatching { scene.deletePlate(p) }.onFailure { status = it.message.orEmpty(); return }
+        plateGcodeFile(p).delete()
+        for (k in p + 1 until count) plateGcodeFile(k).renameTo(plateGcodeFile(k - 1))
+        val names = gcodeNames.toMap()
+        gcodeNames.clear()
+        names.forEach { (k, v) -> if (k < p) gcodeNames[k] = v else if (k > p) gcodeNames[k - 1] = v }
+        validPlates = validPlates.filter { it != p }.map { if (it > p) it - 1 else it }.toSet()
+    }
     private var modelName = "plate"
     private var sendDialog by mutableStateOf(false)
     private var connectionDialog by mutableStateOf(false)
@@ -825,7 +843,7 @@ class MainActivity : ComponentActivity() {
                         onClick = { open = false; saveAllFiles() })
                     DropdownMenuItem(text = { Text("Plate settings…") }, onClick = { open = false; plateSettingsOpen = true })
                     if (scene.plateCount > 1) DropdownMenuItem(text = { Text("Remove the selected plate") },
-                        onClick = { open = false; scene.deletePlate(scene.currentPlate) })
+                        onClick = { open = false; deletePlate(scene.currentPlate) })
                 }
             }
         }
@@ -1108,7 +1126,6 @@ class MainActivity : ComponentActivity() {
         status = ""
         notices = emptyList()
         progress = 0 to "Starting"
-        val revision = scene.editRevision
         val current = scene.currentPlate
         val plates = if (all) (0 until scene.plateCount).filter { it != current } + current else listOf(current)
         // The slice notification needs this on Android 13+; asked once, slicing works either way.
@@ -1153,7 +1170,7 @@ class MainActivity : ComponentActivity() {
                     // A failed slice is an error notice that stays until closed, as Orca's slicing error.
                     result.exceptionOrNull()?.message?.takeIf { it != Native.CANCELED && !(plates.size > 1 && it == Native.NOTHING_TO_SLICE) }
                         ?.let { notices = notices + Notice(Notice.Level.ERROR, it.trim(), Native.sliceErrorObject(), if (plates.size > 1) p else -1) }
-                    if (result.isSuccess) slicedAt[p] = revision
+                    if (result.isSuccess) validPlates = validPlates + p
                     else if (result.exceptionOrNull()?.message == Native.CANCELED) break
                     else if (plates.size > 1 && result.exceptionOrNull()?.message == Native.NOTHING_TO_SLICE) empty++ // Orca skips empty plates
                     else failed += "plate ${p + 1}: ${result.exceptionOrNull()?.message}"
@@ -1169,7 +1186,7 @@ class MainActivity : ComponentActivity() {
                 failed.isEmpty() -> "Sliced ${plates.size - empty} plate(s)" + if (empty > 0) ", $empty empty" else ""
                 else -> "Sliced ${plates.size - failed.size - empty} of ${plates.size} plates"
             }
-            if (slicedAt[scene.currentPlate] == scene.editRevision) tab = TAB_PREVIEW // Orca shows the result right after slicing
+            if (plateSliced) tab = TAB_PREVIEW // Orca shows the result right after slicing
             busy = false
         }
     }
@@ -1180,6 +1197,7 @@ class MainActivity : ComponentActivity() {
         val plates = slicedPlates
         lifecycleScope.launch {
             status = withContext(Dispatchers.IO) {
+                staleMessage(plates)?.let { return@withContext it }
                 val host = Moonraker(moonrakerUrl, moonrakerKey)
                 var done = 0
                 val error = plates.firstNotNullOfOrNull { p ->
@@ -1196,7 +1214,7 @@ class MainActivity : ComponentActivity() {
         val plates = slicedPlates
         lifecycleScope.launch {
             status = withContext(Dispatchers.IO) {
-                runCatching {
+                staleMessage(plates) ?: runCatching {
                     val dir = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,
                         android.provider.DocumentsContract.getTreeDocumentId(tree))
                     for (p in plates) {
@@ -1216,7 +1234,7 @@ class MainActivity : ComponentActivity() {
         val name = gcodeName
         lifecycleScope.launch {
             status = withContext(Dispatchers.IO) {
-                runCatching { Moonraker(moonrakerUrl, moonrakerKey).upload(gcodeFile, name, print) }
+                staleMessage(listOf(scene.currentPlate)) ?: runCatching { Moonraker(moonrakerUrl, moonrakerKey).upload(gcodeFile, name, print) }
                     .fold({ (path, queued) -> when { !print -> "Uploaded $path"; queued -> "Queued $path: the printer starts it when ready"; else -> "Printing $path" } },
                         { "Upload failed: ${it.message}" })
             }
@@ -1264,7 +1282,7 @@ class MainActivity : ComponentActivity() {
     private fun exportGcode(uri: Uri) {
         lifecycleScope.launch {
             status = withContext(Dispatchers.IO) {
-                runCatching {
+                staleMessage(listOf(scene.currentPlate)) ?: runCatching {
                     contentResolver.openOutputStream(uri)!!.use { out -> gcodeFile.inputStream().use { it.copyTo(out) } }
                     "Saved $gcodeName"
                 }.getOrElse { "Save failed: ${it.message}" }
@@ -1437,6 +1455,14 @@ class MainActivity : ComponentActivity() {
         val previewing = tab == TAB_PREVIEW && plateSliced
         // A plate sliced earlier shows its own result again (the preview holds one at a time).
         androidx.compose.runtime.LaunchedEffect(scene.currentPlate, plateSliced) { if (plateSliced) Native.showPlateResult(scene.currentPlate) }
+        // Orca's per-plate Print::apply after changes: which plates' slices still hold, once edits settle (a drag is
+        // many revisions; the check copies the model).
+        androidx.compose.runtime.LaunchedEffect(scene.revision, settingsRevision, filaments, scene.plateCount, busy) {
+            if (busy || validPlates.isEmpty()) return@LaunchedEffect
+            kotlinx.coroutines.delay(300)
+            val plates = validPlates
+            validPlates = withContext(Dispatchers.Default) { plates.filter { Native.plateSliced(it) }.toSet() }
+        }
         // Objects in their filament's colour (shortcut: a part on another filament is drawn in its object's colour).
         // The prime tower follows the objects (its height), the filaments, the plate and the settings.
         androidx.compose.runtime.LaunchedEffect(scene.revision, filaments, settingsRevision, scene.currentPlate) { scene.refreshWipeTower() }

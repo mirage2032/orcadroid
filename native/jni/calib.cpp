@@ -483,22 +483,22 @@ static void calib_pa_pattern(const Calib_Params &params)
     g_model.calib_pa_pattern = std::make_unique<CalibPressureAdvancePattern>(pa_pattern);
 }
 
-// Plater::_calib_pa_pattern_gen_gcode, before each slice: the pattern of every handle on the current plate, merged layer
+// Plater::_calib_pa_pattern_gen_gcode, before each slice: the pattern of every handle on [plate], merged layer
 // by layer into the plate's custom G-code.
-void pa_pattern_gcode(const DynamicPrintConfig &config)
+void pa_pattern_gcode(const DynamicPrintConfig &config, int plate)
 {
     if (!g_model.calib_pa_pattern || g_calib.mode != CalibMode::Calib_PA_Pattern)
         return;
     const BoundingBoxf bed = bed_box();
-    const Vec2d o = plate_origin(bed, g_current_plate);
+    const Vec2d o = plate_origin(bed, plate);
     std::vector<CustomGCode::Info> mgc;
     for (const ModelObject *obj : g_model.objects)
-        if (plate_of(bed, *obj) == g_current_plate)
+        if (plate_of(bed, *obj) == plate)
             mgc.emplace_back(g_model.calib_pa_pattern->generate_custom_gcodes(config, g_bundle->is_bbl_vendor(), *obj, Vec3d(o.x(), o.y(), 0.)));
-    g_model.curr_plate_index = g_current_plate;
+    g_model.curr_plate_index = plate;
     if (mgc.empty())
         return;
-    CustomGCode::Info &pcgc = g_model.plates_custom_gcodes[g_current_plate];
+    CustomGCode::Info &pcgc = g_model.plates_custom_gcodes[plate];
     pcgc = std::move(mgc[0]);
     for (size_t i = 0; i < pcgc.gcodes.size(); ++i)
         for (size_t k = 1; k < mgc.size(); ++k)

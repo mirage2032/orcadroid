@@ -119,7 +119,7 @@ Vec2d plate_origin(const BoundingBoxf &bed, int i, int count = plate_count());
 int plate_of(const BoundingBoxf &bed, const ModelObject &mo, size_t inst = 0);
 void reset_wipe_towers();
 size_t overrides(const ModelConfig &config);
-void pa_pattern_gcode(const DynamicPrintConfig &config); // calib.cpp
+void pa_pattern_gcode(const DynamicPrintConfig &config, int plate); // calib.cpp
 void place_free(ModelObject &mo, size_t i); // moves an instance to a free spot on the current plate
 }
 
