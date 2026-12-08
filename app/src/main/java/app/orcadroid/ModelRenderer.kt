@@ -460,31 +460,34 @@ class ModelRenderer : GLSurfaceView.Renderer {
     }
 
     /**
-     * The view is being turned, panned or zoomed: the preview then draws at the quality [level] its moving frames can
-     * keep up with. Level 0 is full quality; 1 draws at half width and height into [lowFbo], stretched to the screen (a
-     * quarter of the pixels); 2 to 4 also join runs of that many moves of a path into one line (libvgcode's stride).
-     * Each moving frame is timed: past [FRAME_MS] the level goes up, and it comes down when the level below would fit
-     * too. The level is kept from one gesture to the next. A still view is drawn in full. Set from the UI thread.
+     * The view is being turned, panned or zoomed: the preview then draws only as coarse as this device needs to keep
+     * [FRAME_MS] for the lines in view. Moving frames are timed, giving the GPU's time per line drawn ([msPerLine], a
+     * property of the device, kept between gestures); each frame takes the smallest [stride] (runs of that many moves of a
+     * path drawn as one line, libvgcode's) at which the lines in view fit in [FRAME_MS], so a light print is never
+     * simplified. Past a stride of 4, it also draws at half width and height into [lowFbo], stretched to the screen.
+     * A still view is drawn in full. Set from the UI thread.
      */
     @Volatile var moving = false
-    private var level = 0
-    private var levelFrames = 0 // moving frames timed at this level
-    private var frameMs = 0f    // their running average
+    private var msPerLine = 0f    // GPU time per line drawn, 0 until measured
+    private var shownLines = 0    // lines in view at the last frame, before the stride
+    private var gestureFrames = 0 // moving frames since the gesture began
+    private var stride = 1
+    private var lowRes = false
 
-    /** Adapts [level] to [ms], the time the last moving frame took on the GPU. GL thread. */
-    private fun timeMovingFrame(ms: Float) {
-        // The first frame at a level pays for setting it up (the framebuffer): not counted.
-        if (levelFrames++ == 0) return
-        frameMs = if (levelFrames == 2) ms else 0.7f * frameMs + 0.3f * ms
-        if (levelFrames < 4) return
-        // A step down costs about this much more: 4x the pixels to level 0, else stride/(stride - 1) the lines.
-        val stepDown = if (level == 1) 4f else level / (level - 1f)
-        val next = when {
-            frameMs > FRAME_MS && level < 4 -> level + 1
-            level > 0 && frameMs * stepDown < 0.8f * FRAME_MS -> level - 1
-            else -> level
-        }
-        if (next != level) { level = next; levelFrames = 0 }
+    /** Picks this moving frame's [stride] and [lowRes] from what the last frames measured. GL thread. */
+    private fun chooseQuality() {
+        val predict = { s: Int -> msPerLine * shownLines / s }
+        stride = (1..4).firstOrNull { predict(it) <= FRAME_MS } ?: 4
+        // Half resolution only when 4 is not enough: it lowers the pixels, which lines in view hardly depend on.
+        lowRes = if (lowRes) predict(4) > 0.5f * FRAME_MS else predict(4) > FRAME_MS
+    }
+
+    /** Learns from [ms], the GPU time of a moving frame that drew [shown] lines at [stride]. GL thread. */
+    private fun timeMovingFrame(ms: Float, shown: Int) {
+        // The first frames of a gesture run on a GPU still clocked for idle: not counted.
+        if (gestureFrames++ < 2 || shown == 0) return
+        val sample = ms / ((shown + stride - 1) / stride)
+        msPerLine = if (msPerLine == 0f) sample else 0.7f * msPerLine + 0.3f * sample
     }
     private var lowFbo = 0
     private var lowSize = 0 to 0
@@ -568,7 +571,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
         val vp = viewProj()
         // Moving the preview: everything below goes to the half-size framebuffer, stretched to the screen at the end.
         val timed = preview && moving
-        val low = if (timed && level > 0) bindLowFramebuffer() else null
+        if (timed) chooseQuality() else gestureFrames = 0
+        val low = if (timed && lowRes) bindLowFramebuffer() else null
         if (dark) glClearColor(0.17f, 0.18f, 0.19f, 1f) else glClearColor(0.92f, 0.92f, 0.94f, 1f)
         glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
         glUseProgram(program)
@@ -636,7 +640,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
             val (view, proj) = viewAndProj()
             // Print adds the plate origin back for the G-code processor (set_xy_offset): toolpaths already sit on their plate.
             val t0 = System.nanoTime()
-            Native.previewRender(view, proj, if (timed) max(1, level) else 1)
+            val shown = Native.previewRender(view, proj, if (timed) stride else 1)
+            shownLines = shown
             glBindVertexArray(0) // libvgcode leaves its own vertex array and program bound
             glEnable(GL_DEPTH_TEST)
             if (low != null) {
@@ -648,7 +653,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
             }
             // shortcut: glFinish waits for the GPU, so the time is the draw's own; it costs the CPU/GPU overlap of
             // moving frames only, where the CPU side is small.
-            if (timed) { glFinish(); timeMovingFrame((System.nanoTime() - t0) / 1e6f) }
+            if (timed) { glFinish(); timeMovingFrame((System.nanoTime() - t0) / 1e6f, shown) }
             return
         }
 

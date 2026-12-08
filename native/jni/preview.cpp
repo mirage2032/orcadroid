@@ -158,8 +158,10 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewSurfaceCreated(JNIEnv *,
 
 // Draws the toolpaths with the app camera's column-major view and projection matrices. GL thread.
 // [stride]: runs of this many segments of a path drawn as one, 1 draws all (Viewer::set_segment_stride, OrcaDroid's libvgcode patch).
-JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewRender(JNIEnv *env, jclass, jfloatArray view, jfloatArray projection, jint stride)
+// Returns how many segments the view shows, before the stride.
+JNIEXPORT jint JNICALL Java_app_orcadroid_Native_previewRender(JNIEnv *env, jclass, jfloatArray view, jfloatArray projection, jint stride)
 {
+    jint shown = 0;
     std::lock_guard<std::mutex> lock(g_preview_mutex);
     try {
         ensure_loaded();
@@ -175,6 +177,7 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewRender(JNIEnv *env, jcla
             g_viewer->render(to_mat(env, view), to_mat(env, projection));
             if (g_viewer->has_translucent_toolpaths())
                 g_viewer->render_translucent(to_mat(env, view), to_mat(env, projection));
+            shown = jint(g_viewer->get_enabled_segments_count());
         }
         g_error.clear();
     } catch (const std::exception &e) {
@@ -183,6 +186,7 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewRender(JNIEnv *env, jcla
         g_error = e.what();
         g_pending = false;
     }
+    return shown;
 }
 
 // "layers\tlow\thigh\tmoves first\tmoves last\tmove shown\tview type\testimated seconds\tgrams\terror"; layers 0 when nothing

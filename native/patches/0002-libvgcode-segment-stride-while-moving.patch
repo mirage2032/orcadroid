@@ -1,8 +1,8 @@
 diff --git a/src/libvgcode/include/Viewer.hpp b/src/libvgcode/include/Viewer.hpp
-index 7343f75a..02d00fdf 100644
+index 7343f75a..9ab27ac3 100644
 --- a/src/libvgcode/include/Viewer.hpp
 +++ b/src/libvgcode/include/Viewer.hpp
-@@ -90,6 +90,11 @@ public:
+@@ -90,6 +90,13 @@ public:
      //
      void set_tone(float exposure, float saturation);
      //
@@ -10,6 +10,8 @@ index 7343f75a..02d00fdf 100644
 +    // drawn as one straight segment; 1, the default, draws them all. OpenGL ES only (the desktop shaders draw all).
 +    //
 +    void set_segment_stride(size_t stride);
++    // OrcaDroid: how many segments a draw shows, before the stride
++    size_t get_enabled_segments_count() const;
 +    //
      // ORCA: section view. Cuts away where dot(plane, (x, y, z, 1)) < 0; { 0, 0, 0, 1 } keeps all.
      //
@@ -49,16 +51,21 @@ index b4983ccf..c695720a 100644
  "  vec3 pos_b = texelFetch(position_tex, tex_coord(position_tex, id_b), 0).xyz;\n"
  "  vec3 line = pos_b - pos_a;\n"
 diff --git a/src/libvgcode/src/Viewer.cpp b/src/libvgcode/src/Viewer.cpp
-index f61cd07c..3de387db 100644
+index f61cd07c..46d265d5 100644
 --- a/src/libvgcode/src/Viewer.cpp
 +++ b/src/libvgcode/src/Viewer.cpp
-@@ -84,6 +84,11 @@ void Viewer::set_tone(float exposure, float saturation)
+@@ -84,6 +84,16 @@ void Viewer::set_tone(float exposure, float saturation)
      m_impl->set_tone(exposure, saturation);
  }
  
 +void Viewer::set_segment_stride(size_t stride)
 +{
 +    m_impl->set_segment_stride(stride);
++}
++
++size_t Viewer::get_enabled_segments_count() const
++{
++    return m_impl->get_enabled_segments_count();
 +}
 +
  void Viewer::set_clipping_plane(const std::array<float, 4>& plane)
@@ -109,18 +116,23 @@ index 7908fbed..cd53b4f5 100644
          }
          // ORCA: realistic view. 6 vertices per caster ribbon.
 diff --git a/src/libvgcode/src/ViewerImpl.hpp b/src/libvgcode/src/ViewerImpl.hpp
-index d9394d7e..cec07ce9 100644
+index d9394d7e..a678a44c 100644
 --- a/src/libvgcode/src/ViewerImpl.hpp
 +++ b/src/libvgcode/src/ViewerImpl.hpp
-@@ -97,6 +97,7 @@ public:
+@@ -97,6 +97,12 @@ public:
      // caller decides which of the two it varies with the realistic view setting.
      //
      void set_tone(float exposure, float saturation);
 +    void set_segment_stride(size_t stride) { m_segment_stride = stride > 0 ? stride : 1; }
++#ifdef ENABLE_OPENGL_ES
++    size_t get_enabled_segments_count() const { return m_texture_data.get_enabled_segments_count(); }
++#else
++    size_t get_enabled_segments_count() const { return m_enabled_segments_count; }
++#endif // ENABLE_OPENGL_ES
      // ORCA: section view, see Viewer::set_clipping_plane()
      void set_clipping_plane(const std::array<float, 4>& plane) { m_clipping_plane = plane; }
      void set_light_top_dir(const Vec3& direction) { m_light_top_dir = direction; }
-@@ -392,6 +393,8 @@ private:
+@@ -392,6 +398,8 @@ private:
          int instances_count{ -1 };
          int first_instance{ -1 };
          int clipping_plane{ -1 };
@@ -129,7 +141,7 @@ index d9394d7e..cec07ce9 100644
  
          void init(unsigned int shader_id);
      };
-@@ -578,6 +581,8 @@ private:
+@@ -578,6 +586,8 @@ private:
      //
      float m_exposure{ 1.0f };
      float m_saturation{ 1.0f };

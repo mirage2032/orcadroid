@@ -76,7 +76,7 @@ object Native {
 
     @JvmStatic external fun previewSurfaceCreated()
 
-    @JvmStatic external fun previewRender(view: FloatArray, projection: FloatArray, stride: Int)
+    @JvmStatic external fun previewRender(view: FloatArray, projection: FloatArray, stride: Int): Int
 
     /** "layers\tlow\thigh\tmoves first\tmoves last\tmove shown\tview type\tseconds\terror"; layers 0 before data loads. */
     @JvmStatic external fun previewState(): String
