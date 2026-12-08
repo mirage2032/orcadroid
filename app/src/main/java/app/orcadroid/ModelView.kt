@@ -7,6 +7,7 @@ import android.view.GestureDetector
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ViewConfiguration
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -135,7 +136,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 if (mode == Mode.PAINT) scene.paintStop() // a second finger turns a stroke into a view gesture
                 mode = Mode.TWO_FINGER
                 moved = true
-                startSpan = span(e).coerceAtLeast(1f)
+                startSpan = span(e).coerceAtLeast(1f); lastSpan = span(e)
                 startDistance = renderer.distance
                 lastCx = (e.getX(0) + e.getX(1)) / 2
                 lastCy = (e.getY(0) + e.getY(1)) / 2
@@ -163,7 +164,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 val v = e.getAxisValue(MotionEvent.AXIS_VSCROLL)
                 renderer.distance = (renderer.distance * (1f - 0.1f * v)).coerceIn(10f, 5000f)
                 renderer.moving = true
-                removeCallbacks(settle); postDelayed(settle, 150) // the wheel has no "up": full quality once it rests
+                removeCallbacks(settle); postDelayed(settle, SETTLE_MS) // the wheel has no "up": full quality once it rests
                 requestRender()
                 return true
             }
@@ -173,9 +174,14 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
     }
 
     private var towerStart: FloatArray? = null
+    private var lastSpan = 0f // two fingers' spread at the last move, to tell a resting pinch from a moving one
 
-    /** Draws in full again once the view stops moving (the preview draws at a lower resolution while it moves). */
+    /**
+     * Draws in full again once the view stops moving (the preview draws coarser while it moves): at the end of the
+     * gesture, or when a held finger rests for [SETTLE_MS].
+     */
     private val settle = Runnable { renderer.moving = false; requestRender() }
+    private companion object { const val SETTLE_MS = 150L }
 
     private fun endGesture() {
         if (renderer.moving) { removeCallbacks(settle); settle.run() }
@@ -190,7 +196,17 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
     }
 
     private fun onMove(e: MotionEvent) {
-        if (mode == Mode.ORBIT || mode == Mode.PAN || mode == Mode.TWO_FINGER) renderer.moving = true
+        if (mode == Mode.ORBIT || mode == Mode.PAN || mode == Mode.TWO_FINGER) {
+            // A resting finger still reports sub-pixel moves: only a real move counts, so the full frame stays.
+            val real = if (mode == Mode.TWO_FINGER) e.pointerCount >= 2 && (abs(span(e) - lastSpan) +
+                abs((e.getX(0) + e.getX(1)) / 2 - lastCx) + abs((e.getY(0) + e.getY(1)) / 2 - lastCy) > 1.5f)
+            else abs(e.x - lastX) + abs(e.y - lastY) > 1.5f
+            if (mode == Mode.TWO_FINGER && e.pointerCount >= 2) lastSpan = span(e)
+            if (real) {
+                renderer.moving = true
+                removeCallbacks(settle); postDelayed(settle, SETTLE_MS)
+            }
+        }
         when (mode) {
             Mode.ORBIT -> {
                 renderer.yaw -= (e.x - lastX) * 0.3f

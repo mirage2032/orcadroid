@@ -460,11 +460,32 @@ class ModelRenderer : GLSurfaceView.Renderer {
     }
 
     /**
-     * The view is being turned, panned or zoomed: the preview then draws at half width and height into [lowFbo] and is
-     * stretched to the screen, a quarter of the pixels, so big toolpaths keep up with the finger. The frame after the
-     * gesture is drawn in full. Set from the UI thread.
+     * The view is being turned, panned or zoomed: the preview then draws at the quality [level] its moving frames can
+     * keep up with. Level 0 is full quality; 1 draws at half width and height into [lowFbo], stretched to the screen (a
+     * quarter of the pixels); 2 to 4 also join runs of that many moves of a path into one line (libvgcode's stride).
+     * Each moving frame is timed: past [FRAME_MS] the level goes up, and it comes down when the level below would fit
+     * too. The level is kept from one gesture to the next. A still view is drawn in full. Set from the UI thread.
      */
     @Volatile var moving = false
+    private var level = 0
+    private var levelFrames = 0 // moving frames timed at this level
+    private var frameMs = 0f    // their running average
+
+    /** Adapts [level] to [ms], the time the last moving frame took on the GPU. GL thread. */
+    private fun timeMovingFrame(ms: Float) {
+        // The first frame at a level pays for setting it up (the framebuffer): not counted.
+        if (levelFrames++ == 0) return
+        frameMs = if (levelFrames == 2) ms else 0.7f * frameMs + 0.3f * ms
+        if (levelFrames < 4) return
+        // A step down costs about this much more: 4x the pixels to level 0, else stride/(stride - 1) the lines.
+        val stepDown = if (level == 1) 4f else level / (level - 1f)
+        val next = when {
+            frameMs > FRAME_MS && level < 4 -> level + 1
+            level > 0 && frameMs * stepDown < 0.8f * FRAME_MS -> level - 1
+            else -> level
+        }
+        if (next != level) { level = next; levelFrames = 0 }
+    }
     private var lowFbo = 0
     private var lowSize = 0 to 0
     private val lowIds = IntArray(3) // framebuffer, colour and depth renderbuffers
@@ -546,7 +567,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
         }
         val vp = viewProj()
         // Moving the preview: everything below goes to the half-size framebuffer, stretched to the screen at the end.
-        val low = if (preview && moving) bindLowFramebuffer() else null
+        val timed = preview && moving
+        val low = if (timed && level > 0) bindLowFramebuffer() else null
         if (dark) glClearColor(0.17f, 0.18f, 0.19f, 1f) else glClearColor(0.92f, 0.92f, 0.94f, 1f)
         glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
         glUseProgram(program)
@@ -613,7 +635,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
         if (preview) {
             val (view, proj) = viewAndProj()
             // Print adds the plate origin back for the G-code processor (set_xy_offset): toolpaths already sit on their plate.
-            Native.previewRender(view, proj, low != null)
+            val t0 = System.nanoTime()
+            Native.previewRender(view, proj, if (timed) max(1, level) else 1)
             glBindVertexArray(0) // libvgcode leaves its own vertex array and program bound
             glEnable(GL_DEPTH_TEST)
             if (low != null) {
@@ -623,6 +646,9 @@ class ModelRenderer : GLSurfaceView.Renderer {
                 glBindFramebuffer(GL_FRAMEBUFFER, 0)
                 glViewport(0, 0, width, height)
             }
+            // shortcut: glFinish waits for the GPU, so the time is the draw's own; it costs the CPU/GPU overlap of
+            // moving frames only, where the CPU side is small.
+            if (timed) { glFinish(); timeMovingFrame((System.nanoTime() - t0) / 1e6f) }
             return
         }
 
@@ -988,6 +1014,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
 
     companion object {
         const val FOV_Y = 40f
+        /** GPU time a moving preview frame aims to stay under: 60 frames a second with room for the rest. */
+        private const val FRAME_MS = 12f
         /** Orca's printbed shader for a third-party texture (non_svg_color, opaque background off): the texture as is. */
         private const val TEXTURE_VERTEX = """#version 300 es
 layout(location = 0) in vec3 aPos;
