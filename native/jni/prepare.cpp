@@ -14,6 +14,10 @@
 #include "GLShadersManager.hpp"
 #include "GUI_App.hpp"
 #include "libslic3r/BuildVolume.hpp"
+#include "libslic3r/PresetBundle.hpp"
+
+#include <boost/algorithm/string/predicate.hpp>
+#include <boost/filesystem/operations.hpp>
 
 using namespace Slic3r;
 
@@ -24,6 +28,55 @@ bool g_shaders_loaded = false;
 long g_loaded_generation = -1;
 size_t g_loaded_objects = 0;
 std::vector<std::string> g_loaded_colours;
+// The printer's bed model (Bed3D::m_model).
+GUI::GLModel g_bed;
+
+// Bed3D::set_shape's model file: the printer's bed_custom_model, else (Bed3D::detect_type) the first preset up its
+// parents with the same printable area that names a model. "" for none. Caller holds g_mutex.
+std::string bed_model_file()
+{
+    const PresetCollection& printers = g_bundle->printers;
+    const DynamicPrintConfig& edited = printers.get_edited_preset().config;
+    std::string out = edited.opt_string("bed_custom_model");
+    const auto* area = edited.option<ConfigOptionPoints>("printable_area");
+    for (const Preset* p = &printers.get_selected_preset(); out.empty() && p != nullptr && area; p = printers.get_preset_parent(*p)) {
+        const auto* own = p->config.option<ConfigOptionPoints>("printable_area");
+        if (own == nullptr || own->values != area->values)
+            continue;
+        if (p->is_system)
+            out = PresetUtils::system_printer_bed_model(*p);
+        else if (p->config.has("printer_model") && !p->config.opt_string("printer_model").empty())
+            out = g_bundle->get_stl_model_for_printer_model(p->config.opt_string("printer_model"));
+    }
+    boost::system::error_code ec;
+    return boost::algorithm::iends_with(out, ".stl") && boost::filesystem::exists(out, ec) ? out : std::string();
+}
+
+// Bed3D::render_model: the bed model under the plate (its centre under the plate's, 0.45 mm down), in the hotbed shader.
+void render_bed_model(const BuildVolume& build_volume, const Transform3d& view, const Transform3d& projection)
+{
+    const std::string file = bed_model_file();
+    if (file.empty())
+        return;
+    if (g_bed.get_filename() != file && g_bed.init_from_file(file))
+        g_bed.set_color({ 0.255f, 0.255f, 0.283f, 1.0f }); // Bed3D::DEFAULT_MODEL_COLOR_DARK
+    GLShaderProgram* shader = GUI::gl_shaders().get_shader("hotbed");
+    if (g_bed.get_filename() != file || shader == nullptr)
+        return;
+    Vec3d offset = build_volume.bounding_volume().center();
+    offset.z() = -0.41 - 0.04; // GROUND_Z
+    // shortcut: Bed3D's bbl-3dp- offset hack is left out (Bambu printers are not offered).
+    const Transform3d model = Geometry::assemble_transform(offset);
+    shader->start_using();
+    shader->set_uniform("emission_factor", 0.0f);
+    shader->set_uniform("volume_world_matrix", model);
+    shader->set_uniform("view_model_matrix", view * model);
+    shader->set_uniform("projection_matrix", projection);
+    shader->set_uniform("view_normal_matrix", Matrix3d(view.matrix().block(0, 0, 3, 3) * model.matrix().block(0, 0, 3, 3).inverse().transpose()));
+    shader->set_uniform("print_volume.type", -1); // no extruder areas
+    g_bed.render();
+    shader->stop_using();
+}
 
 // The model's objects, every instance, as GLCanvas3D::reload_scene; coloured by filament as
 // GLVolumeCollection::update_colors_by_extruder. Caller holds g_mutex.
@@ -70,6 +123,7 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_prepareSurfaceCreated(JNIEnv*, 
     std::lock_guard<std::mutex> lock(g_mutex);
     gladLoaderLoadGLES2();
     g_volumes.clear();
+    g_bed.reset();
     GUI::gl_shaders().shutdown();
     g_shaders_loaded = false;
     g_loaded_generation = -1;
@@ -137,6 +191,9 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_prepareRender(JNIEnv* env, 
     g_volumes.set_clipping_plane({ 0.0, 0.0, 1.0, DBL_MAX });
     g_volumes.set_show_sinking_contours(true);
     g_volumes.check_outside_state(build_volume, nullptr, nullptr);
+
+    glsafe(::glEnable(GL_DEPTH_TEST));
+    render_bed_model(build_volume, camera.view, camera.projection);
 
     shader->start_using();
     shader->set_uniform("shadow_intensity", 0.0f);

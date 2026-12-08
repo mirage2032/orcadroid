@@ -72,8 +72,9 @@ abstract class ProfilesZip : DefaultTask() {
         val root = profiles.get().asFile
         val out = output.get().asFile.also { it.deleteRecursively(); it.mkdirs() }
         ZipOutputStream(out.resolve("profiles.zip").outputStream().buffered()).use { zip ->
-            // The JSON, and the plate textures the printer models name ("bed_texture", drawn on the plate as Orca does).
-            val textureRef = Regex("\"bed_texture\"\\s*:\\s*\"([^\"]+)\"")
+            // The JSON, and the files the printer models name: the plate texture ("bed_texture") and the bed model under
+            // the plate ("bed_model"), drawn as Orca does.
+            val textureRef = Regex("\"bed_(?:texture|model)\"\\s*:\\s*\"([^\"]+)\"")
             val textures = root.listFiles()!!.filter { it.isDirectory }.flatMap { vendor ->
                 vendor.walkTopDown().filter { it.isFile && it.extension == "json" }
                     .flatMap { j -> textureRef.findAll(j.readText()).map { vendor.resolve(it.groupValues[1]) } }
