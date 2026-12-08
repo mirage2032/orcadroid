@@ -406,6 +406,9 @@ object Native {
     /** Orca's Convert from inch (or meter); returns the converted object's index. */
     @JvmStatic external fun convertUnits(obj: Int, fromMeter: Boolean): Int
 
+    /** Orca's Open G-code: the file's moves as plate 1's preview (call after [newProject]). Returns the print time. */
+    @JvmStatic external fun loadGcode(path: String): String
+
     /** Orca's New project: no objects, one plate; presets stay. */
     @JvmStatic external fun newProject()
     /** Binary STL (or Draco .drc with [drc]) of one object ([obj]) or of every object (-1), as Orca's Export STL / DRC. */

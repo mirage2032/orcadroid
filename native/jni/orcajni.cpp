@@ -1056,6 +1056,42 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_showPlateResult(JNIEnv *, j
     return JNI_TRUE;
 }
 
+// Orca's File > Open G-code (Plater::load_gcode): a G-code file's moves for the preview, as plate 1's result, after a
+// new project. Returns the estimated print time. shortcut: the settings an Orca G-code carries are not loaded (Orca
+// selects them as a project's), and the file's cost is not shown.
+JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_loadGcode(JNIEnv *env, jclass, jstring path)
+{
+    const std::string file = to_string(env, path);
+    auto result = std::make_shared<GCodeProcessorResult>();
+    try {
+        GCodeProcessor processor;
+        processor.init_filament_maps_and_nozzle_type_when_import_only_gcode();
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            GCodeProcessor::s_IsBBLPrinter = g_bundle && g_bundle->is_bbl_vendor();
+        }
+        processor.process_file(file);
+        *result = processor.extract_result();
+    } catch (const std::exception &e) {
+        throw_java(env, e.what());
+        return nullptr;
+    }
+    if (std::none_of(result->moves.begin(), result->moves.end(), [](const auto &m) { return m.type == EMoveType::Extrude; })) {
+        throw_java(env, "The selected file contains no G-code moves to preview.");
+        return nullptr;
+    }
+    const auto &mode = result->print_statistics.modes[size_t(PrintEstimatedStatistics::ETimeMode::Normal)];
+    std::vector<std::string> cols = result->extruder_colors;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_plates[0].print.reset();
+        g_plates[0].result = result;
+        g_plates[0].result_colours = cols;
+    }
+    preview_set_result(result, std::move(cols));
+    return env->NewStringUTF(short_time(get_time_dhms(mode.time)).c_str());
+}
+
 // The thumbnail sizes the printer asks for (its "thumbnails" setting), as width, height pairs.
 JNIEXPORT jintArray JNICALL Java_app_orcadroid_Native_thumbnailSizes(JNIEnv *env, jclass)
 {

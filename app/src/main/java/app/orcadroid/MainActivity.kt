@@ -102,7 +102,7 @@ class MainActivity : ComponentActivity() {
     private val gcodeNames = mutableMapOf<Int, String>()
     private fun plateGcodeFile(p: Int) = File(cacheDir, "plate_${p + 1}.gcode")
     /** Plates whose G-code is up to date with the model (Orca's "all sliced plates"). */
-    private val slicedPlates get() = validPlates.filter { it < scene.plateCount }.sorted()
+    private val slicedPlates get() = if (gcodeOnly) listOf(0) else validPlates.filter { it < scene.plateCount }.sorted()
 
     /** Selected printer, filament and process names, by Native.PRINTER/FILAMENT/PROCESS; null before a printer is chosen. */
     private var presetNames by mutableStateOf(arrayOfNulls<String>(3))
@@ -119,10 +119,12 @@ class MainActivity : ComponentActivity() {
      * on one plate leaves the others sliced. Send and Save check again before using a file.
      */
     private var validPlates by mutableStateOf(emptySet<Int>())
-    private val plateSliced get() = scene.currentPlate in validPlates
+    /** Orca's preview-only mode after Open G-code: plate 1 shows the file's moves, until objects or a new project come. */
+    private var gcodeOnly by mutableStateOf(false)
+    private val plateSliced get() = scene.currentPlate in validPlates || (gcodeOnly && scene.currentPlate == 0)
 
     /** Null when [plates] are all still sliced, else the message to show instead of using their G-code. */
-    private fun staleMessage(plates: List<Int>) =
+    private fun staleMessage(plates: List<Int>) = if (gcodeOnly) null else
         plates.firstOrNull { !Native.plateSliced(it) }?.let { "Plate ${it + 1} changed since it was sliced: slice it again" }
 
     /** Orca's Delete plate; the plates after it move up with their G-code files, as their slices do natively. */
@@ -146,6 +148,7 @@ class MainActivity : ComponentActivity() {
     /** Opens the system file picker; set by the composition (it owns the launcher). */
     private var openFile: () -> Unit = {}
     private var openProject: () -> Unit = {}
+    private var openGcode: () -> Unit = {}
     private var replaceTarget = -1 to -1
     /** Orca's Replace with 3D file for volume vol of object obj: a file picker, then the mesh swap. */
     var replaceFile: (obj: Int, vol: Int) -> Unit = { _, _ -> }
@@ -285,6 +288,35 @@ class MainActivity : ComponentActivity() {
     }
 
     /** A project just opened or saved has nothing to restore, and no unsaved changes. */
+    private fun newProject() {
+        Native.newProject(); modelName = "plate"; gcodeOnly = false; validPlates = emptySet()
+        scene.clearMeasure(); scene.reload(); projectOpened()
+    }
+
+    /** Orca's Open G-code (Plater::load_gcode): a new project whose plate 1 previews the file; Save and Send use it as is. */
+    private fun loadGcodeFile(uri: Uri) {
+        busy = true
+        newProject()
+        lifecycleScope.launch {
+            val name = displayName(uri) ?: "file.gcode"
+            val summary = withContext(Dispatchers.IO) {
+                runCatching {
+                    val file = plateGcodeFile(0)
+                    contentResolver.openInputStream(uri)!!.use { input -> file.outputStream().use { input.copyTo(it) } }
+                    Native.loadGcode(file.path)
+                }
+            }
+            summary.onSuccess {
+                gcodeNames[0] = name
+                modelName = name.substringBeforeLast('.')
+                gcodeOnly = true
+                tab = TAB_PREVIEW
+                status = "$name: $it"
+            }.onFailure { status = "Failed to load $name: ${it.message}" }
+            busy = false
+        }
+    }
+
     private fun projectOpened() { backupFile.delete(); backedUp = backupState(); savedState = backedUp }
 
     // ---- Orca's close_with_confirm: unsaved changes are offered for saving before the project is replaced ----
@@ -1408,6 +1440,10 @@ class MainActivity : ComponentActivity() {
             if (uri != null) { recent.remember(uri); load(asProject = true) { copyToCache(uri) } }
         }
         openProject = { openProjectDocument.launch(arrayOf("*/*")) }
+        val openGcodeDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) loadGcodeFile(uri)
+        }
+        openGcode = { openGcodeDocument.launch(arrayOf("*/*")) }
         val saveAllTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             if (uri != null) exportAllGcode(uri)
         }
@@ -1508,6 +1544,7 @@ class MainActivity : ComponentActivity() {
         // Orca's per-plate Print::apply after changes: which plates' slices still hold, once edits settle (a drag is
         // many revisions; the check copies the model).
         androidx.compose.runtime.LaunchedEffect(scene.revision, settingsRevision, filaments, scene.plateCount, busy) {
+            if (gcodeOnly && scene.objectCount > 0) gcodeOnly = false // objects added: the G-code is no longer the plate's
             if (busy || validPlates.isEmpty()) return@LaunchedEffect
             kotlinx.coroutines.delay(300)
             val plates = validPlates
@@ -1725,7 +1762,7 @@ class MainActivity : ComponentActivity() {
             // Orca's Home menu items: its picture, the title and a line under it.
             Row(Modifier.widthIn(max = 640.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 HomeMenuItem("home_i4.png", "New Project", "Create new project", Modifier.weight(1f)) { confirmClose {
-                    if (scene.objectCount > 0) { Native.newProject(); modelName = "plate"; scene.clearMeasure(); scene.reload(); projectOpened() }
+                    if (scene.objectCount > 0 || gcodeOnly) newProject()
                     tab = TAB_PREPARE
                 } }
                 HomeMenuItem("home_i5.png", "Open Project", "3mf", Modifier.weight(1f)) { confirmClose { openProject() } }
@@ -1765,14 +1802,15 @@ class MainActivity : ComponentActivity() {
         Box {
             RoundIconButton("menu_open", "File", enabled = !busy) { open = true }
             DropdownMenu(open, onDismissRequest = { open = false }) {
-                DropdownMenuItem(text = { Text("New project") }, enabled = scene.objectCount > 0, onClick = {
-                    open = false; confirmClose { Native.newProject(); modelName = "plate"; scene.clearMeasure(); scene.reload(); projectOpened() }
+                DropdownMenuItem(text = { Text("New project") }, enabled = scene.objectCount > 0 || gcodeOnly, onClick = {
+                    open = false; confirmClose { newProject() }
                 })
                 // Orca's Edit > Delete all: the objects go, plates and settings stay (undo brings them back).
                 DropdownMenuItem(text = { Text("Delete all") }, enabled = scene.objectCount > 0, onClick = {
                     open = false; Native.deleteAll(); scene.clearMeasure(); scene.reload()
                 })
                 DropdownMenuItem(text = { Text("Open…") }, onClick = { open = false; confirmClose { openFile() } })
+                DropdownMenuItem(text = { Text("Open G-code…") }, enabled = !busy, onClick = { open = false; confirmClose { openGcode() } })
                 DropdownMenuItem(text = { Text("Recent projects…") }, enabled = recent.list().isNotEmpty(),
                     onClick = { open = false; recentDialog = true })
                 DropdownMenuItem(text = { Text("Save project…") }, enabled = scene.objectCount > 0, onClick = { open = false; saveProjectFile() })
@@ -1965,11 +2003,12 @@ class MainActivity : ComponentActivity() {
     }
 
     /** libslic3r needs a real path with the model's extension: copy the document into the cache. */
+    private fun displayName(uri: Uri): String? = (contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+        if (it.moveToFirst()) it.getString(0) else null
+    } ?: uri.lastPathSegment)?.let { File(it).name }
+
     private fun copyToCache(uri: Uri): File {
-        val display = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0) else null
-        } ?: uri.lastPathSegment
-        var name = File(display ?: "model").name // .name drops any path in a hostile display name
+        var name = displayName(uri) ?: "model" // .name drops any path in a hostile display name
         if ('.' !in name) { // some apps hand out names without extension: take it from the MIME type
             val type = contentResolver.getType(uri).orEmpty()
             name += when { "3mf" in type || "3dmanufacturing" in type -> ".3mf"; "obj" in type -> ".obj"; else -> ".stl" }
