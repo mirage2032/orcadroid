@@ -86,6 +86,15 @@ object Native {
     const val PREPARE_SELECTED = 1
     const val PREPARE_OWN = 2
 
+    /** Orca's gizmo handle shapes as triangles (x y z, normal) in a unit frame: see SHAPE_*. */
+    @JvmStatic external fun gizmoMesh(shape: Int): FloatArray
+    /** Arrow along +Z from 0 to 1, ring of radius 1 around +Z, sphere of radius 1, cone of radius 1 from 0 to 1 along +Z, cube of side 1. */
+    const val SHAPE_ARROW = 0
+    const val SHAPE_RING = 1
+    const val SHAPE_SPHERE = 2
+    const val SHAPE_CONE = 3
+    const val SHAPE_CUBE = 4
+
     // ---- G-code preview (Orca's libvgcode); render/surface calls on the GL thread ----
 
     @JvmStatic external fun previewSurfaceCreated()

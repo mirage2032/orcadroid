@@ -8,6 +8,7 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import kotlin.math.abs
+import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -44,6 +45,8 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
     private var axis = -1
     private var startPose: Pose? = null
     private var startCenter: FloatArray? = null
+    /** The cut plane (Renderer.cutPlane) when the finger went down. */
+    private var startCut: FloatArray? = null
     /** Group gestures: each member's transform when the finger went down; null with one object selected. */
     private var groupStarts: Map<Int, FloatArray>? = null
     private var startSpan = 1f
@@ -130,6 +133,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 startPose = scene.pose
                 groupStarts = if (scene.group.isNotEmpty()) scene.groupMatrices() else null
                 startCenter = if (renderer.gizmo == GIZMO_CUT) scene.cutCenter?.copyOf() else renderer.gizmoCenter()
+                startCut = renderer.cutPlane?.copyOf()
                 if (axis >= 0) { renderer.activeAxis = axis; requestRender() }
             }
             MotionEvent.ACTION_POINTER_DOWN -> if (e.pointerCount == 2) {
@@ -265,9 +269,27 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 )
             }
             Mode.DRAG_CUT -> {
-                // Slide the plane along its normal by the finger's travel along the arrow on screen.
                 val c = startCenter ?: return
                 val p = renderer.cutPlane ?: return
+                if (axis != CUT_MOVE) {
+                    // A tilt cone: turn the plane about its own X or Y axis through its centre, by the finger's angle
+                    // around that centre on screen (as the rotate gizmo's rings), as GLGizmoCut3D's rotation grabbers.
+                    val start = startCut ?: return
+                    val side = start.copyOfRange(if (axis == CUT_ROTATE_X) 9 else 6, if (axis == CUT_ROTATE_X) 12 else 9)
+                    val pivot = if (axis == CUT_ROTATE_X) start.copyOfRange(6, 9) else start.copyOfRange(9, 12)
+                    val cp = renderer.project(c)
+                    val turned = atan2(e.y - cp[1], e.x - cp[0]) - atan2(downY - cp[1], downX - cp[0])
+                    val eye = renderer.eye()
+                    val toEye = (0..2).sumOf { ((eye[it] - c[it]) * pivot[it]).toDouble() }
+                    val theta = if (toEye >= 0) -turned else turned
+                    // R0 * R_axis(theta) applied to Z: about X the normal tips towards -Y, about Y towards +X.
+                    val k = if (axis == CUT_ROTATE_X) -1f else 1f
+                    val n = FloatArray(3) { cos(theta) * start[3 + it] + k * sin(theta) * side[it] }
+                    // Back to the panel's tilts (R = Ry * Rx, no turn about the normal: it does not change a plane cut).
+                    scene.setCut(c, -asin(n[1].coerceIn(-1f, 1f)), atan2(n[0], n[2]))
+                    return
+                }
+                // The sphere or stalk: slide the plane along its normal by the finger's travel along the stalk on screen.
                 val n = floatArrayOf(p[3], p[4], p[5])
                 val s = renderer.screenPerMm(c, n)
                 val len2 = s[0] * s[0] + s[1] * s[1]

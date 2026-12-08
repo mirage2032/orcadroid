@@ -10,6 +10,7 @@
 
 #include "3DScene.hpp"
 #include "Camera.hpp"
+#include "GLModel.hpp"
 #include "GLShadersManager.hpp"
 #include "GUI_App.hpp"
 #include "libslic3r/BuildVolume.hpp"
@@ -166,6 +167,40 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_prepareRender(JNIEnv* env, 
     glsafe(::glBindBuffer(GL_ARRAY_BUFFER, 0));
     glsafe(::glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0));
     return true;
+}
+
+// The shapes of Orca's gizmo handles, from its own builders, as triangles of x y z, normal (the app's vertex layout),
+// each in a unit frame: [shape] 0 arrow along +Z from 0 to 1 (GCodeViewer's stilized_arrow proportions), 1 ring of
+// radius 1 around +Z (smooth_torus), 2 sphere of radius 1 (GLGizmoCut3D's grabber), 3 cone of radius 1 from 0 to 1
+// along +Z (GLGizmoCut3D's rotation grabbers), 4 cube of side 1 centred on 0 (GLGizmoBase's grabber).
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_gizmoMesh(JNIEnv* env, jclass, jint shape)
+{
+    std::vector<float> out;
+    auto vertex = [&out](const Vec3f& p, const Vec3f& n) { out.insert(out.end(), { p.x(), p.y(), p.z(), n.x(), n.y(), n.z() }); };
+    if (shape <= 1) {
+        const GUI::GLModel::Geometry g = shape == 0 ? GUI::stilized_arrow(16, 0.07f, 0.22f, 0.025f, 0.78f)
+                                                    : GUI::smooth_torus(64, 8, 1.0f, 0.02f);
+        for (size_t i = 0; i < g.indices_count(); ++i) {
+            const unsigned int id = g.extract_index(i);
+            vertex(g.extract_position_3(id), g.extract_normal_3(id));
+        }
+    } else {
+        indexed_triangle_set its = shape == 2 ? its_make_sphere(1.0, PI / 12.0)
+                                 : shape == 3 ? its_make_cone(1.0, 1.0, PI / 12.0)
+                                              : its_make_cube(1.0, 1.0, 1.0);
+        if (shape == 4)
+            for (Vec3f& v : its.vertices)
+                v -= Vec3f::Constant(0.5f);
+        // Flat shaded, as GLModel::init_from(its).
+        for (const stl_triangle_vertex_indices& f : its.indices) {
+            const Vec3f &a = its.vertices[f[0]], &b = its.vertices[f[1]], &c = its.vertices[f[2]];
+            const Vec3f n = (b - a).cross(c - a).normalized();
+            vertex(a, n); vertex(b, n); vertex(c, n);
+        }
+    }
+    jfloatArray result = env->NewFloatArray(jsize(out.size()));
+    env->SetFloatArrayRegion(result, 0, jsize(out.size()), out.data());
+    return result;
 }
 
 } // extern "C"

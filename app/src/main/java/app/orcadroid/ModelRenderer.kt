@@ -78,7 +78,7 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
     @Volatile var activeAxis = -1
     /** Which of Orca's gizmos the selection shows: GIZMO_MOVE, GIZMO_ROTATE or GIZMO_SCALE. */
     @Volatile var gizmo = GIZMO_MOVE
-    /** Cut gizmo plane: point x, y, z and unit normal; null when the cut gizmo is off. */
+    /** Cut gizmo plane: point x, y, z, unit normal, then the plane's own X and Y axes; null when the cut gizmo is off. */
     @Volatile var cutPlane: FloatArray? = null
     /** Which halves the cut keeps (upper, lower): the selection is coloured by side of the plane, dropped halves grey. */
     @Volatile var cutKeep = true to true
@@ -150,6 +150,10 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
     private var ringVbo = 0
     private var ringVertices = 0
     private var cubeVbo = 0
+    private var sphereVbo = 0
+    private var sphereVertices = 0
+    private var coneVbo = 0
+    private var coneVertices = 0
     private var cubeVertices = 0
     private var overlays: List<Pair<Int, Int>> = emptyList()
 
@@ -241,11 +245,15 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
         var best = -1
         var bestD = reach
         for (axis in 0..(if (gizmo == GIZMO_SCALE) UNIFORM else 2)) {
-            if (gizmo == GIZMO_CUT) { // one handle: the arrow along the plane's normal
-                val p = cutPlane ?: return -1
-                val a0 = project(floatArrayOf(p[0], p[1], p[2]))
-                val b = project(FloatArray(3) { p[it] + p[3 + it] * arrowLength() })
-                return if (axis == 0 && segmentDistance(px, py, a0[0], a0[1], b[0], b[1]) < reach) 0 else -1
+            if (gizmo == GIZMO_CUT) { // the stalk and its sphere slide the plane, the cone pairs turn it
+                val g = cutGrabbers(cutPlane ?: return -1)
+                val a0 = project(g.center); val top = project(g.top)
+                val d = when (axis) {
+                    CUT_MOVE -> segmentDistance(px, py, a0[0], a0[1], top[0], top[1])
+                    else -> g.cones(axis).minOf { (base, dir) -> project(FloatArray(3) { base[it] + dir[it] * g.size }).let { q -> kotlin.math.hypot(px - q[0], py - q[1]) } }
+                }
+                if (d < bestD) { bestD = d; best = axis }
+                continue
             }
             val d = if (gizmo == GIZMO_ROTATE) {
                 // Distance to the ring's outline on screen.
@@ -264,6 +272,25 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
             if (d < bestD) { bestD = d; best = axis }
         }
         return best
+    }
+
+    /** Where the cut gizmo's grabbers are: the plane's centre, the stalk's [top] ([length] along the normal) and the
+     *  grabbers' half size. */
+    class CutGrabbers(val center: FloatArray, val top: FloatArray, val x: FloatArray, val y: FloatArray, val length: Float, val size: Float) {
+        /** The two cones of a tilt handle, as (base, outward direction): about X they point along the plane's Y, and back. */
+        fun cones(handle: Int): List<Pair<FloatArray, FloatArray>> {
+            val side = if (handle == CUT_ROTATE_X) y else x
+            return listOf(1f, -1f).map { k ->
+                FloatArray(3) { top[it] + k * 1.25f * size * side[it] } to FloatArray(3) { k * side[it] }
+            }
+        }
+    }
+
+    // shortcut: sized from the view (constant on screen, finger-sized) where Orca sizes them from the object's box.
+    fun cutGrabbers(p: FloatArray): CutGrabbers {
+        val c = floatArrayOf(p[0], p[1], p[2])
+        val length = arrowLength()
+        return CutGrabbers(c, FloatArray(3) { c[it] + p[3 + it] * length }, p.copyOfRange(6, 9), p.copyOfRange(9, 12), length, 0.15f * length)
     }
 
     fun count(): Int = synchronized(lock) { objs.size }
@@ -399,9 +426,12 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
             vbosToDelete.clear()
             objs.forEach { it.vbo = 0; it.overlayVbo = 0 }
         }
-        arrowVbo = upload(arrowMesh().also { arrowVertices = it.size / 6 })
-        ringVbo = upload(ringMesh().also { ringVertices = it.size / 6 })
-        cubeVbo = upload(cubeMesh().also { cubeVertices = it.size / 6 })
+        // Orca's handle shapes (Native.gizmoMesh), in unit frames.
+        arrowVbo = upload(Native.gizmoMesh(Native.SHAPE_ARROW).also { arrowVertices = it.size / 6 })
+        ringVbo = upload(Native.gizmoMesh(Native.SHAPE_RING).also { ringVertices = it.size / 6 })
+        cubeVbo = upload(Native.gizmoMesh(Native.SHAPE_CUBE).also { cubeVertices = it.size / 6 })
+        sphereVbo = upload(Native.gizmoMesh(Native.SHAPE_SPHERE).also { sphereVertices = it.size / 6 })
+        coneVbo = upload(Native.gizmoMesh(Native.SHAPE_CONE).also { coneVertices = it.size / 6 })
         Native.previewSurfaceCreated()
         glEnable(GL_DEPTH_TEST)
     }
@@ -966,10 +996,26 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
                 for (k in 0 until cc.size / 4)
                     draw(frame(floatArrayOf(cc[4 * k], cc[4 * k + 1], cc[4 * k + 2]), floatArrayOf(p[3], p[4], p[5]), cc[4 * k + 3], cc[4 * k + 3]), ringVertices)
             }
-            // Cut gizmo arrow, to drag the plane along its normal (the plane itself was drawn depth-tested).
-            glBindBuffer(GL_ARRAY_BUFFER, arrowVbo); attribs()
-            if (activeAxis == 0) color(0) else h.color(0.15f, 0.35f, 0.9f) // highlighted while dragged
-            draw(frame(floatArrayOf(p[0], p[1], p[2]), floatArrayOf(p[3], p[4], p[5]), arrowLength(), arrowLength()), arrowVertices)
+            // GLGizmoCut3D::render_cut_plane_grabbers: a stalk along the normal with a sphere on top, and at the top a pair
+            // of cones for each tilt (red: about the plane's X axis, green: about its Y). The dragged one is highlighted
+            // and alone, as in Orca.
+            val g = cutGrabbers(p)
+            val n = floatArrayOf(p[3], p[4], p[5])
+            fun shown(handle: Int) = activeAxis < 0 || activeAxis == handle
+            fun tint(handle: Int, rgb: FloatArray) = (if (activeAxis == handle) floatArrayOf(1f, 0.9f, 0.1f) else rgb).let { h.color(it[0], it[1], it[2]) }
+            if (shown(CUT_MOVE)) {
+                tint(CUT_MOVE, floatArrayOf(0.6f, 0.6f, 0.6f))
+                glBindBuffer(GL_ARRAY_BUFFER, cubeVbo); attribs()
+                draw(frame(FloatArray(3) { g.center[it] + n[it] * g.length / 2 }, n, g.length, g.size * 0.15f), cubeVertices)
+                glBindBuffer(GL_ARRAY_BUFFER, sphereVbo); attribs()
+                draw(frame(g.top, n, g.size, g.size), sphereVertices)
+            }
+            glBindBuffer(GL_ARRAY_BUFFER, coneVbo); attribs()
+            for (handle in listOf(CUT_ROTATE_X, CUT_ROTATE_Y)) {
+                if (!shown(handle)) continue
+                tint(handle, AXIS_COLORS[handle - 1])
+                for ((base, dir) in g.cones(handle)) draw(frame(base, dir, 1.8f * g.size, 0.75f * g.size), coneVertices)
+            }
             return
         }
         if (gizmo == GIZMO_SCALE) {
@@ -1072,29 +1118,6 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
         private val GREY = floatArrayOf(0.78f, 0.78f, 0.78f)
         val AXIS_COLORS = arrayOf(floatArrayOf(0.85f, 0.15f, 0.15f), floatArrayOf(0.15f, 0.7f, 0.2f), floatArrayOf(0.15f, 0.35f, 0.9f))
 
-        /** Unit arrow along +Z: 8-sided shaft (0..0.78) and cone head (0.78..1); x,y,z,nx,ny,nz per vertex. */
-        fun arrowMesh(): FloatArray {
-            val out = ArrayList<Float>()
-            val sides = 8
-            val shaft = 0.025f
-            val head = 0.07f
-            val neck = 0.78f
-            fun v(x: Float, y: Float, z: Float, nx: Float, ny: Float, nz: Float) { out += listOf(x, y, z, nx, ny, nz) }
-            for (i in 0 until sides) {
-                val a0 = 2 * Math.PI * i / sides
-                val a1 = 2 * Math.PI * (i + 1) / sides
-                val c0 = cos(a0).toFloat(); val s0 = sin(a0).toFloat()
-                val c1 = cos(a1).toFloat(); val s1 = sin(a1).toFloat()
-                // Shaft side quad.
-                v(shaft * c0, shaft * s0, 0f, c0, s0, 0f); v(shaft * c1, shaft * s1, 0f, c1, s1, 0f); v(shaft * c1, shaft * s1, neck, c1, s1, 0f)
-                v(shaft * c0, shaft * s0, 0f, c0, s0, 0f); v(shaft * c1, shaft * s1, neck, c1, s1, 0f); v(shaft * c0, shaft * s0, neck, c0, s0, 0f)
-                // Cone side and its base disc.
-                v(head * c0, head * s0, neck, c0, s0, 0.4f); v(head * c1, head * s1, neck, c1, s1, 0.4f); v(0f, 0f, 1f, (c0 + c1) / 2, (s0 + s1) / 2, 0.4f)
-                v(0f, 0f, neck, 0f, 0f, -1f); v(head * c1, head * s1, neck, 0f, 0f, -1f); v(head * c0, head * s0, neck, 0f, 0f, -1f)
-            }
-            return out.toFloatArray()
-        }
-
         /** Model matrix placing the unit cube (centred, side 1) at [c], [along] mm along unit [d] and [across] mm wide. */
         fun frame(c: FloatArray, d: FloatArray, along: Float, across: Float): FloatArray {
             // Any unit vector not parallel to d, then two perpendiculars.
@@ -1105,40 +1128,6 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
             val e2 = cross(d, e1)
             return floatArrayOf(e1[0] * across, e1[1] * across, e1[2] * across, 0f, e2[0] * across, e2[1] * across, e2[2] * across, 0f,
                 d[0] * along, d[1] * along, d[2] * along, 0f, c[0], c[1], c[2], 1f)
-        }
-
-        /** Unit cube centred on the origin, x,y,z,nx,ny,nz per vertex. */
-        fun cubeMesh(): FloatArray {
-            val out = ArrayList<Float>()
-            for (axis in 0..2) for (sign in listOf(-1f, 1f)) {
-                val n = FloatArray(3).also { it[axis] = sign }
-                val u = (axis + 1) % 3
-                val v = (axis + 2) % 3
-                val corners = listOf(-1f to -1f, 1f to -1f, 1f to 1f, -1f to 1f).map { (a, b) ->
-                    FloatArray(3).also { it[axis] = 0.5f * sign; it[u] = 0.5f * a; it[v] = 0.5f * b }
-                }
-                for (i in listOf(0, 1, 2, 0, 2, 3)) out += corners[i].toList() + n.toList()
-            }
-            return out.toFloatArray()
-        }
-
-        /** Unit-radius ring around +Z (a thin torus), x,y,z,nx,ny,nz per vertex. */
-        fun ringMesh(): FloatArray {
-            val out = ArrayList<Float>()
-            val tube = 0.02f
-            val seg = 64
-            val sides = 6
-            fun p(i: Int, j: Int): List<Float> {
-                val a = 2 * Math.PI * i / seg
-                val b = 2 * Math.PI * j / sides
-                val nx = (cos(b) * cos(a)).toFloat(); val ny = (cos(b) * sin(a)).toFloat(); val nz = sin(b).toFloat()
-                return listOf(cos(a).toFloat() + tube * nx, sin(a).toFloat() + tube * ny, tube * nz, nx, ny, nz)
-            }
-            for (i in 0 until seg) for (j in 0 until sides) {
-                out += p(i, j) + p(i + 1, j) + p(i + 1, j + 1)
-                out += p(i, j) + p(i + 1, j + 1) + p(i, j + 1)
-            }
-            return out.toFloatArray()
         }
 
         /** The excluded area's triangles ([area]: x,y from the bed's corner) laid on plate [b], just above the bed. */
@@ -1191,3 +1180,7 @@ void main() {
 
 /** The scale gizmo's uniform (corner) handle, after the X, Y, Z handles 0..2. */
 const val UNIFORM = 3
+/** The cut gizmo's handles: the stalk and sphere (slide the plane), the cones turning it about its X and Y axes. */
+const val CUT_MOVE = 0
+const val CUT_ROTATE_X = 1
+const val CUT_ROTATE_Y = 2

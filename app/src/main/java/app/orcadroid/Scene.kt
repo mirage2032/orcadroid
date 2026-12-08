@@ -505,7 +505,8 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         cutRx = rx
         cutRy = ry
         val m = Transform.matrix(rx, ry, 0f)
-        renderer.cutPlane = center?.let { floatArrayOf(it[0], it[1], it[2], m[2], m[5], m[8]) }
+        // Centre, then the rotation's columns: normal (Z), the plane's X and Y.
+        renderer.cutPlane = center?.let { floatArrayOf(it[0], it[1], it[2], m[2], m[5], m[8], m[0], m[3], m[6], m[1], m[4], m[7]) }
         redraw()
     }
 
