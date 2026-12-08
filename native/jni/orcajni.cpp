@@ -1070,7 +1070,9 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_showPlateResult(JNIEnv *, j
     std::lock_guard<std::mutex> lock(g_mutex);
     if (plate < 0 || plate >= plate_count() || !g_plates[plate].result)
         return JNI_FALSE;
-    preview_set_result(g_plates[plate].result, g_plates[plate].result_colours);
+    const auto ticks = g_model.plates_custom_gcodes.find(plate);
+    preview_set_result(g_plates[plate].result, g_plates[plate].result_colours,
+                       ticks != g_model.plates_custom_gcodes.end() ? ticks->second.gcodes : std::vector<CustomGCode::Item>{});
     return JNI_TRUE;
 }
 

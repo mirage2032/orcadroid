@@ -124,6 +124,13 @@ class MainActivity : ComponentActivity() {
      * change since the slice. Preview keeps showing them with the new marks, as Orca's, until the plate is sliced again.
      */
     private var keptPlates by mutableStateOf(emptySet<Int>())
+    /**
+     * The edit state (model, settings, filaments) right after the last layer-slider change: while it holds, the plates
+     * then kept stay kept. A filament change that adds a prime tower also redoes the skirt, as moving an object does,
+     * so Print::apply alone cannot tell it from an edit that moves toolpaths.
+     */
+    private var keptState: Any? = null
+    private fun editState(): Any = listOf(scene.revision, settingsRevision, filaments, scene.plateCount)
     /** Orca's preview-only mode after Open G-code: plate 1 shows the file's moves, until objects or a new project come. */
     private var gcodeOnly by mutableStateOf(false)
     private val plateSliced get() = scene.currentPlate in validPlates || (gcodeOnly && scene.currentPlate == 0)
@@ -1558,9 +1565,10 @@ class MainActivity : ComponentActivity() {
             if (busy || validPlates.isEmpty() && keptPlates.isEmpty()) return@LaunchedEffect
             kotlinx.coroutines.delay(300)
             val plates = validPlates + keptPlates
+            val onlyTicks = keptState == editState() // nothing but layer-slider changes since they were kept
             val (valid, kept) = withContext(Dispatchers.Default) {
                 val valid = plates.filter { Native.plateSliced(it) }.toSet()
-                valid to (plates - valid).filter { Native.plateToolpathsKept(it) }.toSet()
+                valid to (plates - valid).filter { (onlyTicks && it in keptPlates) || Native.plateToolpathsKept(it) }.toSet()
             }
             validPlates = valid; keptPlates = kept
         }
@@ -1622,7 +1630,12 @@ class MainActivity : ComponentActivity() {
             }
             Box(Modifier.fillMaxSize()) {
                 viewport()
-                if (tab == TAB_PREVIEW) PreviewOverlay(!previewing, onTicksChanged = { scene.changed() }, onCardHeight = { previewCardH = it }) { action ->
+                if (tab == TAB_PREVIEW) PreviewOverlay(!previewing, onTicksChanged = {
+                    scene.changed()
+                    if (shown) { keptPlates = keptPlates + scene.currentPlate; keptState = editState() }
+                    Native.showPlateResult(scene.currentPlate) // a filament change is drawn already, see repaint_filament_changes
+                    view.requestRender()
+                }, onCardHeight = { previewCardH = it }) { action ->
                     view.queueEvent { action(); view.requestRender() } }
                 if (tab == TAB_PREPARE && (scene.objectCount > 0 || scene.undoSteps.first > 0)) PlateBar()
                 emptyMenuAt?.let { at ->
