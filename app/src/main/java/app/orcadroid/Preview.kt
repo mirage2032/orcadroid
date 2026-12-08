@@ -48,14 +48,18 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import java.util.Locale
 
+/** GCodeViewer's format_compact_weight: "12.34 g", "1.20 kg". */
+fun formatWeight(grams: Float): String =
+    if (grams >= 1000f) String.format(Locale.US, "%.2f kg", grams / 1000f) else String.format(Locale.US, "%.2f g", grams)
+
 /** Snapshot of the native preview (see Native.previewState). */
 data class PreviewState(val layers: Int, val low: Int, val high: Int, val movesFirst: Int, val movesLast: Int, val moveShown: Int,
-                        val viewType: Int, val seconds: Float, val error: String) {
+                        val viewType: Int, val seconds: Float, val grams: Float, val error: String) {
     companion object {
         fun read(): PreviewState {
             val f = Native.previewState().split('\t')
             return PreviewState(f[0].toInt(), f[1].toInt(), f[2].toInt(), f[3].toInt(), f[4].toInt(), f[5].toInt(), f[6].toInt(),
-                f[7].toFloat(), f.getOrElse(8) { "" })
+                f[7].toFloat(), f[8].toFloat(), f.getOrElse(9) { "" })
         }
     }
 }
@@ -194,7 +198,9 @@ fun PreviewOverlay(stale: Boolean, onTicksChanged: () -> Unit, onCardHeight: (In
                         }
                     }
                 }
-                Text(formatTime(state.seconds), Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.labelMedium)
+                // Orca's legend total: time, and the filament weight (Total: … m / … g).
+                Text(formatTime(state.seconds) + if (state.grams > 0f) " · ${formatWeight(state.grams)}" else "",
+                    Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.labelMedium, softWrap = false)
                 TextButton(onClick = { showLegend = !showLegend }, contentPadding = PaddingValues(horizontal = 4.dp)) {
                     Text(if (showLegend) "Legend ▴" else "Legend ▾", softWrap = false)
                 }
@@ -220,6 +226,10 @@ fun PreviewOverlay(stale: Boolean, onTicksChanged: () -> Unit, onCardHeight: (In
                     Box(Modifier.size(12.dp).background(Color(android.graphics.Color.parseColor(row[1]))))
                     Text(row[0], Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1)
                     if (row.getOrElse(2) { "" }.isNotEmpty()) Text(formatTime(row[2].toFloat()), style = MaterialTheme.typography.bodySmall)
+                    row.getOrNull(5)?.toFloatOrNull()?.let { g ->
+                        Text(formatWeight(g), Modifier.widthIn(min = 52.dp), style = MaterialTheme.typography.bodySmall,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.End)
+                    }
                 }
             }
         }

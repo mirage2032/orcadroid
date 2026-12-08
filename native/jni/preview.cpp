@@ -99,11 +99,28 @@ libvgcode::Mat4x4 to_mat(JNIEnv *env, jfloatArray a)
     return m;
 }
 
-std::string hex(const libvgcode::Color &c)
+// libvgcode's colours are 0-255 bytes (Color, and ColorWithAlpha for filaments, whose alpha is left out).
+template<size_t N> std::string hex(const std::array<uint8_t, N> &c)
 {
     char buf[8];
-    std::snprintf(buf, sizeof(buf), "#%02X%02X%02X", int(c[0] * 255.f + .5f), int(c[1] * 255.f + .5f), int(c[2] * 255.f + .5f));
+    std::snprintf(buf, sizeof(buf), "#%02X%02X%02X", c[0], c[1], c[2]);
     return buf;
+}
+// Grams of filament [e] (0-based) the G-code uses, as Orca's legend: its volume (mm³) times its density (g/cm³).
+double filament_grams(size_t e)
+{
+    const auto &v = g_result->print_statistics.total_volumes_per_extruder;
+    const auto it = v.find(e);
+    const auto &d = g_result->filament_densities;
+    return it == v.end() || e >= d.size() ? 0. : it->second * d[e] * 0.001;
+}
+
+double total_grams()
+{
+    double g = 0.;
+    for (const auto &[e, volume] : g_result->print_statistics.total_volumes_per_extruder)
+        g += filament_grams(e);
+    return g;
 }
 } // namespace
 
@@ -166,10 +183,11 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewRender(JNIEnv *env, jcla
     }
 }
 
-// "layers\tlow\thigh\tmoves first\tmoves last\tmove shown\tview type\testimated seconds\terror"; layers 0 when nothing is loaded.
+// "layers\tlow\thigh\tmoves first\tmoves last\tmove shown\tview type\testimated seconds\tgrams\terror"; layers 0 when nothing
+// is loaded.
 JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_previewState(JNIEnv *env, jclass)
 {
-    static std::string last = "0\t0\t0\t0\t0\t0\t0\t0\t";
+    static std::string last = "0\t0\t0\t0\t0\t0\t0\t0\t0\t";
     std::unique_lock<std::mutex> lock(g_preview_mutex, std::try_to_lock);
     if (!lock.owns_lock())
         return env->NewStringUTF(last.c_str());
@@ -179,9 +197,10 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_previewState(JNIEnv *env, jc
         const auto &enabled = g_viewer->get_view_enabled_range();
         const auto &visible = g_viewer->get_view_visible_range();
         ss << g_viewer->get_layers_count() << '\t' << layers[0] << '\t' << layers[1] << '\t' << enabled[0] << '\t' << enabled[1]
-           << '\t' << visible[1] << '\t' << int(g_viewer->get_view_type()) << '\t' << g_viewer->get_estimated_time();
+           << '\t' << visible[1] << '\t' << int(g_viewer->get_view_type()) << '\t' << g_viewer->get_estimated_time()
+           << '\t' << (g_result ? total_grams() : 0.);
     } else
-        ss << "0\t0\t0\t0\t0\t0\t0\t0";
+        ss << "0\t0\t0\t0\t0\t0\t0\t0\t0";
     ss << '\t' << g_error;
     last = ss.str();
     return env->NewStringUTF(last.c_str());
@@ -264,8 +283,9 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewToggleOption(JNIEnv *, j
         g_viewer->toggle_option_visibility(libvgcode::EOptionType(option));
 }
 
-// Legend for the current colour scheme: "label\t#RRGGBB\tseconds" per feature type, or "value\t#RRGGBB\t" per step
-// of a value range (height, speed, ...).
+// Legend for the current colour scheme: "label\t#RRGGBB\tseconds\trole\tvisible\tgrams" per feature type (Orca's
+// used_filaments_per_role), "Filament N\t#RRGGBB\t\t\t\tgrams" per used filament in the filament scheme, or
+// "value\t#RRGGBB\t" per step of a value range (height, speed, ...).
 JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_previewLegend(JNIEnv *env, jclass)
 {
     static std::vector<std::string> last;
@@ -279,8 +299,18 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_previewLegend(JNIEnv *e
                 const std::string name = Slic3r::ExtrusionEntity::role_to_string(libvgcode::convert(role));
                 rows.push_back(name + '\t' + hex(g_viewer->get_extrusion_role_color(role)) + '\t' +
                                std::to_string(int(g_viewer->get_extrusion_role_estimated_time(role))) + '\t' +
-                               std::to_string(int(role)) + '\t' + (g_viewer->is_extrusion_role_visible(role) ? "1" : "0"));
+                               std::to_string(int(role)) + '\t' + (g_viewer->is_extrusion_role_visible(role) ? "1" : "0") + '\t');
+                if (g_result) {
+                    const auto &used = g_result->print_statistics.used_filaments_per_role;
+                    const auto it = used.find(libvgcode::convert(role));
+                    rows.back() += std::to_string(it == used.end() ? 0. : it->second.second);
+                }
             }
+        } else if (g_viewer->get_view_type() == libvgcode::EViewType::ColorPrint && g_result) {
+            const auto &tools = g_viewer->get_tool_colors();
+            for (const auto &[e, volume] : g_result->print_statistics.total_volumes_per_extruder)
+                rows.push_back("Filament " + std::to_string(e + 1) + '\t' + (e < tools.size() ? hex(tools[e]) : hex(libvgcode::DUMMY_COLOR)) +
+                               "\t\t\t\t" + std::to_string(filament_grams(e)));
         } else {
             const libvgcode::ColorRange &range = g_viewer->get_color_range(g_viewer->get_view_type());
             for (float v : range.get_values()) {
