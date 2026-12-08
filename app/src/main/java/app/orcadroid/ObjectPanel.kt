@@ -78,6 +78,7 @@ fun TransformPanel(scene: Scene, pose: Pose, gizmo: Int, modifier: Modifier = Mo
 @Composable
 fun ObjectActions(scene: Scene, enabled: Boolean, onArrange: () -> Unit, onFillBed: (asInstances: Boolean) -> Unit, onExport: (drc: Boolean) -> Unit) {
     var dialog by remember { mutableStateOf("") }
+    val activityPrefs = (androidx.compose.ui.platform.LocalContext.current as? MainActivity)?.appPrefs
     val pose = scene.pose
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -131,7 +132,8 @@ fun ObjectActions(scene: Scene, enabled: Boolean, onArrange: () -> Unit, onFillB
     }
     when (dialog) {
         // Orca's CloneDialog: number of copies, then optionally arrange the plate.
-        "clone" -> CountDialog("Clone", "Number of copies:", 1, "Auto arrange plate after cloning", { dialog = "" }) { n, arrange ->
+        "clone" -> CountDialog("Clone", "Number of copies:", 1, "Auto arrange plate after cloning", { dialog = "" },
+            checkedAtStart = remember { activityPrefs?.autoArrange ?: true }) { n, arrange ->
             dialog = ""; scene.cloneSelected(n); if (arrange) onArrange()
         }
         // Plater::set_number_of_copies: "Copies of the selected object", 1 to 1000.
@@ -142,11 +144,12 @@ fun ObjectActions(scene: Scene, enabled: Boolean, onArrange: () -> Unit, onFillB
 
 /** A whole number from 1 to 1000, with an optional checkbox ([check] is its label). */
 @Composable
-private fun CountDialog(title: String, label: String, initial: Int, check: String?, onDismiss: () -> Unit, onOk: (Int, Boolean) -> Unit) {
+private fun CountDialog(title: String, label: String, initial: Int, check: String?, onDismiss: () -> Unit, checkedAtStart: Boolean = false,
+                        onOk: (Int, Boolean) -> Unit) {
     // Selected, so typing replaces it.
     var text by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(initial.toString(),
         androidx.compose.ui.text.TextRange(0, initial.toString().length))) }
-    var checked by remember { mutableStateOf(false) }
+    var checked by remember { mutableStateOf(checkedAtStart) }
     val n = text.text.trim().toIntOrNull()?.takeIf { it in 1..1000 }
     androidx.compose.material3.AlertDialog(onDismissRequest = onDismiss, title = { Text(title) },
         text = {

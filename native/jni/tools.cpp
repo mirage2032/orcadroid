@@ -579,8 +579,9 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_deleteVolume(JNIEnv *env, jclas
 
 // Orca's "Replace with 3D file" (Plater::priv::replace_volume_with_stl): the volume's mesh comes from [path], keeping
 // its settings, type, filament, transformation and the object's place; a file of more than one volume is refused, with
-// Orca's message. Painting is carried over facet by facet (Orca's default without "keep_painting"). One undo step.
-JNIEXPORT void JNICALL Java_app_orcadroid_Native_replaceVolume(JNIEnv *env, jclass, jint obj, jint vol, jstring jpath)
+// Orca's message. Painting is remapped onto the new mesh with Orca's "keep_painting" preference, else carried over facet
+// by facet (Orca's default). One undo step.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_replaceVolume(JNIEnv *env, jclass, jint obj, jint vol, jstring jpath, jboolean keepPainting)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (obj < 0 || size_t(obj) >= g_model.objects.size())
@@ -615,10 +616,17 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_replaceVolume(JNIEnv *env, jcla
         new_volume->convert_from_imperial_units();
     else if (old_volume->source.is_converted_from_meters)
         new_volume->convert_from_meters();
-    new_volume->supported_facets.assign(old_volume->supported_facets);
-    new_volume->seam_facets.assign(old_volume->seam_facets);
-    new_volume->mmu_segmentation_facets.assign(old_volume->mmu_segmentation_facets);
-    new_volume->fuzzy_skin_facets.assign(old_volume->fuzzy_skin_facets);
+    if (keepPainting) {
+        if (auto saved = old_volume->save_painting()) {
+            saved->mesh.transform(Geometry::translation_transform(new_volume->mesh().get_init_shift()));
+            new_volume->restore_painting(saved);
+        }
+    } else {
+        new_volume->supported_facets.assign(old_volume->supported_facets);
+        new_volume->seam_facets.assign(old_volume->seam_facets);
+        new_volume->mmu_segmentation_facets.assign(old_volume->mmu_segmentation_facets);
+        new_volume->fuzzy_skin_facets.assign(old_volume->fuzzy_skin_facets);
+    }
     std::swap(old_object->volumes[vol], old_object->volumes.back());
     old_object->delete_volume(old_object->volumes.size() - 1);
     if (!sinking)

@@ -16,7 +16,7 @@ import java.io.File
  * Orca's File > Recent projects: the last 3MF projects opened or saved, kept as "uri\tname" lines in [prefs], newest
  * first, with Android's lasting permission to reopen each.
  */
-class RecentProjects(private val context: Context, private val prefs: SharedPreferences) {
+class RecentProjects(private val context: Context, private val prefs: SharedPreferences, private val max: () -> Int) {
     /** Bumped when the list changes, so Home reads it again. */
     var revision by mutableIntStateOf(0)
         private set
@@ -33,7 +33,7 @@ class RecentProjects(private val context: Context, private val prefs: SharedPref
         revision++
     }
 
-    /** Keeps a project document to reopen later: Android's lasting permission, then first in the list (at most 10). */
+    /** Keeps a project document to reopen later: Android's lasting permission, then first in the list (Orca's "Maximum recent files"). */
     fun remember(uri: Uri, write: Boolean = false) {
         val resolver = context.contentResolver
         val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
@@ -43,7 +43,7 @@ class RecentProjects(private val context: Context, private val prefs: SharedPref
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or (if (write) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
         if (runCatching { resolver.takePersistableUriPermission(uri, flags) }.isFailure) return
         thumbnailCache(uri).delete() // opened or saved again: its picture may have changed
-        save((listOf(uri to name) + list().filter { it.first != uri }).take(10))
+        save((listOf(uri to name) + list().filter { it.first != uri }).take(max()))
     }
 
     /** A project that was moved or deleted, or whose permission is gone, leaves the list. */

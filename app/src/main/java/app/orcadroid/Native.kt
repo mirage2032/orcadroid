@@ -403,7 +403,7 @@ object Native {
     /** Orca's New project: no objects, one plate; presets stay. */
     @JvmStatic external fun newProject()
     /** Binary STL (or Draco .drc with [drc]) of one object ([obj]) or of every object (-1), as Orca's Export STL / DRC. */
-    @JvmStatic external fun exportStl(path: String, obj: Int, drc: Boolean = false)
+    @JvmStatic external fun exportStl(path: String, obj: Int, drc: Boolean = false, drcBits: Int = 0)
     /** Orca's Clone: [count] copies as new objects in free spots. Returns the last copy's index. */
     @JvmStatic external fun cloneObject(obj: Int, count: Int): Int
     /** Orca's Set number of instances. */
@@ -455,7 +455,7 @@ object Native {
     @JvmStatic external fun importConflicts(paths: Array<String>): Array<String>
 
     /** Orca's Replace with 3D file: volume [vol] of object [obj] takes the mesh of the model file at [path]. Throws on failure. */
-    @JvmStatic external fun replaceVolume(obj: Int, vol: Int, path: String)
+    @JvmStatic external fun replaceVolume(obj: Int, vol: Int, path: String, keepPainting: Boolean)
     /** Orca's Export Configs: the selected non-system presets as .json files in [dir]; returns their paths. */
     @JvmStatic external fun exportPresets(dir: String): Array<String>
     /** Orca's Printable toggle, for every instance of the object. */
