@@ -79,8 +79,9 @@ object Native {
 
     /**
      * Draws the objects as Orca's GLVolumes. [states]: each object's instance 0 matrix as shown (16 floats each);
-     * [flags]: per object, [PREPARE_SELECTED], [PREPARE_OWN] (drawn by the app: a mesh preview); [cut]: the cut gizmo's
-     * plane on the selection (normal, offset) or null. False when it could not draw (no presets or shaders yet).
+     * [flags]: per object, [PREPARE_SELECTED], [PREPARE_OWN] (instance 0 drawn by the app: a mesh preview); [cut]: the
+     * cut gizmo's plane on the selection (normal, offset) or null. Before a printer is chosen, on Orca's default bed.
+     * False when Orca's shaders could not be loaded.
      */
     @JvmStatic external fun prepareRender(view: FloatArray, projection: FloatArray, states: FloatArray, flags: IntArray, cut: FloatArray?, dark: Boolean): Boolean
     const val PREPARE_SELECTED = 1
@@ -496,8 +497,6 @@ object Native {
 
     /** Orca's instance + / -; returns the instance count. */
     @JvmStatic external fun changeInstances(obj: Int, add: Boolean): Int
-    /** Matrices of the object's instances after the first (16 floats each). */
-    @JvmStatic external fun instanceCopies(obj: Int): FloatArray
 
     /** Returns the index of the copy. */
     @JvmStatic external fun duplicateObject(obj: Int): Int

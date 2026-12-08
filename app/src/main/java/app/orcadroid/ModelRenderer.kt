@@ -50,8 +50,7 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
     private lateinit var thumbnail: OrcaShader
 
     /** [pending]: part triangles (6 floats/vertex); [pendingOverlay]: modifiers etc., 10 floats/vertex with RGBA. */
-    /** [copies]: the object's other instances, drawn but not editable here (16-float matrices). */
-    private class Obj(var pending: FloatArray?, var pendingOverlay: FloatArray?, val state: FloatArray, val copies: FloatArray = FloatArray(0)) {
+    private class Obj(var pending: FloatArray?, var pendingOverlay: FloatArray?, val state: FloatArray) {
         /** Shows a mesh the model does not have (simplify preview): drawn here, not by Orca's GLVolumes. */
         var preview = false
         var vbo = 0
@@ -64,12 +63,10 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
     private val objs = ArrayList<Obj>()
     private val vbosToDelete = ArrayList<Int>()
     @Volatile var selected = -1
-    /** Each object's filament colour (RGB), as Orca draws objects; Orca's orange where unknown. */
+    /** Each object's filament colour (RGB), for its thumbnail. */
     @Volatile var objectColors: List<FloatArray> = emptyList()
     /** Orca's multi-selection: all selected objects when more than one, else empty. */
     @Volatile var group: Set<Int> = emptySet()
-    /** Other instances: object index, buffer, vertex count, matrix. */
-    private var copiesToDraw = emptyList<Pair<Int, Triple<Int, Int, FloatArray>>>()
     private var previews = BooleanArray(0)
     /** Set once the app's resources (Orca's shaders among them) are unpacked: nothing is drawn before. */
     @Volatile var resourcesReady = false
@@ -80,8 +77,6 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
     @Volatile var gizmo = GIZMO_MOVE
     /** Cut gizmo plane: point x, y, z, unit normal, then the plane's own X and Y axes; null when the cut gizmo is off. */
     @Volatile var cutPlane: FloatArray? = null
-    /** Which halves the cut keeps (upper, lower): the selection is coloured by side of the plane, dropped halves grey. */
-    @Volatile var cutKeep = true to true
     /** Measure tool: corners of the face touched last (x y z each), ringed so a finger can aim at them. */
     @Volatile var measureCorners = FloatArray(0)
     /** Measure tool: the feature a long-press would pick, drawn in yellow while aiming. */
@@ -96,9 +91,6 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
     @Volatile var gizmoAngle = 0f
     /** The angle dial a rotation drag shows (Orca's scale, snap marks and reference radius); null when none. */
     @Volatile var dial: Dial? = null
-    /** Printable height (printable_height): with the plate areas, the box outside of which objects are drawn darker. */
-    @Volatile var printHeight = 0f
-    private var volumes: List<FloatArray?> = emptyList()
     /** Dovetail preview drawn in place of the selected object: (triangles, upper half's float count), see Native.groovePreview. */
     @Volatile var cutShape: Pair<FloatBuffer, Int>? = null
     // Cut connectors: world x, y, z, radius each, drawn as rings on the cut plane.
@@ -175,11 +167,7 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
     /** Camera direction in degrees: yaw 0 looks from +X, -90 from the front (-Y); pitch 89 from the top. */
     fun setView(yawDeg: Float, pitchDeg: Float) = synchronized(lock) { yaw = yawDeg; pitch = pitchDeg }
 
-    /** Objects Orca would draw as unprintable (greyed): their indices. */
-    @Volatile var unprintable: Set<Int> = emptySet()
-
-    fun add(mesh: FloatArray, overlay: FloatArray, state: FloatArray, copies: FloatArray = FloatArray(0)) =
-        synchronized(lock) { objs += Obj(mesh, overlay, state.copyOf(), copies) }
+    fun add(mesh: FloatArray, overlay: FloatArray, state: FloatArray) = synchronized(lock) { objs += Obj(mesh, overlay, state.copyOf()) }
 
     /** Replaces object i's displayed mesh (6 floats per vertex): a [preview] (simplify), or the model's again. */
     fun setMesh(i: Int, mesh: FloatArray, preview: Boolean) = synchronized(lock) {
@@ -776,14 +764,6 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
                 measurePlaneVbos = measurePlaneData.map { if (it.isEmpty()) 0 to 0 else upload(it) to it.size / 6 }
                 measureDirty = false
             }
-            // Each object's printable box: the plate under its bounding-box centre (null: on no plate).
-            volumes = objs.map { o ->
-                val cx = (o.state[16] + o.state[19]) / 2; val cy = (o.state[17] + o.state[20]) / 2
-                plates.firstOrNull { cx >= it[0] && cx <= it[2] && cy >= it[1] && cy <= it[3] }
-            }
-            copiesToDraw = objs.withIndex().filter { (_, o) -> o.copies.isNotEmpty() && o.vbo != 0 }.flatMap { (i, o) ->
-                (0 until o.copies.size / 16).map { k -> i to Triple(o.vbo, o.vertexCount, o.copies.copyOfRange(16 * k, 16 * k + 16)) }
-            }
             previews = BooleanArray(objs.size) { objs[it].preview }
             objs.map { it.vbo to it.vertexCount to it.state.copyOf(16) }
         }
@@ -861,75 +841,38 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
             return
         }
 
-        // Objects: Orca's GLVolumes (Native.prepareRender), but for mesh previews, drawn below as before. Without the
-        // native side (no presets yet), all of them below.
+        // Objects: Orca's GLVolumes (Native.prepareRender). The app draws only meshes the model does not have, in place of
+        // the selected object: a simplify preview, or a dovetail's two halves (Native.groovePreview).
         val cutting = cutPlane?.takeIf { gizmo == GIZMO_CUT }
+        val shape = cutShape?.takeIf { cutting != null }
         val states = FloatArray(16 * toDraw.size).also { a -> toDraw.forEachIndexed { i, (_, m) -> m.copyInto(a, 16 * i) } }
         val flags = IntArray(toDraw.size) { i ->
             (if (i == selected || i in group) Native.PREPARE_SELECTED else 0) or
-                (if (previews.getOrElse(i) { false } || (i == selected && cutting != null && cutShape != null)) Native.PREPARE_OWN else 0)
+                (if (previews.getOrElse(i) { false } || (i == selected && shape != null)) Native.PREPARE_OWN else 0)
         }
         val cut = cutting?.let { p -> floatArrayOf(p[3], p[4], p[5], p[0] * p[3] + p[1] * p[4] + p[2] * p[5]) }
-        val native = Native.prepareRender(view, proj, states, flags, cut, dark)
-        fun own(i: Int) = !native || flags[i] and Native.PREPARE_OWN != 0
+        Native.prepareRender(view, proj, states, flags, cut, dark)
+        fun own(i: Int) = flags[i] and Native.PREPARE_OWN != 0
 
-        // The app's own: Orca's gouraud shader with GLVolumeCollection::render's uniforms; the selected one highlighted.
+        // The previews: Orca's gouraud shader with GLVolumeCollection::render's uniforms, nothing clipped or darkened.
         val g = gouraud
         g.use(proj)
         g.set("z_range", -Float.MAX_VALUE, Float.MAX_VALUE)
         g.set("clipping_plane", 0f, 0f, 1f, Float.MAX_VALUE) // ClipsNothing
         g.set("slope.actived", false); g.set("is_outline", false); g.set("use_static_light", false)
         g.set("translucent_filament", false); g.set("shadow_intensity", 0f); g.set("extruder_printable_heights", 0f, 0f, 0f)
+        g.set("use_color_clip_plane", false); g.set("print_volume.type", -1)
         glEnableVertexAttribArray(1)
         toDraw.forEachIndexed { i, (vboCount, model) ->
             val (vbo, count) = vboCount
             if (vbo == 0 || !own(i)) return@forEachIndexed
             g.model(view, model)
-            // Selection is light orange, not green/blue, so it does not read as a gizmo axis.
-            val rgb = when {
-                i in unprintable -> if (i == selected || i in group) floatArrayOf(0.8f, 0.8f, 0.8f) else floatArrayOf(0.6f, 0.6f, 0.6f)
-                i == selected || i in group -> SELECTED
-                else -> objectColors.getOrNull(i) ?: ORANGE
-            }
-            g.color(rgb[0], rgb[1], rgb[2])
-            // What lies outside the object's plate volume is drawn a third darker (print_volume, a rectangle).
-            // 0.01 mm slack, so faces lying on the bed or a plate edge do not flicker.
-            val vol = volumes.getOrNull(i)
-            when {
-                printHeight <= 0f -> g.set("print_volume.type", -1)
-                vol != null -> {
-                    g.set("print_volume.type", 0)
-                    g.set("print_volume.xy_data", vol[0] - 0.01f, vol[1] - 0.01f, vol[2] + 0.01f, vol[3] + 0.01f)
-                    g.set("print_volume.z_data", -0.01f, printHeight + 0.01f)
-                }
-                else -> { // on no plate: all of it is outside
-                    g.set("print_volume.type", 0)
-                    g.set("print_volume.xy_data", 1e9f, 1e9f, -1e9f, -1e9f)
-                    g.set("print_volume.z_data", 1e9f, -1e9f)
-                }
-            }
-            // Cut preview, as Orca's cut gizmo (color clip plane): the part above the plane in the selection colour,
-            // below in blue, a dropped half grey.
-            val clip = cutPlane?.takeIf { gizmo == GIZMO_CUT && i == selected }
-            g.set("use_color_clip_plane", clip != null)
-            if (clip != null) {
-                g.set("color_clip_plane", clip[3], clip[4], clip[5], -(clip[0] * clip[3] + clip[1] * clip[4] + clip[2] * clip[5]))
-                val (up, low) = cutKeep
-                val below = if (low) floatArrayOf(0.35f, 0.6f, 0.95f) else GREY
-                val above = if (up) rgb else GREY
-                g.set("uniform_color_clip_plane_1", below[0], below[1], below[2], 1f)
-                g.set("uniform_color_clip_plane_2", above[0], above[1], above[2], 1f)
-            }
-            val shape = cutShape?.takeIf { gizmo == GIZMO_CUT && i == selected }
-            if (shape != null) {
-                // The two halves of the groove cut, coloured as the plane preview; a dropped half in grey.
-                g.set("use_color_clip_plane", false)
+            if (shape != null && i == selected) {
+                // GLGizmoCut3D's colours, as the planar cut's: the upper half cyan, the lower magenta.
                 val (buf, upperFloats) = shape
-                val (up, low) = cutKeep
                 glBindBuffer(GL_ARRAY_BUFFER, 0)
-                for ((first, floats, keep) in listOf(Triple(0, upperFloats, up), Triple(upperFloats, buf.capacity() - upperFloats, low))) {
+                for ((first, floats, c) in listOf(Triple(0, upperFloats, CUT_UPPER), Triple(upperFloats, buf.capacity() - upperFloats, CUT_LOWER))) {
                     if (floats <= 0) continue
-                    val c = when { !keep -> GREY; first == 0 -> SELECTED; else -> floatArrayOf(0.35f, 0.6f, 0.95f) }
                     g.color(c[0], c[1], c[2])
                     buf.position(first); glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, buf)
                     buf.position(first + 3); glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, buf)
@@ -937,19 +880,7 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
                 }
                 return@forEachIndexed
             }
-            glBindBuffer(GL_ARRAY_BUFFER, vbo)
-            glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
-            glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
-            glDrawArrays(GL_TRIANGLES, 0, count)
-        }
-        g.set("use_color_clip_plane", false)
-        g.set("print_volume.type", -1)
-        // The objects' other instances, in the object colour (they are edited as copies in Orca; here only shown).
-        g.color(ORANGE[0], ORANGE[1], ORANGE[2])
-        for ((i, copy) in copiesToDraw) {
-            val (vbo, count, model) = copy
-            if (!own(i)) continue
-            g.model(view, model)
+            g.color(SELECTED[0], SELECTED[1], SELECTED[2])
             glBindBuffer(GL_ARRAY_BUFFER, vbo)
             glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
             glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
@@ -1308,10 +1239,9 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
         private const val ATTR_TEX = 2
         /** Selection: light orange, not green/blue, so it does not read as a gizmo axis. */
         private val SELECTED = floatArrayOf(1.0f, 0.78f, 0.45f)
-        /** Orca's orange, for objects whose filament colour is unknown. */
-        private val ORANGE = floatArrayOf(0.95f, 0.55f, 0.15f)
-        /** A dropped cut half. */
-        private val GREY = floatArrayOf(0.78f, 0.78f, 0.78f)
+        /** GLGizmoCut3D's UPPER_PART_COLOR and LOWER_PART_COLOR. */
+        private val CUT_UPPER = floatArrayOf(0f, 1f, 1f)
+        private val CUT_LOWER = floatArrayOf(1f, 0f, 1f)
         val AXIS_COLORS = arrayOf(floatArrayOf(0.85f, 0.15f, 0.15f), floatArrayOf(0.15f, 0.7f, 0.2f), floatArrayOf(0.15f, 0.35f, 0.9f))
 
         /** Model matrix placing the unit cube (centred, side 1) at [c], [along] mm along unit [d] and [across] mm wide. */

@@ -63,8 +63,6 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         redraw()
     }
 
-    /** Cut preview: which halves will be kept. */
-    fun setCutKeep(upper: Boolean, lower: Boolean) { renderer.cutKeep = upper to lower; redraw() }
 
     /** Shows Native.groovePreview's result in place of the selected object (null or empty: the plain object again). */
     fun setCutShape(data: FloatArray?) {
@@ -579,9 +577,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     fun reload(select: Int = -1) {
         renderer.clear()
         val n = Native.objectCount()
-        for (i in 0 until n) renderer.add(Native.getMesh(i), Native.getVolumeOverlay(i), Native.getInstance(i), Native.instanceCopies(i))
-        val listed = readObjectList()
-        renderer.unprintable = listed.indices.filter { !listed[it].printable }.toSet()
+        for (i in 0 until n) renderer.add(Native.getMesh(i), Native.getVolumeOverlay(i), Native.getInstance(i))
         objectCount = n
         refreshBed() // loads and arrange may change the plates
         changed()
@@ -603,7 +599,6 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         currentPlate = p[1].toInt()
         renderer.setPlates(List(plateCount) { i -> p.copyOfRange(2 + 4 * i, 6 + 4 * i) }, currentPlate)
         val bed = Native.bed()
-        renderer.printHeight = bed[4]
         renderer.bedTexture = Native.bedTexture()
         // The excluded area's triangles, relative to the bed's corner, so the renderer can lay them on every plate.
         renderer.excludeArea = bed.copyOfRange(5, bed.size).also { a -> for (k in a.indices) a[k] -= bed[k % 2] }

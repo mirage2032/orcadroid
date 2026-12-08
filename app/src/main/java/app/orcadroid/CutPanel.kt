@@ -43,8 +43,6 @@ fun CutPanel(scene: Scene) {
     var groove by remember(scene.selected) { mutableStateOf(floatArrayOf(gDepth, 4 * gDepth, 60f, 0f, 1f, 10f)) }
     val hasConnectors = scene.cutConnectors.isNotEmpty()
     var error by remember { mutableStateOf<String?>(null) }
-    // Live preview on the model: dropped halves turn grey ("to parts" keeps both).
-    androidx.compose.runtime.LaunchedEffect(keepUpper, keepLower, toParts) { scene.setCutKeep(toParts || keepUpper, toParts || keepLower) }
     // Dovetail: the real tongue and groove on the model (Orca's cut of a copy), once the plane and fields settle.
     val mode = scene.cutMode
     androidx.compose.runtime.LaunchedEffect(mode, groove[3]) { scene.setCutMode(mode, groove[3]) }

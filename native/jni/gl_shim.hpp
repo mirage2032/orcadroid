@@ -6,6 +6,7 @@
 #include "libslic3r/Color.hpp"
 
 namespace Slic3r {
+class DynamicPrintConfig;
 class GLShadersManager;
 namespace GUI {
 class Camera;
@@ -15,5 +16,7 @@ GLShadersManager& gl_shaders();
 Camera& gl_camera();
 // Filament colours (Plater::get_extruders_colors), set when the volumes are loaded.
 std::vector<ColorRGBA>& gl_extruder_colors();
+// The printer's settings: the edited printer preset (Orca's default one before any printer is chosen). Caller holds g_mutex.
+const DynamicPrintConfig& gl_printer_config();
 } // namespace GUI
 } // namespace Slic3r

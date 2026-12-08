@@ -1,7 +1,8 @@
 // Prepare's objects through Orca's own GL layer: the model's volumes as GLVolumes in Orca's gouraud shader, loaded,
 // coloured and drawn as GLCanvas3D does (reload_scene, update_volumes_colors_by_extruder, _render_objects): filament
-// colours, the selection brightened, modifiers translucent, parts outside the plate darker, sinking contours. The app
-// keeps the camera, touch input, bed, prime tower and gizmos (ModelRenderer.kt).
+// colours, the selection brightened, modifiers translucent, parts outside the plate darker, sinking contours; and under
+// them the printer's bed model and the world axes (Bed3D). The app keeps the camera, touch input, the plate's grid and
+// texture, the prime tower, gizmos and mesh previews (ModelRenderer.kt).
 #include "orcajni.hpp"
 #include "gl_shim.hpp"
 
@@ -30,6 +31,10 @@ size_t g_loaded_objects = 0;
 std::vector<std::string> g_loaded_colours;
 // The printer's bed model (Bed3D::m_model).
 GUI::GLModel g_bed;
+// What bed_model_file() was last asked for (preset, custom model, bed shape), and what it found then ("" for none, or a
+// model that failed to load).
+std::string g_bed_key;
+std::string g_bed_file;
 
 // Bed3D::set_shape's model file: the printer's bed_custom_model, else (Bed3D::detect_type) the first preset up its
 // parents with the same printable area that names a model. "" for none. Caller holds g_mutex.
@@ -84,16 +89,24 @@ void render_axes(const BuildVolume& build_volume, const Transform3d& view, const
 // Bed3D::render_model: the bed model under the plate (its centre under the plate's, 0.45 mm down), in the hotbed shader.
 void render_bed_model(const BuildVolume& build_volume, const Transform3d& view, const Transform3d& projection, bool dark)
 {
-    const std::string file = bed_model_file();
-    if (file.empty())
+    if (!g_bundle)
         return;
-    if (g_bed.get_filename() != file)
-        g_bed.init_from_file(file);
+    // Looked up, and loaded, again only when what decides it changes (the preset, its custom model or its bed shape).
+    const Preset& printer = g_bundle->printers.get_edited_preset();
+    const std::string key = printer.name + '\n' + printer.config.opt_serialize("bed_custom_model") + '\n' +
+                            printer.config.opt_serialize("printable_area");
+    if (key != g_bed_key) {
+        g_bed_key = key;
+        g_bed_file = bed_model_file();
+        g_bed.reset();
+        if (!g_bed_file.empty() && !g_bed.init_from_file(g_bed_file))
+            g_bed_file.clear();
+    }
+    GLShaderProgram* shader = GUI::gl_shaders().get_shader("hotbed");
+    if (g_bed_file.empty() || shader == nullptr)
+        return;
     // Bed3D::DEFAULT_MODEL_COLOR_DARK / DEFAULT_MODEL_COLOR, by the app's theme as Orca's m_is_dark
     g_bed.set_color(dark ? ColorRGBA{ 0.255f, 0.255f, 0.283f, 1.0f } : ColorRGBA{ 0.3255f, 0.337f, 0.337f, 1.0f });
-    GLShaderProgram* shader = GUI::gl_shaders().get_shader("hotbed");
-    if (g_bed.get_filename() != file || shader == nullptr)
-        return;
     Vec3d offset = build_volume.bounding_volume().center();
     offset.z() = -0.41 - 0.04; // GROUND_Z
     // shortcut: Bed3D's bbl-3dp- offset hack is left out (Bambu printers are not offered).
@@ -155,6 +168,7 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_prepareSurfaceCreated(JNIEnv*, 
     gladLoaderLoadGLES2();
     g_volumes.clear();
     g_bed.reset();
+    g_bed_key.clear();
     g_axis.reset();
     g_axis_length = 0.0f;
     GUI::gl_shaders().shutdown();
@@ -163,15 +177,13 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_prepareSurfaceCreated(JNIEnv*, 
 }
 
 // Draws the objects from [view] and [projection] (column-major). [states]: each object's instance 0 matrix as the
-// app shows it (16 floats each, ahead of the model while dragged); [flags]: per object, 1 selected, 2 drawn by the
-// app instead (a mesh preview); [cut]: the cut gizmo's plane on the selection (normal x, y, z,
-// offset) or null. False when nothing could be drawn this way (no presets or shaders yet).
+// app shows it (16 floats each, ahead of the model while dragged); [flags]: per object, 1 selected, 2 instance 0 drawn
+// by the app instead (a mesh preview); [cut]: the cut gizmo's plane on the selection (normal x, y, z, offset) or null.
+// Before a printer is chosen, on Orca's default bed. False when Orca's shaders could not be loaded.
 JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_prepareRender(JNIEnv* env, jclass, jfloatArray view, jfloatArray projection,
                                                                   jfloatArray states, jintArray flags, jfloatArray cut, jboolean dark)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (!g_bundle)
-        return false;
     if (!g_shaders_loaded) {
         // shortcut: Orca's ES set lacks wireframe and dashed_lines (only used by its wireframe and edge views): reported, not
         // fatal. So there's no simplify wireframe view and gizmo lines are solid, not dashed; porting the two shaders to
@@ -185,7 +197,8 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_prepareRender(JNIEnv* env, 
     if (shader == nullptr)
         return false;
 
-    const auto* colours = g_bundle->project_config.option<ConfigOptionStrings>("filament_colour");
+    // The project's filament colours (Orca's default one before a printer is chosen).
+    const auto* colours = GUI::wxGetApp().preset_bundle->project_config.option<ConfigOptionStrings>("filament_colour");
     const std::vector<std::string> filament_colours = colours ? colours->values : std::vector<std::string>();
     if (g_generation != g_loaded_generation || g_model.objects.size() != g_loaded_objects || filament_colours != g_loaded_colours)
         load_volumes(filament_colours);
@@ -209,14 +222,13 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_prepareRender(JNIEnv* env, 
         const size_t obj = size_t(volume->object_idx());
         const bool shown = obj < f.size();
         volume->selected = shown && (f[obj] & 1) && volume->instance_idx() == 0;
-        volume->is_active = shown && !(f[obj] & 2);
+        volume->is_active = shown && !((f[obj] & 2) && volume->instance_idx() == 0);
         if (shown && volume->instance_idx() == 0 && 16 * (obj + 1) <= s.size())
             volume->set_instance_transformation(Geometry::Transformation(to_transform(&s[16 * obj])));
     }
 
     // GLCanvas3D::_render_objects: the current plate's volume, nothing clipped, outside state checked.
-    const DynamicPrintConfig& printer = g_bundle->printers.get_edited_preset().config;
-    const double height = printer.opt_float("printable_height");
+    const double height = GUI::gl_printer_config().opt_float("printable_height");
     GUI::PartPlate& plate = *GUI::wxGetApp().plater()->get_partplate_list().get_selected_plate();
     const BuildVolume build_volume(plate.shape, height, {}, {});
     const auto bed = build_volume.bounding_volume().inflated(BuildVolume::SceneEpsilon);
@@ -240,7 +252,6 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_prepareRender(JNIEnv* env, 
     const Transform3d& pm = camera.projection;
     const bool cutting = c.size() >= 4;
     auto clipped = [cutting](const GLVolume& volume) { return cutting && volume.selected; };
-    glsafe(::glEnable(GL_DEPTH_TEST));
     g_volumes.render(GLVolumeCollection::ERenderType::Opaque, true, vm, pm, size,
                      [&](const GLVolume& volume) { return volume.composite_id.volume_id >= 0 && !clipped(volume); });
     if (cutting) {

@@ -1260,22 +1260,6 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_changeInstances(JNIEnv *env, jc
     return jint(mo.instances.size());
 }
 
-// The object's other instances (Orca's copies, "×N" in the object list): their matrices, 16 floats each, column-major.
-JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_instanceCopies(JNIEnv *env, jclass, jint obj)
-{
-    std::lock_guard<std::mutex> lock(g_mutex);
-    std::vector<float> out;
-    if (obj >= 0 && size_t(obj) < g_model.objects.size())
-        for (size_t i = 1; i < g_model.objects[obj]->instances.size(); ++i) {
-            const Transform3d &m = g_model.objects[obj]->instances[i]->get_matrix();
-            for (int k = 0; k < 16; ++k)
-                out.push_back(float(m.data()[k]));
-        }
-    jfloatArray arr = env->NewFloatArray(jsize(out.size()));
-    env->SetFloatArrayRegion(arr, 0, jsize(out.size()), out.data());
-    return arr;
-}
-
 // Orca's "Scale to fit" (Selection::scale_to_fit_print_volume): uniform scale so the object fills the build volume
 // of the current plate, centred on it and on the bed. Returns the instance state, like setInstance.
 JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_scaleToFit(JNIEnv *env, jclass, jint obj)

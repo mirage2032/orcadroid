@@ -19,10 +19,13 @@ static PartPlateList g_plate_list;
 GLShadersManager& gl_shaders() { static GLShadersManager shaders; return shaders; }
 Camera& gl_camera() { static Camera camera; return camera; }
 std::vector<ColorRGBA>& gl_extruder_colors() { static std::vector<ColorRGBA> colors; return colors; }
+const DynamicPrintConfig& gl_printer_config() { return wxGetApp().preset_bundle->printers.get_edited_preset().config; }
 
 GUI_App& wxGetApp()
 {
-    g_app.preset_bundle = g_bundle.get();
+    // Orca always has a bundle (3DScene reads it unchecked); before a printer is chosen, its defaults (a 200 mm bed).
+    static PresetBundle defaults;
+    g_app.preset_bundle = g_bundle ? g_bundle.get() : &defaults;
     return g_app;
 }
 
@@ -35,18 +38,15 @@ bool GUI_App::is_gl_version_greater_or_equal_to(unsigned int major, unsigned int
 
 Camera& Plater::get_camera() { return gl_camera(); }
 Model& Plater::model() { return g_model; }
-const DynamicPrintConfig* Plater::config() const
-{
-    static DynamicPrintConfig config;
-    config = current_config();
-    return &config;
-}
+// Only the printer's keys are read (check_outside_state: bed exclude volumes), every frame: the preset's own, not a copy
+// of the full config.
+const DynamicPrintConfig* Plater::config() const { return &gl_printer_config(); }
 std::vector<ColorRGBA> Plater::get_extruders_colors() const { return gl_extruder_colors(); }
 
 // The app's plates as PartPlate holds them: the bed's outline moved to each plate's place on the grid.
 PartPlateList& Plater::get_partplate_list()
 {
-    const DynamicPrintConfig& printer = g_bundle->printers.get_edited_preset().config;
+    const DynamicPrintConfig& printer = gl_printer_config();
     const Pointfs& area = printer.option<ConfigOptionPoints>("printable_area")->values;
     const BoundingBoxf bed(area);
     const auto* exclude = printer.option<ConfigOptionPoints>("bed_exclude_area");

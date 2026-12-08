@@ -46,6 +46,10 @@ watch=(
   "src/slic3r/GUI/3DBed.cpp:render_model, detect_type, Axes::render (bed model and world axes) -> native/jni/prepare.cpp"
   "src/slic3r/GUI/PartPlate.cpp:calc_bounding_boxes (exclude area boxes) -> native/jni/gl_shim.cpp"
   "src/slic3r/GUI/Gizmos/GLGizmoCut.cpp:render_cut_plane_grabbers (grabber shapes and places) -> ModelRenderer.kt cutGrabbers"
+  "src/slic3r/GUI/Gizmos/GLGizmoMove.cpp:grabber places (20 px past the box) and cone sizes -> ModelRenderer.kt grabbers()"
+  "src/slic3r/GUI/Gizmos/GLGizmoRotate.cpp:ring radius, grabber at 1.15 R, the dial and its 45/5 degree snapping -> ModelRenderer.kt grabbers(), Dial"
+  "src/slic3r/GUI/Gizmos/GLGizmoScale.cpp:the nine grabbers, their outline and how a drag scales -> ModelRenderer.kt grabbers(), ModelView.kt DRAG_SCALE"
+  "src/slic3r/GUI/Gizmos/GLGizmoBase.cpp:grabber size (16 px) and colours -> ModelRenderer.kt"
   "resources/profiles/:the bed_texture and bed_model keys the build packs -> app/build.gradle.kts ProfilesZip"
   "src/slic3r/GUI/Tab.cpp:read by tools/extract_tabs.py (toggle_options compiled too) -> run its --test"
 )
