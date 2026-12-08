@@ -26,7 +26,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
-import java.util.Locale
 
 /**
  * Orca's text tool (Emboss): the options for new text, or for the text part being edited (tap existing text, or its
@@ -78,7 +77,7 @@ fun TextPanel(scene: Scene) {
                 }
             }
             // Orca's Rotation slider: clockwise degrees about the text's normal.
-            Text("Rotation: " + String.format(Locale.US, "%.0f°", spec.angle))
+            Text("Rotation: ${Math.round(spec.angle)}°") // an int: "%.0f" shows -0.3 as "-0°"
             Slider(spec.angle, { spec = spec.copy(angle = Math.round(it).toFloat()) }, valueRange = -180f..180f)
             TextButton(onClick = { advanced = !advanced }) { Text(if (advanced) "Hide advanced" else "Advanced") }
             if (advanced) {

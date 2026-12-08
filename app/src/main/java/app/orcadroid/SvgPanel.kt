@@ -28,7 +28,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import java.io.File
-import java.util.Locale
 
 /** Copies a picked SVG into app storage (Orca keeps the file's path to reload it) and returns its path. */
 private fun importSvg(context: android.content.Context, uri: Uri): String {
@@ -82,7 +81,7 @@ fun SvgPanel(scene: Scene) {
                     FilterChip(spec.type == t, { spec = spec.copy(type = t) }, label = { Text(name) })
                 }
             }
-            Text("Rotation: " + String.format(Locale.US, "%.0f°", spec.angle))
+            Text("Rotation: ${Math.round(spec.angle)}°") // an int: "%.0f" shows -0.3 as "-0°"
             Slider(spec.angle, { spec = spec.copy(angle = Math.round(it).toFloat()) }, valueRange = -180f..180f)
             scene.svgError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
