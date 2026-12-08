@@ -937,7 +937,8 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
         print.export_gcode(to_string(env, outPath), result.get(), thumbnails);
         {
             // GLCanvas3D's checks of the finished G-code (ToolHeightOutside, ToolpathOutside, GCodeConflict), with its
-            // wording. The moves are plate-local, so they are checked against the printer's own printable area.
+            // wording. The processor's moves carry the plate's offset (GCodeProcessor: "position has plate offset"),
+            // so they are checked against the plate's area, as Orca's build volume of the current plate.
             float top = 0.f;
             std::map<unsigned int, float> layer_z; // GCodeViewer's layers: by the moves' layer_id, at their top
             for (const GCodeProcessorResult::MoveVertex &m : result->moves)
@@ -947,8 +948,10 @@ JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, j
                     z = std::max(z, m.position.z());
                 }
             const double height = config.opt_float("printable_height");
-            const bool inside = BuildVolume(config.option<ConfigOptionPoints>("printable_area")->values, height, {}, {})
-                                    .all_paths_inside(*result, BoundingBoxf3());
+            Pointfs area = config.option<ConfigOptionPoints>("printable_area")->values;
+            for (Vec2d &p : area)
+                p += to_2d(print.get_plate_origin());
+            const bool inside = BuildVolume(area, height, {}, {}).all_paths_inside(*result, BoundingBoxf3());
             std::lock_guard<std::mutex> l(g_progress_mutex);
             if (top - height >= 1e-6) // SLICING_ERROR in Orca
                 add('E', ObjectID(), "A G-code path goes beyond the max print height.");
