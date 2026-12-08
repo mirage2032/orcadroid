@@ -69,6 +69,6 @@ fun ColourDialog(initial: String, onDismiss: () -> Unit, onPick: (String) -> Uni
                 OutlinedTextField(hex, { hex = it }, label = { Text("Hex (#RRGGBB)") }, singleLine = true, isError = !valid)
             }
         },
-        confirmButton = { TextButton(enabled = valid, onClick = { onDismiss(); onPick(hex.trim().uppercase()) }) { Text("OK") } },
+        confirmButton = { TextButton(enabled = valid, onClick = { onPick(hex.trim().uppercase()); onDismiss() }) { Text("OK") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
 }
