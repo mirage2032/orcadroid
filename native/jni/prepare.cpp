@@ -109,7 +109,11 @@ void render_bed_model(const BuildVolume& build_volume, const Transform3d& view, 
     g_bed.set_color(dark ? ColorRGBA{ 0.255f, 0.255f, 0.283f, 1.0f } : ColorRGBA{ 0.3255f, 0.337f, 0.337f, 1.0f });
     Vec3d offset = build_volume.bounding_volume().center();
     offset.z() = -0.41 - 0.04; // GROUND_Z
-    // shortcut: Bed3D's bbl-3dp- offset hack is left out (Bambu printers are not offered).
+    // Bed3D::update_model_offset: Bambu's bed models (bbl-3dp-*.stl) have their origin at the bed's front left corner,
+    // not its centre: shifted back by half the bed shape's third point.
+    if (g_bed_file.find("bbl-3dp-") != std::string::npos)
+        if (const auto* area = GUI::gl_printer_config().option<ConfigOptionPoints>("printable_area"); area && area->values.size() > 2)
+            offset -= Vec3d(area->values[2].x() / 2.0, area->values[2].y() / 2.0, 0.0);
     const Transform3d model = Geometry::assemble_transform(offset);
     shader->start_using();
     shader->set_uniform("emission_factor", 0.0f);
