@@ -350,6 +350,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         program = buildProgram()
         textureProgram = buildProgram(TEXTURE_VERTEX, TEXTURE_FRAGMENT)
+        lowFbo = 0 // the old context's framebuffer went with it
         synchronized(lock) {
             textureId = 0
             textureDirty = bedTexture.isNotEmpty()
@@ -458,6 +459,36 @@ class ModelRenderer : GLSurfaceView.Renderer {
         return out
     }
 
+    /**
+     * The view is being turned, panned or zoomed: the preview then draws at half width and height into [lowFbo] and is
+     * stretched to the screen, a quarter of the pixels, so big toolpaths keep up with the finger. The frame after the
+     * gesture is drawn in full. Set from the UI thread.
+     */
+    @Volatile var moving = false
+    private var lowFbo = 0
+    private var lowSize = 0 to 0
+    private val lowIds = IntArray(3) // framebuffer, colour and depth renderbuffers
+
+    /** Binds the half-size framebuffer (made or resized as needed); returns its size. GL thread. */
+    private fun bindLowFramebuffer(): Pair<Int, Int> {
+        val size = max(1, width / 2) to max(1, height / 2)
+        if (lowFbo == 0 || lowSize != size) {
+            if (lowFbo != 0) { glDeleteFramebuffers(1, lowIds, 0); glDeleteRenderbuffers(2, lowIds, 1) }
+            glGenFramebuffers(1, lowIds, 0); glGenRenderbuffers(2, lowIds, 1)
+            glBindRenderbuffer(GL_RENDERBUFFER, lowIds[1])
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, size.first, size.second)
+            glBindRenderbuffer(GL_RENDERBUFFER, lowIds[2])
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, size.first, size.second)
+            glBindFramebuffer(GL_FRAMEBUFFER, lowIds[0])
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, lowIds[1])
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, lowIds[2])
+            lowFbo = lowIds[0]; lowSize = size
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, lowFbo)
+        glViewport(0, 0, size.first, size.second)
+        return size
+    }
+
     /** Called on the GL thread at each frame, for overlays that follow the camera (labels on the model). */
     @Volatile var onFrame: (() -> Unit)? = null
 
@@ -514,6 +545,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
             objs.map { it.vbo to it.vertexCount to it.state.copyOf(16) }
         }
         val vp = viewProj()
+        // Moving the preview: everything below goes to the half-size framebuffer, stretched to the screen at the end.
+        val low = if (preview && moving) bindLowFramebuffer() else null
         if (dark) glClearColor(0.17f, 0.18f, 0.19f, 1f) else glClearColor(0.92f, 0.92f, 0.94f, 1f)
         glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
         glUseProgram(program)
@@ -583,6 +616,13 @@ class ModelRenderer : GLSurfaceView.Renderer {
             Native.previewRender(view, proj)
             glBindVertexArray(0) // libvgcode leaves its own vertex array and program bound
             glEnable(GL_DEPTH_TEST)
+            if (low != null) {
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, lowFbo)
+                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0)
+                glBlitFramebuffer(0, 0, low.first, low.second, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_LINEAR)
+                glBindFramebuffer(GL_FRAMEBUFFER, 0)
+                glViewport(0, 0, width, height)
+            }
             return
         }
 

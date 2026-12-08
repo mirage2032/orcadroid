@@ -162,6 +162,8 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
             MotionEvent.ACTION_SCROLL -> {
                 val v = e.getAxisValue(MotionEvent.AXIS_VSCROLL)
                 renderer.distance = (renderer.distance * (1f - 0.1f * v)).coerceIn(10f, 5000f)
+                renderer.moving = true
+                removeCallbacks(settle); postDelayed(settle, 150) // the wheel has no "up": full quality once it rests
                 requestRender()
                 return true
             }
@@ -172,7 +174,11 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
 
     private var towerStart: FloatArray? = null
 
+    /** Draws in full again once the view stops moving (the preview draws at a lower resolution while it moves). */
+    private val settle = Runnable { renderer.moving = false; requestRender() }
+
     private fun endGesture() {
+        if (renderer.moving) { removeCallbacks(settle); settle.run() }
         if (mode == Mode.DRAG_TOWER) {
             renderer.wipeTowerActive = false
             renderer.wipeTower?.let { t -> if (moved) scene.moveWipeTower(t[0], t[1]) }
@@ -184,6 +190,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
     }
 
     private fun onMove(e: MotionEvent) {
+        if (mode == Mode.ORBIT || mode == Mode.PAN || mode == Mode.TWO_FINGER) renderer.moving = true
         when (mode) {
             Mode.ORBIT -> {
                 renderer.yaw -= (e.x - lastX) * 0.3f
