@@ -237,8 +237,9 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
         floatArrayOf(v[0] / n, v[1] / n, v[2] / n)
     }
 
-    /** Gizmo axis (0..2) whose arrow, ring or scale handle is within reach of a touch, or -1. */
-    fun axisAt(px: Float, py: Float): Int {
+    /** Gizmo axis (0..2) whose arrow, ring or scale handle is within reach of a touch, or -1. For the cut gizmo, a touch
+     *  on the plane itself is its move handle too (GLGizmoCut3D's CutPlane), unless [cutPlaneMoves] is off. */
+    fun axisAt(px: Float, py: Float, cutPlaneMoves: Boolean = true): Int {
         val c = gizmoCenter() ?: return -1
         val a = project(c)
         val reach = 0.05f * minOf(width, height) // finger-sized, ~70 px on a phone
@@ -271,8 +272,24 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
             }
             if (d < bestD) { bestD = d; best = axis }
         }
+        if (best < 0 && gizmo == GIZMO_CUT && cutPlaneMoves) {
+            // shortcut: the plane's inscribed circle (the square it is drawn as turns with the view's frame()).
+            val p = cutPlane ?: return -1
+            val (o, d) = ray(px, py)
+            val dn = d[0] * p[3] + d[1] * p[4] + d[2] * p[5]
+            if (kotlin.math.abs(dn) > 1e-6f) {
+                val t = ((p[0] - o[0]) * p[3] + (p[1] - o[1]) * p[4] + (p[2] - o[2]) * p[5]) / dn
+                val r = FloatArray(3) { o[it] + d[it] * t - p[it] }
+                if (t > 0 && kotlin.math.sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]) <= cutPlaneSize() / 2) return CUT_MOVE
+            }
+        }
         return best
     }
+
+    /** The cut plane's drawn side: 1.3 times the selected object's largest extent. */
+    private fun cutPlaneSize(): Float = synchronized(lock) { objs.getOrNull(selected)?.state }?.let { st ->
+        1.3f * maxOf(st[19] - st[16], st[20] - st[17], st[21] - st[18])
+    } ?: arrowLength()
 
     /** Where the cut gizmo's grabbers are: the plane's centre, the stalk's [top] ([length] along the normal) and the
      *  grabbers' half size. */
@@ -870,9 +887,7 @@ class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Rendere
         val c = gizmoCenter() ?: return
         cutPlane?.takeIf { gizmo == GIZMO_CUT }?.let { p ->
             // Cut plane: a translucent square through the object (Orca's flat shader), hidden where the part above it is in front.
-            val size = synchronized(lock) { objs.getOrNull(selected)?.state }?.let { st ->
-                1.3f * maxOf(st[19] - st[16], st[20] - st[17], st[21] - st[18])
-            } ?: arrowLength()
+            val size = cutPlaneSize()
             flat.use(proj); flat.model(view, frame(floatArrayOf(p[0], p[1], p[2]), floatArrayOf(p[3], p[4], p[5]), 0.01f, size))
             glBindBuffer(GL_ARRAY_BUFFER, cubeVbo)
             glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
