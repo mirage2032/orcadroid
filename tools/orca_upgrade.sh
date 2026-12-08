@@ -43,6 +43,10 @@ watch=(
   "src/slic3r/GUI/3DScene.cpp:compiled as is (orca_gl); what it asks of wx GUI_App/Plater/PartPlate -> native/jni/shim_gl, gl_shim.cpp"
   "src/slic3r/GUI/GLModel.cpp:compiled as is (orca_gl); wx stand-ins -> native/jni/shim_gl, gl_shim.cpp"
   "src/slic3r/GUI/GLShadersManager.cpp:compiled as is (orca_gl); the shader list it loads from resources/shaders/ES"
+  "src/slic3r/GUI/3DBed.cpp:render_model, detect_type, Axes::render (bed model and world axes) -> native/jni/prepare.cpp"
+  "src/slic3r/GUI/PartPlate.cpp:calc_bounding_boxes (exclude area boxes) -> native/jni/gl_shim.cpp"
+  "src/slic3r/GUI/Gizmos/GLGizmoCut.cpp:render_cut_plane_grabbers (grabber shapes and places) -> ModelRenderer.kt cutGrabbers"
+  "resources/profiles/:the bed_texture and bed_model keys the build packs -> app/build.gradle.kts ProfilesZip"
   "src/slic3r/GUI/Tab.cpp:read by tools/extract_tabs.py (toggle_options compiled too) -> run its --test"
 )
 echo

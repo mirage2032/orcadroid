@@ -52,6 +52,35 @@ std::string bed_model_file()
     return boost::algorithm::iends_with(out, ".stl") && boost::filesystem::exists(out, ec) ? out : std::string();
 }
 
+// Bed3D::Axes::render: the world axes from the origin, cylinders a tenth of the plate's longer side long, in the flat
+// shader (Orca shows them unless show_axes is turned off).
+GUI::GLModel g_axis;
+float g_axis_length = 0.0f;
+void render_axes(const BuildVolume& build_volume, const Transform3d& view, const Transform3d& projection)
+{
+    GLShaderProgram* shader = GUI::gl_shaders().get_shader("flat");
+    if (shader == nullptr || !build_volume.valid())
+        return;
+    const float length = 0.1f * float(build_volume.bounding_volume().max_size());
+    if (length != g_axis_length) {
+        g_axis.reset();
+        g_axis.init_from(GUI::smooth_cylinder(16, length / 75.f, length));
+        g_axis_length = length;
+    }
+    shader->start_using();
+    shader->set_uniform("projection_matrix", projection);
+    const Vec3d origin(0.0, 0.0, -0.04); // GROUND_Z
+    const std::pair<ColorRGBA, Vec3d> axes[] = { { ColorRGBA::X(), { 0.0, 0.5 * M_PI, 0.0 } },
+                                                 { ColorRGBA::Y(), { -0.5 * M_PI, 0.0, 0.0 } },
+                                                 { ColorRGBA::Z(), Vec3d::Zero() } };
+    for (const auto& [colour, rotation] : axes) {
+        g_axis.set_color(colour);
+        shader->set_uniform("view_model_matrix", view * Geometry::assemble_transform(origin, rotation));
+        g_axis.render();
+    }
+    shader->stop_using();
+}
+
 // Bed3D::render_model: the bed model under the plate (its centre under the plate's, 0.45 mm down), in the hotbed shader.
 void render_bed_model(const BuildVolume& build_volume, const Transform3d& view, const Transform3d& projection)
 {
@@ -124,6 +153,8 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_prepareSurfaceCreated(JNIEnv*, 
     gladLoaderLoadGLES2();
     g_volumes.clear();
     g_bed.reset();
+    g_axis.reset();
+    g_axis_length = 0.0f;
     GUI::gl_shaders().shutdown();
     g_shaders_loaded = false;
     g_loaded_generation = -1;
@@ -193,6 +224,7 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_prepareRender(JNIEnv* env, 
     g_volumes.check_outside_state(build_volume, nullptr, nullptr);
 
     glsafe(::glEnable(GL_DEPTH_TEST));
+    render_axes(build_volume, camera.view, camera.projection);
     render_bed_model(build_volume, camera.view, camera.projection);
 
     shader->start_using();

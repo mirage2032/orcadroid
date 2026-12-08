@@ -44,7 +44,6 @@ const DynamicPrintConfig* Plater::config() const
 std::vector<ColorRGBA> Plater::get_extruders_colors() const { return gl_extruder_colors(); }
 
 // The app's plates as PartPlate holds them: the bed's outline moved to each plate's place on the grid.
-// shortcut: the excluded areas as one box (PartPlate keeps one per area); they only grey objects that touch them.
 PartPlateList& Plater::get_partplate_list()
 {
     const DynamicPrintConfig& printer = g_bundle->printers.get_edited_preset().config;
@@ -62,10 +61,16 @@ PartPlateList& Plater::get_partplate_list()
         for (const Vec2d& p : area)
             plate.shape.push_back(p + origin);
         plate.exclude_areas.clear();
-        if (exclude != nullptr && exclude->values.size() > 2) {
-            BoundingBoxf box(exclude->values);
-            plate.exclude_areas.emplace_back(Vec3d(box.min.x() + origin.x(), box.min.y() + origin.y(), 0.0),
-                                             Vec3d(box.max.x() + origin.x(), box.max.y() + origin.y(), height));
+        // PartPlate::calc_bounding_boxes: a box for every four points of bed_exclude_area.
+        const Pointfs none;
+        const Pointfs& points = exclude ? exclude->values : none;
+        for (size_t k = 0; k + 3 < points.size(); k += 4) {
+            BoundingBoxf3 box;
+            for (size_t j = k; j < k + 4; ++j)
+                box.merge(Vec3d(points[j].x() + origin.x(), points[j].y() + origin.y(), 0.0));
+            box.min.z() = -0.04; // GROUND_Z
+            box.max.z() = height;
+            plate.exclude_areas.push_back(box);
         }
     }
     return g_plate_list;
