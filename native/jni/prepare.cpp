@@ -109,7 +109,11 @@ void render_bed_model(const BuildVolume& build_volume, const Transform3d& view, 
     g_bed.set_color(dark ? ColorRGBA{ 0.255f, 0.255f, 0.283f, 1.0f } : ColorRGBA{ 0.3255f, 0.337f, 0.337f, 1.0f });
     Vec3d offset = build_volume.bounding_volume().center();
     offset.z() = -0.41 - 0.04; // GROUND_Z
-    // shortcut: Bed3D's bbl-3dp- offset hack is left out (Bambu printers are not offered).
+    // Bed3D::update_model_offset: Bambu's bed models (bbl-3dp-*.stl) have their origin at the bed's front left corner,
+    // not its centre: shifted back by half the bed shape's third point.
+    if (g_bed_file.find("bbl-3dp-") != std::string::npos)
+        if (const auto* area = GUI::gl_printer_config().option<ConfigOptionPoints>("printable_area"); area && area->values.size() > 2)
+            offset -= Vec3d(area->values[2].x() / 2.0, area->values[2].y() / 2.0, 0.0);
     const Transform3d model = Geometry::assemble_transform(offset);
     shader->start_using();
     shader->set_uniform("emission_factor", 0.0f);
@@ -199,6 +203,23 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_prepareSurfaceCreated(JNIEnv*, 
     g_loaded_generation = -1;
 }
 
+// GLCanvas3D::_render_bed: the printer's bed model and the axes, before the plate (grid, logo) goes over them: a bed
+// model's top can stand above z = 0 (Qidi's 0.35 mm). From [view] and [projection] (column-major).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_prepareBed(JNIEnv* env, jclass, jfloatArray view, jfloatArray projection, jboolean dark)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    load_shaders();
+    float v[16], p[16];
+    env->GetFloatArrayRegion(view, 0, 16, v);
+    env->GetFloatArrayRegion(projection, 0, 16, p);
+    const Transform3d vm = to_transform(v), pm = to_transform(p);
+    GUI::PartPlate& plate = *GUI::wxGetApp().plater()->get_partplate_list().get_selected_plate();
+    const BuildVolume build_volume(plate.shape, GUI::gl_printer_config().opt_float("printable_height"), {}, {});
+    glsafe(::glEnable(GL_DEPTH_TEST));
+    render_axes(build_volume, vm, pm);
+    render_bed_model(build_volume, vm, pm, dark);
+}
+
 // Draws the objects from [view] and [projection] (column-major). [states]: each object's instance 0 matrix as the
 // app shows it (16 floats each, ahead of the model while dragged); [flags]: per object, 1 selected, 2 instance 0 drawn
 // by the app instead (a mesh preview); [cut]: the cut gizmo's plane on the selection (normal x, y, z, offset) or null.
@@ -255,9 +276,6 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_prepareRender(JNIEnv* env, 
     g_volumes.check_outside_state(build_volume, nullptr, nullptr);
 
     glsafe(::glEnable(GL_DEPTH_TEST));
-    render_axes(build_volume, camera.view, camera.projection);
-    render_bed_model(build_volume, camera.view, camera.projection, dark);
-
     shader->start_using();
     shader->set_uniform("shadow_intensity", 0.0f);
     shader->set_uniform("use_static_light", false);

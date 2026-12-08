@@ -77,6 +77,9 @@ object Native {
     /** A new GL context; call before making any GL object in it. */
     @JvmStatic external fun prepareSurfaceCreated()
 
+    /** Draws the printer's bed model and the axes (Orca's _render_bed), before the plate grid and logo. GL thread. */
+    @JvmStatic external fun prepareBed(view: FloatArray, projection: FloatArray, dark: Boolean)
+
     /**
      * Draws the objects as Orca's GLVolumes. [states]: each object's instance 0 matrix as shown (16 floats each);
      * [flags]: per object, [PREPARE_SELECTED], [PREPARE_OWN] (instance 0 drawn by the app: a mesh preview); [cut]: the
