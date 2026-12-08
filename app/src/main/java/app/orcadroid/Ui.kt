@@ -40,7 +40,8 @@ import androidx.compose.ui.unit.sp
 /** A row of pill tabs in one rounded track; the selected one fills with the accent. */
 @Composable
 fun PillTabs(labels: List<String>, selected: Int, modifier: Modifier = Modifier, small: Boolean = false,
-             fill: Boolean = false, enabled: Boolean = true, onSelect: (Int) -> Unit) {
+             fill: Boolean = false, enabled: Boolean = true, icons: List<String>? = null, onSelect: (Int) -> Unit) {
+    val context = LocalContext.current
     Row(modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest).padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         labels.forEachIndexed { i, label ->
@@ -51,10 +52,17 @@ fun PillTabs(labels: List<String>, selected: Int, modifier: Modifier = Modifier,
                 .clickable(enabled = enabled) { onSelect(i) }.padding(horizontal = if (fill) 8.dp else if (small) 14.dp else 16.dp),
                 contentAlignment = Alignment.Center) {
                 val style = if (small) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleSmall
-                // Tabs sharing the width shrink their label to fit (large system font, narrow phones) instead of clipping it.
-                if (fill) androidx.compose.foundation.text.BasicText(label, style = style.copy(color = fg), maxLines = 1, softWrap = false,
-                    autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = style.fontSize))
-                else Text(label, color = fg, maxLines = 1, softWrap = false, style = style)
+                // Orca's tab icon before the label (MainFrame's tab_*_active), in the label's colour.
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    icons?.getOrNull(i)?.let { name ->
+                        val vector = remember(name, fg) { SvgIcons.get(context, name, fg) }
+                        Icon(vector, null, Modifier.size(18.dp), tint = Color.Unspecified)
+                    }
+                    // Tabs sharing the width shrink their label to fit (large system font, narrow phones) instead of clipping it.
+                    if (fill) androidx.compose.foundation.text.BasicText(label, style = style.copy(color = fg), maxLines = 1, softWrap = false,
+                        autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = style.fontSize))
+                    else Text(label, color = fg, maxLines = 1, softWrap = false, style = style)
+                }
             }
         }
     }

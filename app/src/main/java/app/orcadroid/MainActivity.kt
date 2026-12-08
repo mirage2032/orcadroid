@@ -1551,7 +1551,8 @@ class MainActivity : ComponentActivity() {
                 if (wide && tab != TAB_DEVICE && tab != TAB_HOME) LineIconButton(if (sidebarOpen) LineIcons.ChevronLeft else LineIcons.ChevronRight,
                     if (sidebarOpen) "Collapse sidebar" else "Expand sidebar") { toggleSidebar() }
                 RoundIconButton("tab_home_active", "Home", selected = tab == TAB_HOME) { tab = TAB_HOME }
-                PillTabs(listOf("Prepare", "Preview", "Device"), if (tab == TAB_HOME) -1 else tab, if (wide) Modifier else Modifier.weight(1f), fill = !wide) { tab = it }
+                PillTabs(listOf("Prepare", "Preview", "Device"), if (tab == TAB_HOME) -1 else tab, if (wide) Modifier else Modifier.weight(1f), fill = !wide,
+                    icons = listOf("tab_3d_active", "tab_preview_active", "tab_monitor_active")) { tab = it }
                 if (wide) Spacer(Modifier.weight(1f))
                 FileMenu()
                 if (wide && tab != TAB_HOME) OutputActions(save, wide = true) // tablets: no bottom strip, the sidebar has settings and objects
@@ -1651,19 +1652,33 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @Composable
+    private fun HomeMenuItem(image: String, title: String, line: String, modifier: Modifier, onClick: () -> Unit) {
+        val bitmap = remember(image) { assets.open("icons/$image").use { android.graphics.BitmapFactory.decodeStream(it) }.asImageBitmap() }
+        Row(modifier.clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .clickable(enabled = !busy, onClick = onClick).padding(12.dp).alpha(if (busy) 0.4f else 1f),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            androidx.compose.foundation.Image(bitmap, null, Modifier.size(48.dp))
+            Column {
+                Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+
     /** Orca's Home page: New project, Open project and the recent projects with their pictures. Shown at launch. */
     @Composable
     private fun HomePage() {
         val recentList = remember(recent.revision) { recent.list() }
         Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // Orca's Home menu items: its picture, the title and a line under it.
             Row(Modifier.widthIn(max = 640.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(enabled = !busy, onClick = { confirmClose {
+                HomeMenuItem("home_i4.png", "New Project", "Create new project", Modifier.weight(1f)) { confirmClose {
                     if (scene.objectCount > 0) { Native.newProject(); modelName = "plate"; scene.clearMeasure(); scene.reload(); projectOpened() }
                     tab = TAB_PREPARE
-                } }, modifier = Modifier.weight(1f).height(56.dp)) { Text("New project") }
-                androidx.compose.material3.FilledTonalButton(enabled = !busy, onClick = { confirmClose { openProject() } },
-                    modifier = Modifier.weight(1f).height(56.dp)) { Text("Open project") }
+                } }
+                HomeMenuItem("home_i5.png", "Open Project", "3mf", Modifier.weight(1f)) { confirmClose { openProject() } }
             }
             if (scene.objectCount > 0) TextButton(onClick = { tab = TAB_PREPARE }) { Text("Back to $modelName") }
             if (status.startsWith("Failed") || status.endsWith("no longer available")) Text(status, color = MaterialTheme.colorScheme.error)

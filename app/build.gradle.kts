@@ -30,6 +30,8 @@ abstract class ProfilesZip : DefaultTask() {
     @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val calib: DirectoryProperty
     @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val handyModels: DirectoryProperty
     @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val images: DirectoryProperty
+    /** resources/web/homepage/img: the Home page's New Project and Open Project pictures (i4.png, i5.png). */
+    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val homeImages: DirectoryProperty
     /** tools/extract_tabs.py's output: the settings page and group icons it names are bundled too. */
     @get:InputFile @get:PathSensitive(PathSensitivity.RELATIVE) abstract val tabs: RegularFileProperty
     /** The app's Kotlin sources: every quoted name there that is an Orca icon gets bundled (no list to keep up). */
@@ -78,6 +80,7 @@ abstract class ProfilesZip : DefaultTask() {
         val tabIcons = Regex("\"icon\": \"([^\"]+)\"").findAll(tabs.get().asFile.readText()).map { it.groupValues[1] }
         (icons + tabIcons).distinct().map { images.get().asFile.resolve("$it.svg") }.filter { it.exists() }
             .forEach { it.copyTo(out.resolve("icons/${it.name}"), overwrite = true) }
+        listOf("i4.png", "i5.png").forEach { homeImages.get().asFile.resolve(it).copyTo(out.resolve("icons/home_$it"), overwrite = true) }
         // Orca's choice icons: a setting's option "v" shows param_v.svg when it exists (Field.cpp).
         images.get().asFile.listFiles { f -> f.name.startsWith("param_") && f.name.endsWith(".svg") }!!
             .forEach { it.copyTo(out.resolve("icons/${it.name}"), overwrite = true) }
@@ -98,6 +101,7 @@ val profilesZip = tasks.register<ProfilesZip>("profilesZip") {
     calib.set(rootProject.layout.projectDirectory.dir("native/OrcaSlicer/resources/calib"))
     handyModels.set(rootProject.layout.projectDirectory.dir("native/OrcaSlicer/resources/handy_models"))
     images.set(rootProject.layout.projectDirectory.dir("native/OrcaSlicer/resources/images"))
+    homeImages.set(rootProject.layout.projectDirectory.dir("native/OrcaSlicer/resources/web/homepage/img"))
     tabs.set(orcaLayout.flatMap { it.output.file("tabs.json") })
     code.set(layout.projectDirectory.dir("src/main/java"))
 }
