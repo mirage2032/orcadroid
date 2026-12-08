@@ -155,8 +155,8 @@ android {
         applicationId = "app.orcadroid"
         minSdk = 26
         targetSdk = 37
-        versionCode = 14
-        versionName = "0.1.13"
+        versionCode = 15
+        versionName = "0.1.14"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild {
             cmake {
