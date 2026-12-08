@@ -1,0 +1,19 @@
+// The app's side of the stand-ins for Orca's wx GUI (shim_gl/gui/GUI_App.hpp), as Prepare's renderer sets them up.
+#pragma once
+
+#include <vector>
+
+#include "libslic3r/Color.hpp"
+
+namespace Slic3r {
+class GLShadersManager;
+namespace GUI {
+class Camera;
+// Orca's shaders (resources/shaders/ES), as GUI_App's OpenGLManager holds them. GL thread.
+GLShadersManager& gl_shaders();
+// The camera the GL layer reads, set from the app's each frame.
+Camera& gl_camera();
+// Filament colours (Plater::get_extruders_colors), set when the volumes are loaded.
+std::vector<ColorRGBA>& gl_extruder_colors();
+} // namespace GUI
+} // namespace Slic3r

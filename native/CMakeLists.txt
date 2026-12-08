@@ -69,18 +69,34 @@ add_subdirectory(OrcaSlicer/src/libvgcode "${CMAKE_CURRENT_BINARY_DIR}/libvgcode
 # glad loads GLES through Android's own EGL instead of its generated egl loader.
 target_compile_definitions(libvgcode PRIVATE GLAD_GLES2_USE_SYSTEM_EGL=1)
 
+# Orca's GL layer for the Prepare view: shaders, models and GLVolumes (GLShader, GLShadersManager, GLModel, 3DScene),
+# compiled as is for OpenGL ES. Copied into the build tree, so their includes of wx GUI headers by bare name find the
+# stand-ins in jni/shim_gl/gui rather than the real ones beside them; the app defines what they declare (jni/gl_shim.cpp).
+set(_gl_files GLShader.cpp GLShadersManager.cpp GLModel.cpp 3DScene.cpp GUI_Colors.cpp)
+set(_gl_sources "")
+foreach(_f ${_gl_files})
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/OrcaSlicer/src/slic3r/GUI/${_f}" "${CMAKE_CURRENT_BINARY_DIR}/orca_gl/${_f}" COPYONLY)
+    list(APPEND _gl_sources "${CMAKE_CURRENT_BINARY_DIR}/orca_gl/${_f}")
+endforeach()
+add_library(orca_gl STATIC ${_gl_sources})
+# PUBLIC: the app sees the same stand-in classes (one definition of each across the library).
+target_include_directories(orca_gl BEFORE PUBLIC jni/shim_gl/gui jni/shim_gl)
+target_include_directories(orca_gl PUBLIC OrcaSlicer/src/slic3r/GUI OrcaSlicer/src/libvgcode/glad/include OrcaSlicer/deps_src)
+target_compile_definitions(orca_gl PUBLIC SLIC3R_OPENGL_ES=1)
+target_compile_options(orca_gl PRIVATE -fsigned-char)
+target_link_libraries(orca_gl PUBLIC libslic3r libvgcode)
+
 # The app's JNI library (System.loadLibrary("orcadroid")).
-add_library(orcadroid SHARED jni/orcajni.cpp jni/plates.cpp jni/arrange.cpp jni/presets.cpp jni/tools.cpp jni/calib.cpp jni/config_toggles.cpp jni/preview.cpp
+add_library(orcadroid SHARED jni/orcajni.cpp jni/plates.cpp jni/arrange.cpp jni/presets.cpp jni/tools.cpp jni/calib.cpp jni/config_toggles.cpp jni/preview.cpp jni/prepare.cpp jni/gl_shim.cpp
     OrcaSlicer/src/slic3r/GUI/LibVGCode/LibVGCodeWrapper.cpp
     OrcaSlicer/src/slic3r/Utils/ASCIIFolding.cpp) # fold_utf8_to_ascii for G-code names, as Plater
-target_include_directories(orcadroid BEFORE PRIVATE jni/shim) # wx-free stand-ins win over Orca's GUI headers
 target_include_directories(orcadroid PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated"
     # LibVGCodeWrapper includes <../../src/libvgcode/...>, relative to a directory two levels below OrcaSlicer/.
     OrcaSlicer/src/libvgcode)
 target_compile_definitions(orcadroid PRIVATE ENABLE_OPENGL_ES)
 # Orca builds everything with signed char (OrcaSlicer/CMakeLists.txt); its headers rely on it (BuildVolume_Type : char = -1).
 target_compile_options(orcadroid PRIVATE -fsigned-char)
-target_link_libraries(orcadroid PRIVATE libvgcode EGL GLESv3)
+target_link_libraries(orcadroid PRIVATE orca_gl libvgcode EGL GLESv3)
 target_link_libraries(orcadroid PRIVATE orca_glue log)
 # 16 KB page-size devices (and Play) require it; NDK r27 still defaults to 4 KB.
 target_link_options(orcadroid PRIVATE "-Wl,-z,max-page-size=16384")

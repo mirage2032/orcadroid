@@ -72,6 +72,20 @@ object Native {
     /** Orca's off rules for the edited preset: "key\u001efield on\u001eline shown\u001ereason" per switched-off key. */
     @JvmStatic external fun settingToggles(type: Int): Array<String>
 
+    // ---- Prepare's objects through Orca's GL layer (GLVolumes, its shaders); GL thread ----
+
+    /** A new GL context; call before making any GL object in it. */
+    @JvmStatic external fun prepareSurfaceCreated()
+
+    /**
+     * Draws the objects as Orca's GLVolumes. [states]: each object's instance 0 matrix as shown (16 floats each);
+     * [flags]: per object, [PREPARE_SELECTED], [PREPARE_OWN] (drawn by the app: a mesh preview); [cut]: the cut gizmo's
+     * plane on the selection (normal, offset) or null. False when it could not draw (no presets or shaders yet).
+     */
+    @JvmStatic external fun prepareRender(view: FloatArray, projection: FloatArray, states: FloatArray, flags: IntArray, cut: FloatArray?): Boolean
+    const val PREPARE_SELECTED = 1
+    const val PREPARE_OWN = 2
+
     // ---- G-code preview (Orca's libvgcode); render/surface calls on the GL thread ----
 
     @JvmStatic external fun previewSurfaceCreated()

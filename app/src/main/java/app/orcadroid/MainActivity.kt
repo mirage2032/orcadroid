@@ -223,7 +223,7 @@ class MainActivity : ComponentActivity() {
         sidebarOpen = prefs.getBoolean("sidebar_open", true)
         if (appPrefs.defaultPage == 1) tab = TAB_PREPARE
         Native.init(filesDir.absolutePath, cacheDir.absolutePath, File(filesDir, "resources").absolutePath)
-        val renderer = ModelRenderer(assets).apply { meshSource = { Native.getMesh(it) }; overlaySource = { Native.getVolumeOverlay(it) } }
+        val renderer = ModelRenderer(File(filesDir, "resources")).apply { meshSource = { Native.getMesh(it) }; overlaySource = { Native.getVolumeOverlay(it) } }
         scene = Scene(renderer) { if (::view.isInitialized) view.requestRender() }
         scene.density = resources.displayMetrics.density
         renderer.markerPx = 10 * resources.displayMetrics.density
@@ -236,7 +236,7 @@ class MainActivity : ComponentActivity() {
             busy = true
             status = "Preparing printer profiles…"
             val ok = withContext(Dispatchers.Default) {
-                runCatching { unpackProfiles(this@MainActivity); presets.restore() }
+                runCatching { unpackProfiles(this@MainActivity); scene.renderer.resourcesReady = true; presets.restore() }
                     .onFailure { status = "Profiles failed: ${it.message}" }.isSuccess
             }
             refreshPresets()

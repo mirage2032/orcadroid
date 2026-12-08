@@ -39,7 +39,10 @@ watch=(
   "src/slic3r/Utils/Moonraker.cpp:Moonraker upload -> Moonraker.kt"
   "src/slic3r/GUI/ConfigManipulation.cpp:compiled as is; only its wx stand-ins -> native/jni/config_toggles.cpp"
   "resources/shaders/140/:converted by the build; the uniforms they gain -> ModelRenderer.kt (OrcaShader users)"
-  "src/slic3r/GUI/3DScene.cpp:GLVolumeCollection::render uniforms -> ModelRenderer.kt objects pass"
+  "src/slic3r/GUI/GLCanvas3D.cpp:_render_objects, reload_scene (how volumes are loaded and drawn) -> native/jni/prepare.cpp"
+  "src/slic3r/GUI/3DScene.cpp:compiled as is (orca_gl); what it asks of wx GUI_App/Plater/PartPlate -> native/jni/shim_gl, gl_shim.cpp"
+  "src/slic3r/GUI/GLModel.cpp:compiled as is (orca_gl); wx stand-ins -> native/jni/shim_gl, gl_shim.cpp"
+  "src/slic3r/GUI/GLShadersManager.cpp:compiled as is (orca_gl); the shader list it loads from resources/shaders/ES"
   "src/slic3r/GUI/Tab.cpp:read by tools/extract_tabs.py (toggle_options compiled too) -> run its --test"
 )
 echo

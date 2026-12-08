@@ -440,7 +440,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     fun showSimplifyPreview(i: Int, mesh: FloatArray) {
         if (i != selected || gizmo != GIZMO_SIMPLIFY) return // the user moved on while it was computing
         simplifyPreviewObject = i
-        renderer.setMesh(i, mesh)
+        renderer.setMesh(i, mesh, preview = true)
         redraw()
     }
 
@@ -448,7 +448,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     fun endSimplifyPreview() {
         val i = simplifyPreviewObject
         simplifyPreviewObject = -1
-        if (i in 0 until renderer.count()) { renderer.setMesh(i, Native.getMesh(i)); redraw() }
+        if (i in 0 until renderer.count()) { renderer.setMesh(i, Native.getMesh(i), preview = false); redraw() }
     }
 
     fun applySimplify() {

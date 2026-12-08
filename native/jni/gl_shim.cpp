@@ -1,0 +1,92 @@
+// What Orca's GL layer (orca_gl in native/CMakeLists.txt: 3DScene, GLModel, GLShadersManager) asks of the wx GUI around
+// it, declared by the stand-ins in shim_gl/gui: the app's model, plates, presets and camera, and Orca's shaders.
+#include "gl_shim.hpp"
+
+#include "orcajni.hpp"
+
+#include "Camera.hpp"
+#include "GLShadersManager.hpp"
+#include "GUI_App.hpp"
+
+void* wxApp::GetInstance() { return &Slic3r::GUI::wxGetApp(); }
+
+namespace Slic3r::GUI {
+
+static GUI_App g_app;
+static Plater g_plater;
+static PartPlateList g_plate_list;
+
+GLShadersManager& gl_shaders() { static GLShadersManager shaders; return shaders; }
+Camera& gl_camera() { static Camera camera; return camera; }
+std::vector<ColorRGBA>& gl_extruder_colors() { static std::vector<ColorRGBA> colors; return colors; }
+
+GUI_App& wxGetApp()
+{
+    g_app.preset_bundle = g_bundle.get();
+    return g_app;
+}
+
+Plater* GUI_App::plater() { return &g_plater; }
+Model& GUI_App::model() { return g_model; }
+GLShaderProgram* GUI_App::get_shader(const std::string& name) { return gl_shaders().get_shader(name); }
+GLShaderProgram* GUI_App::get_current_shader() { return gl_shaders().get_current_shader(); }
+// OpenGL ES 3.0, the version the app asks for (and libvgcode's loader covers).
+bool GUI_App::is_gl_version_greater_or_equal_to(unsigned int major, unsigned int minor) const { return major < 3 || (major == 3 && minor == 0); }
+
+Camera& Plater::get_camera() { return gl_camera(); }
+Model& Plater::model() { return g_model; }
+const DynamicPrintConfig* Plater::config() const
+{
+    static DynamicPrintConfig config;
+    config = current_config();
+    return &config;
+}
+std::vector<ColorRGBA> Plater::get_extruders_colors() const { return gl_extruder_colors(); }
+
+// The app's plates as PartPlate holds them: the bed's outline moved to each plate's place on the grid.
+// shortcut: the excluded areas as one box (PartPlate keeps one per area); they only grey objects that touch them.
+PartPlateList& Plater::get_partplate_list()
+{
+    const DynamicPrintConfig& printer = g_bundle->printers.get_edited_preset().config;
+    const Pointfs& area = printer.option<ConfigOptionPoints>("printable_area")->values;
+    const BoundingBoxf bed(area);
+    const auto* exclude = printer.option<ConfigOptionPoints>("bed_exclude_area");
+    const double height = printer.opt_float("printable_height");
+    g_plate_list.plates.resize(plate_count());
+    for (int i = 0; i < plate_count(); ++i) {
+        PartPlate& plate = g_plate_list.plates[i];
+        const Vec2d origin = plate_origin(bed, i, plate_count());
+        plate.index = i;
+        plate.origin = Vec3d(origin.x(), origin.y(), 0.0);
+        plate.shape.clear();
+        for (const Vec2d& p : area)
+            plate.shape.push_back(p + origin);
+        plate.exclude_areas.clear();
+        if (exclude != nullptr && exclude->values.size() > 2) {
+            BoundingBoxf box(exclude->values);
+            plate.exclude_areas.emplace_back(Vec3d(box.min.x() + origin.x(), box.min.y() + origin.y(), 0.0),
+                                             Vec3d(box.max.x() + origin.x(), box.max.y() + origin.y(), height));
+        }
+    }
+    return g_plate_list;
+}
+
+PartPlate* PartPlateList::get_plate(int index) { return &plates[std::clamp(index, 0, int(plates.size()) - 1)]; }
+PartPlate* PartPlateList::get_selected_plate() { return get_plate(g_current_plate); }
+
+// shortcut: every filament (Orca: those the plate's objects and custom G-codes use); it only sizes 3DScene's prime tower.
+std::vector<int> PartPlate::get_extruders(bool) const
+{
+    std::vector<int> ids(gl_extruder_colors().size());
+    std::iota(ids.begin(), ids.end(), 1);
+    return ids;
+}
+std::vector<int> PartPlate::get_real_filament_maps(const DynamicConfig& config, bool*) const
+{
+    const auto* colours = config.option<ConfigOptionStrings>("filament_colour");
+    return std::vector<int>(colours ? colours->values.size() : 0, 1);
+}
+
+Vec3d build_plate_tilt_up_direction() { return Vec3d::UnitZ(); }
+
+} // namespace Slic3r::GUI

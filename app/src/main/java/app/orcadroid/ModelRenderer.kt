@@ -1,6 +1,5 @@
 package app.orcadroid
 
-import android.content.res.AssetManager
 import android.opengl.GLES30.*
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
@@ -17,9 +16,9 @@ import kotlin.math.sin
  * GLES 3 viewer: bed grid + flat-shaded meshes, Z-up world in millimetres.
  * Scene data is set from the UI thread; GL objects are only touched on the GL thread.
  */
-class ModelRenderer(private val assets: AssetManager) : GLSurfaceView.Renderer {
+class ModelRenderer(private val resources: java.io.File) : GLSurfaceView.Renderer {
     /**
-     * One of Orca's shaders (assets/shaders: resources/shaders/140 made GLSL ES by the build), its uniforms set by name
+     * One of Orca's shaders (resources/shaders/ES: resources/shaders/140 made GLSL ES by the build), its uniforms set by name
      * as GLShaderProgram::set_uniform does. Matrices as Orca's: view_model_matrix, projection_matrix, view_normal_matrix
      * and volume_world_matrix (unused ones are skipped by GL).
      */
@@ -53,6 +52,8 @@ class ModelRenderer(private val assets: AssetManager) : GLSurfaceView.Renderer {
     /** [pending]: part triangles (6 floats/vertex); [pendingOverlay]: modifiers etc., 10 floats/vertex with RGBA. */
     /** [copies]: the object's other instances, drawn but not editable here (16-float matrices). */
     private class Obj(var pending: FloatArray?, var pendingOverlay: FloatArray?, val state: FloatArray, val copies: FloatArray = FloatArray(0)) {
+        /** Shows a mesh the model does not have (simplify preview): drawn here, not by Orca's GLVolumes. */
+        var preview = false
         var vbo = 0
         var vertexCount = 0
         var overlayVbo = 0
@@ -67,7 +68,12 @@ class ModelRenderer(private val assets: AssetManager) : GLSurfaceView.Renderer {
     @Volatile var objectColors: List<FloatArray> = emptyList()
     /** Orca's multi-selection: all selected objects when more than one, else empty. */
     @Volatile var group: Set<Int> = emptySet()
-    private var copiesToDraw = emptyList<Triple<Int, Int, FloatArray>>()
+    /** Other instances: object index, buffer, vertex count, matrix. */
+    private var copiesToDraw = emptyList<Pair<Int, Triple<Int, Int, FloatArray>>>()
+    private var previews = BooleanArray(0)
+    /** Set once the app's resources (Orca's shaders among them) are unpacked: nothing is drawn before. */
+    @Volatile var resourcesReady = false
+    private var shadersLoaded = false
     /** Gizmo axis being dragged (0 = X, 1 = Y, 2 = Z), drawn highlighted; -1 for none. */
     @Volatile var activeAxis = -1
     /** Which of Orca's gizmos the selection shows: GIZMO_MOVE, GIZMO_ROTATE or GIZMO_SCALE. */
@@ -165,9 +171,9 @@ class ModelRenderer(private val assets: AssetManager) : GLSurfaceView.Renderer {
     fun add(mesh: FloatArray, overlay: FloatArray, state: FloatArray, copies: FloatArray = FloatArray(0)) =
         synchronized(lock) { objs += Obj(mesh, overlay, state.copyOf(), copies) }
 
-    /** Replaces object i's displayed mesh (6 floats per vertex), e.g. with a simplify preview. */
-    fun setMesh(i: Int, mesh: FloatArray) = synchronized(lock) {
-        objs.getOrNull(i)?.let { o -> if (o.vbo > 0) vbosToDelete += o.vbo; o.vbo = 0; o.pending = mesh }
+    /** Replaces object i's displayed mesh (6 floats per vertex): a [preview] (simplify), or the model's again. */
+    fun setMesh(i: Int, mesh: FloatArray, preview: Boolean) = synchronized(lock) {
+        objs.getOrNull(i)?.let { o -> if (o.vbo > 0) vbosToDelete += o.vbo; o.vbo = 0; o.pending = mesh; o.preview = preview }
     }
 
     fun setState(i: Int, state: FloatArray) = synchronized(lock) { state.copyInto(objs[i].state) }
@@ -380,10 +386,9 @@ class ModelRenderer(private val assets: AssetManager) : GLSurfaceView.Renderer {
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        Native.prepareSurfaceCreated() // first: it drops the old context's objects by id
         program = buildProgram()
-        fun orca(name: String) = OrcaShader(buildProgram(asset("shaders/$name.vs"), asset("shaders/$name.fs")))
-        gouraud = orca("gouraud"); gouraudLight = orca("gouraud_light"); flat = orca("flat"); printbed = orca("printbed")
-        thumbnail = orca("thumbnail")
+        shadersLoaded = false
         lowFbo = 0 // the old context's framebuffer went with it
         synchronized(lock) {
             textureId = 0
@@ -418,6 +423,7 @@ class ModelRenderer(private val assets: AssetManager) : GLSurfaceView.Renderer {
      * [plate] defaults to the current one; project saving renders every plate.
      */
     fun renderThumbnails(sizes: IntArray, color: FloatArray = floatArrayOf(0.95f, 0.55f, 0.15f), plate: Int = currentPlate): List<ByteArray> {
+        if (!shadersLoaded) return emptyList()
         val items = synchronized(lock) {
             val b = plates.getOrNull(plate) ?: return emptyList()
             // Each object in its filament's colour, as the 3D view (objectColors follows objs); [color] when unknown.
@@ -546,6 +552,13 @@ class ModelRenderer(private val assets: AssetManager) : GLSurfaceView.Renderer {
 
     override fun onDrawFrame(gl: GL10?) {
         onFrame?.invoke()
+        if (!shadersLoaded) {
+            if (!resourcesReady) { glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT); return }
+            fun orca(name: String) = OrcaShader(buildProgram(shaderFile("$name.vs"), shaderFile("$name.fs")))
+            gouraud = orca("gouraud"); gouraudLight = orca("gouraud_light"); flat = orca("flat"); printbed = orca("printbed")
+            thumbnail = orca("thumbnail")
+            shadersLoaded = true
+        }
         // A new plate texture, read outside the lock (rasterizing takes a moment; the UI thread takes the lock too).
         synchronized(lock) { if (textureDirty) { textureDirty = false; bedTexture } else null }?.let { path ->
             if (textureId != 0) glDeleteTextures(1, intArrayOf(textureId), 0)
@@ -591,9 +604,10 @@ class ModelRenderer(private val assets: AssetManager) : GLSurfaceView.Renderer {
                 val cx = (o.state[16] + o.state[19]) / 2; val cy = (o.state[17] + o.state[20]) / 2
                 plates.firstOrNull { cx >= it[0] && cx <= it[2] && cy >= it[1] && cy <= it[3] }
             }
-            copiesToDraw = objs.filter { it.copies.isNotEmpty() && it.vbo != 0 }.flatMap { o ->
-                (0 until o.copies.size / 16).map { k -> Triple(o.vbo, o.vertexCount, o.copies.copyOfRange(16 * k, 16 * k + 16)) }
+            copiesToDraw = objs.withIndex().filter { (_, o) -> o.copies.isNotEmpty() && o.vbo != 0 }.flatMap { (i, o) ->
+                (0 until o.copies.size / 16).map { k -> i to Triple(o.vbo, o.vertexCount, o.copies.copyOfRange(16 * k, 16 * k + 16)) }
             }
+            previews = BooleanArray(objs.size) { objs[it].preview }
             objs.map { it.vbo to it.vertexCount to it.state.copyOf(16) }
         }
         val (view, proj) = viewAndProj()
@@ -670,7 +684,19 @@ class ModelRenderer(private val assets: AssetManager) : GLSurfaceView.Renderer {
             return
         }
 
-        // Objects: Orca's gouraud shader with GLVolumeCollection::render's uniforms; the selected one highlighted.
+        // Objects: Orca's GLVolumes (Native.prepareRender), but for mesh previews, drawn below as before. Without the
+        // native side (no presets yet), all of them below.
+        val cutting = cutPlane?.takeIf { gizmo == GIZMO_CUT }
+        val states = FloatArray(16 * toDraw.size).also { a -> toDraw.forEachIndexed { i, (_, m) -> m.copyInto(a, 16 * i) } }
+        val flags = IntArray(toDraw.size) { i ->
+            (if (i == selected || i in group) Native.PREPARE_SELECTED else 0) or
+                (if (previews.getOrElse(i) { false } || (i == selected && cutting != null && cutShape != null)) Native.PREPARE_OWN else 0)
+        }
+        val cut = cutting?.let { p -> floatArrayOf(p[3], p[4], p[5], p[0] * p[3] + p[1] * p[4] + p[2] * p[5]) }
+        val native = Native.prepareRender(view, proj, states, flags, cut)
+        fun own(i: Int) = !native || flags[i] and Native.PREPARE_OWN != 0
+
+        // The app's own: Orca's gouraud shader with GLVolumeCollection::render's uniforms; the selected one highlighted.
         val g = gouraud
         g.use(proj)
         g.set("z_range", -Float.MAX_VALUE, Float.MAX_VALUE)
@@ -680,7 +706,7 @@ class ModelRenderer(private val assets: AssetManager) : GLSurfaceView.Renderer {
         glEnableVertexAttribArray(1)
         toDraw.forEachIndexed { i, (vboCount, model) ->
             val (vbo, count) = vboCount
-            if (vbo == 0) return@forEachIndexed
+            if (vbo == 0 || !own(i)) return@forEachIndexed
             g.model(view, model)
             // Selection is light orange, not green/blue, so it does not read as a gizmo axis.
             val rgb = when {
@@ -743,7 +769,9 @@ class ModelRenderer(private val assets: AssetManager) : GLSurfaceView.Renderer {
         g.set("print_volume.type", -1)
         // The objects' other instances, in the object colour (they are edited as copies in Orca; here only shown).
         g.color(ORANGE[0], ORANGE[1], ORANGE[2])
-        for ((vbo, count, model) in copiesToDraw) {
+        for ((i, copy) in copiesToDraw) {
+            val (vbo, count, model) = copy
+            if (!own(i)) continue
             g.model(view, model)
             glBindBuffer(GL_ARRAY_BUFFER, vbo)
             glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
@@ -776,7 +804,7 @@ class ModelRenderer(private val assets: AssetManager) : GLSurfaceView.Renderer {
         glEnableVertexAttribArray(2)
         toDraw.forEachIndexed { i, (_, model) ->
             val (vbo, count) = overlays.getOrNull(i) ?: return@forEachIndexed
-            if (vbo <= 0) return@forEachIndexed
+            if (vbo <= 0 || !own(i)) return@forEachIndexed // Orca's GLVolumes draw modifiers too
             Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
             glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
             glUniformMatrix4fv(uModel, 1, false, model, 0)
@@ -1028,7 +1056,7 @@ class ModelRenderer(private val assets: AssetManager) : GLSurfaceView.Renderer {
         return p
     }
 
-    private fun asset(path: String) = assets.open(path).bufferedReader().use { it.readText() }
+    private fun shaderFile(name: String) = java.io.File(resources, "shaders/ES/$name").readText()
 
     companion object {
         const val FOV_Y = 40f
