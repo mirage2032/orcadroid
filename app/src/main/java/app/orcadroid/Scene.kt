@@ -63,8 +63,6 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         redraw()
     }
 
-    /** Cut preview: which halves will be kept. */
-    fun setCutKeep(upper: Boolean, lower: Boolean) { renderer.cutKeep = upper to lower; redraw() }
 
     /** Shows Native.groovePreview's result in place of the selected object (null or empty: the plain object again). */
     fun setCutShape(data: FloatArray?) {
@@ -156,12 +154,15 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         redraw()
     }
 
-    /** Cut plane: a point on it (world mm) and its tilt about X and Y (radians), as Orca's cut gizmo. */
+    /** Cut plane: a point on it (world mm) and its rotation (radians, Orca's convention): tilt about X and Y, and the
+     *  turn about its normal (which orients a dovetail's groove), as Orca's cut gizmo. */
     var cutCenter by mutableStateOf<FloatArray?>(null)
         private set
     var cutRx by mutableStateOf(0f)
         private set
     var cutRy by mutableStateOf(0f)
+        private set
+    var cutRz by mutableStateOf(0f)
         private set
 
     /** Measure tool: the selected features (up to two, Native.measureFeature floats) and their measurement. */
@@ -440,7 +441,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     fun showSimplifyPreview(i: Int, mesh: FloatArray) {
         if (i != selected || gizmo != GIZMO_SIMPLIFY) return // the user moved on while it was computing
         simplifyPreviewObject = i
-        renderer.setMesh(i, mesh)
+        renderer.setMesh(i, mesh, preview = true)
         redraw()
     }
 
@@ -448,7 +449,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     fun endSimplifyPreview() {
         val i = simplifyPreviewObject
         simplifyPreviewObject = -1
-        if (i in 0 until renderer.count()) { renderer.setMesh(i, Native.getMesh(i)); redraw() }
+        if (i in 0 until renderer.count()) { renderer.setMesh(i, Native.getMesh(i), preview = false); redraw() }
     }
 
     fun applySimplify() {
@@ -460,7 +461,18 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     }
 
     /** Orca starts the plane level through the middle of the object. */
-    fun resetCut() = setCut(renderer.gizmoCenter(), 0f, 0f)
+    fun resetCut() = setCut(renderer.gizmoCenter(), 0f, 0f, 0f)
+
+    /** Cut mode: 0 planar, 1 tongue and groove (dovetail), whose gizmo also turns and slides the plane in itself. */
+    var cutMode by mutableIntStateOf(0)
+        private set
+
+    /** Dovetail: [grooveAngle] > 0 also lets the plane slide along its Y (Orca shows that grabber only then). */
+    fun setCutMode(mode: Int, grooveAngle: Float) {
+        cutMode = mode
+        renderer.cutDovetail = if (mode != 1) 0 else if (grooveAngle > 0f) 2 else 1
+        redraw()
+    }
 
     /** Cut connectors (world points on the plane) and their settings, as Orca's connectors editing. */
     val cutConnectors = androidx.compose.runtime.mutableStateListOf<FloatArray>()
@@ -490,22 +502,24 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         val near = cutConnectors.indexOfFirst { p -> renderer.project(p).let { kotlin.math.hypot(it[0] - px, it[1] - py) } < reach }
         if (near >= 0) { cutConnectors.removeAt(near); cutError = null; showConnectors(); return }
         val (o, d) = renderer.ray(px, py)
-        val p = Native.cutPlanePoint(selected, c[0], c[1], c[2], cutRx, cutRy, o[0], o[1], o[2], d[0], d[1], d[2])
+        val p = Native.cutPlanePoint(selected, c[0], c[1], c[2], cutRx, cutRy, cutRz, o[0], o[1], o[2], d[0], d[1], d[2])
         if (p.size < 3) { cutError = "Tap the cut face inside the object to add a connector"; return }
         cutError = null
         cutConnectors.add(p)
         showConnectors()
     }
 
-    fun setCut(center: FloatArray?, rx: Float, ry: Float) {
+    fun setCut(center: FloatArray?, rx: Float, ry: Float, rz: Float = cutRz) {
         // shortcut: Orca keeps the plane fixed while connectors exist; here moving the plane drops them.
-        if (center?.contentEquals(cutCenter) != true || rx != cutRx || ry != cutRy) cutConnectors.clear()
+        if (center?.contentEquals(cutCenter) != true || rx != cutRx || ry != cutRy || rz != cutRz) cutConnectors.clear()
         showConnectors()
         cutCenter = center
         cutRx = rx
         cutRy = ry
-        val m = Transform.matrix(rx, ry, 0f)
-        renderer.cutPlane = center?.let { floatArrayOf(it[0], it[1], it[2], m[2], m[5], m[8]) }
+        cutRz = rz
+        val m = Transform.matrix(rx, ry, rz)
+        // Centre, then the rotation's columns: normal (Z), the plane's X and Y.
+        renderer.cutPlane = center?.let { floatArrayOf(it[0], it[1], it[2], m[2], m[5], m[8], m[0], m[3], m[6], m[1], m[4], m[7]) }
         redraw()
     }
 
@@ -514,7 +528,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         val c = cutCenter ?: return
         if (selected < 0) return
         val k = connector
-        val n = Native.cutObject(selected, c[0], c[1], c[2], cutRx, cutRy, flags,
+        val n = Native.cutObject(selected, c[0], c[1], c[2], cutRx, cutRy, cutRz, flags,
             if (groove.isEmpty()) cutConnectors.flatMap { it.asList() }.toFloatArray() else FloatArray(0),
             floatArrayOf(k.size, k.depth, k.sizeTolerance, k.depthTolerance, k.angle), intArrayOf(k.type, k.style, k.shape), groove)
         cutConnectors.clear()
@@ -563,9 +577,7 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     fun reload(select: Int = -1) {
         renderer.clear()
         val n = Native.objectCount()
-        for (i in 0 until n) renderer.add(Native.getMesh(i), Native.getVolumeOverlay(i), Native.getInstance(i), Native.instanceCopies(i))
-        val listed = readObjectList()
-        renderer.unprintable = listed.indices.filter { !listed[it].printable }.toSet()
+        for (i in 0 until n) renderer.add(Native.getMesh(i), Native.getVolumeOverlay(i), Native.getInstance(i))
         objectCount = n
         refreshBed() // loads and arrange may change the plates
         changed()
@@ -587,7 +599,6 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         currentPlate = p[1].toInt()
         renderer.setPlates(List(plateCount) { i -> p.copyOfRange(2 + 4 * i, 6 + 4 * i) }, currentPlate)
         val bed = Native.bed()
-        renderer.printHeight = bed[4]
         renderer.bedTexture = Native.bedTexture()
         // The excluded area's triangles, relative to the bed's corner, so the renderer can lay them on every plate.
         renderer.excludeArea = bed.copyOfRange(5, bed.size).also { a -> for (k in a.indices) a[k] -= bed[k % 2] }

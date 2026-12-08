@@ -72,6 +72,33 @@ object Native {
     /** Orca's off rules for the edited preset: "key\u001efield on\u001eline shown\u001ereason" per switched-off key. */
     @JvmStatic external fun settingToggles(type: Int): Array<String>
 
+    // ---- Prepare's objects through Orca's GL layer (GLVolumes, its shaders); GL thread ----
+
+    /** A new GL context; call before making any GL object in it. */
+    @JvmStatic external fun prepareSurfaceCreated()
+
+    /**
+     * Draws the objects as Orca's GLVolumes. [states]: each object's instance 0 matrix as shown (16 floats each);
+     * [flags]: per object, [PREPARE_SELECTED], [PREPARE_OWN] (instance 0 drawn by the app: a mesh preview); [cut]: the
+     * cut gizmo's plane on the selection (normal, offset) or null. Before a printer is chosen, on Orca's default bed.
+     * False when Orca's shaders could not be loaded.
+     */
+    @JvmStatic external fun prepareRender(view: FloatArray, projection: FloatArray, states: FloatArray, flags: IntArray, cut: FloatArray?, dark: Boolean): Boolean
+    const val PREPARE_SELECTED = 1
+    const val PREPARE_OWN = 2
+
+    /** The GL program of Orca's shader [name] (gouraud, gouraud_light, flat, printbed or thumbnail), its attributes at
+     *  0 v_position, 1 v_normal, 2 v_tex_coord; 0 if it did not load. GL thread. */
+    @JvmStatic external fun shaderProgram(name: String): Int
+
+    /** Orca's gizmo handle shapes as triangles (x y z, normal) in a unit frame: see SHAPE_*. */
+    @JvmStatic external fun gizmoMesh(shape: Int): FloatArray
+    /** Ring of radius 1 around +Z, sphere of radius 1, cone of radius 1 from 0 to 1 along +Z, cube of side 1. */
+    const val SHAPE_RING = 1
+    const val SHAPE_SPHERE = 2
+    const val SHAPE_CONE = 3
+    const val SHAPE_CUBE = 4
+
     // ---- G-code preview (Orca's libvgcode); render/surface calls on the GL thread ----
 
     @JvmStatic external fun previewSurfaceCreated()
@@ -163,7 +190,8 @@ object Native {
     /** Object-space triangles: x,y,z,nx,ny,nz per vertex, 3 vertices per triangle. */
     @JvmStatic external fun getMesh(obj: Int): FloatArray
 
-    /** Instance state, 31 floats: model matrix (16, column-major), world bbox min/max (6), offset (3), rotation rad (3), scale x/y/z (3). */
+    /** Instance state, 37 floats: model matrix (16, column-major), world bbox min/max (6), offset (3), rotation rad (3), scale x/y/z (3),
+     *  box of its parts in its own frame min/max (6). */
     @JvmStatic external fun getInstance(obj: Int): FloatArray
 
     /**
@@ -214,7 +242,7 @@ object Native {
     /** Names of the objects laid over their plate's boundary or taller than the printer (Orca's ObjectClashed). */
     @JvmStatic external fun clashes(): Array<String>
     /** Dovetail preview: [upper float count, upper triangles, lower triangles] (x y z nx ny nz, object coordinates). */
-    @JvmStatic external fun groovePreview(obj: Int, cx: Float, cy: Float, cz: Float, rx: Float, ry: Float, groove: FloatArray): FloatArray
+    @JvmStatic external fun groovePreview(obj: Int, cx: Float, cy: Float, cz: Float, rx: Float, ry: Float, rz: Float, groove: FloatArray): FloatArray
     /** Orca's Scale to fit: the object scaled uniformly to fill the build volume, centred on the current plate; its new state. */
     @JvmStatic external fun scaleToFit(obj: Int): FloatArray?
 
@@ -264,10 +292,10 @@ object Native {
     @JvmStatic external fun objectPlate(obj: Int): Int
 
     /**
-     * Orca's Cut by plane through world point (cx, cy, cz), tilted rx, ry radians. [flags]: CUT_* bits.
+     * Orca's Cut by plane through world point (cx, cy, cz), turned rx, ry, rz radians. [flags]: CUT_* bits.
      * The pieces replace the object at the end of the object list; returns their count.
      */
-    @JvmStatic external fun cutObject(obj: Int, cx: Float, cy: Float, cz: Float, rx: Float, ry: Float, flags: Int,
+    @JvmStatic external fun cutObject(obj: Int, cx: Float, cy: Float, cz: Float, rx: Float, ry: Float, rz: Float, flags: Int,
                                       connectors: FloatArray, conn: FloatArray, kind: IntArray, groove: FloatArray): Int
 
     /**
@@ -289,7 +317,7 @@ object Native {
                                             fy0: Double, fy1: Double, shaper: String?): Int
 
     /** Where the world ray meets the cut plane, if inside [obj]'s cross-section there; empty otherwise. */
-    @JvmStatic external fun cutPlanePoint(obj: Int, cx: Float, cy: Float, cz: Float, rx: Float, ry: Float,
+    @JvmStatic external fun cutPlanePoint(obj: Int, cx: Float, cy: Float, cz: Float, rx: Float, ry: Float, rz: Float,
                                           ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float): FloatArray
 
     const val CUT_KEEP_UPPER = 1
@@ -473,8 +501,6 @@ object Native {
 
     /** Orca's instance + / -; returns the instance count. */
     @JvmStatic external fun changeInstances(obj: Int, add: Boolean): Int
-    /** Matrices of the object's instances after the first (16 floats each). */
-    @JvmStatic external fun instanceCopies(obj: Int): FloatArray
 
     /** Returns the index of the copy. */
     @JvmStatic external fun duplicateObject(obj: Int): Int

@@ -38,21 +38,21 @@ fun CutPanel(scene: Scene) {
     var upper by rememberSaveable { mutableIntStateOf(1) } // 0 as is, 1 place on cut, 2 flip
     var lower by rememberSaveable { mutableIntStateOf(0) }
     var toParts by rememberSaveable { mutableStateOf(false) }
-    var mode by rememberSaveable { mutableIntStateOf(0) } // 0 planar, 1 tongue and groove
     // Groove: depth, width, flap angle°, groove angle°, count, gap; Orca's initial values.
     val gDepth = remember(scene.selected) { scene.defaultGrooveDepth() }
     var groove by remember(scene.selected) { mutableStateOf(floatArrayOf(gDepth, 4 * gDepth, 60f, 0f, 1f, 10f)) }
     val hasConnectors = scene.cutConnectors.isNotEmpty()
     var error by remember { mutableStateOf<String?>(null) }
-    // Live preview on the model: dropped halves turn grey ("to parts" keeps both).
-    androidx.compose.runtime.LaunchedEffect(keepUpper, keepLower, toParts) { scene.setCutKeep(toParts || keepUpper, toParts || keepLower) }
     // Dovetail: the real tongue and groove on the model (Orca's cut of a copy), once the plane and fields settle.
-    androidx.compose.runtime.LaunchedEffect(mode, groove.toList(), c.toList(), scene.cutRx, scene.cutRy, scene.selected) {
+    val mode = scene.cutMode
+    // The groove angle decides whether the dovetail can slide along Y (the chips set the mode itself).
+    androidx.compose.runtime.LaunchedEffect(groove[3]) { scene.setCutMode(scene.cutMode, groove[3]) }
+    androidx.compose.runtime.LaunchedEffect(mode, groove.toList(), c.toList(), scene.cutRx, scene.cutRy, scene.cutRz, scene.selected) {
         if (mode != 1) { scene.setCutShape(null); return@LaunchedEffect }
         kotlinx.coroutines.delay(250)
         val obj = scene.selected
         val data = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            runCatching { Native.groovePreview(obj, c[0], c[1], c[2], scene.cutRx, scene.cutRy, groove) }.getOrNull()
+            runCatching { Native.groovePreview(obj, c[0], c[1], c[2], scene.cutRx, scene.cutRy, scene.cutRz, groove) }.getOrNull()
         }
         scene.setCutShape(data)
     }
@@ -63,7 +63,7 @@ fun CutPanel(scene: Scene) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("Planar", "Dovetail").forEachIndexed { i, label ->
                     // Orca: the mode is fixed while connectors exist.
-                    FilterChip(selected = mode == i, enabled = !hasConnectors, onClick = { mode = i }, label = { Text(label) })
+                    FilterChip(selected = mode == i, enabled = !hasConnectors, onClick = { scene.setCutMode(i, groove[3]) }, label = { Text(label) })
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -78,6 +78,8 @@ fun CutPanel(scene: Scene) {
                 }
             } else {
                 fun set(i: Int, v: Float) { groove = groove.copyOf().also { it[i] = v } }
+                // The groove runs along the plane's X: turning the plane about its normal aims it (the blue sphere does too).
+                NumField("Turn Z°", scene.cutRz * deg, Modifier.fillMaxWidth()) { scene.setCut(c, scene.cutRx, scene.cutRy, it / deg) }
                 Text("Groove", style = MaterialTheme.typography.labelLarge)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     NumField("Depth mm", groove[0], Modifier.weight(1f)) { if (it > 0f) set(0, it) }

@@ -15,18 +15,6 @@
 #include <mutex>
 #include <sstream>
 
-// Copied from slic3r/GUI/3DScene.cpp (wx file): filament colours as Orca renders them.
-Slic3r::ColorRGBA adjust_color_for_rendering(const Slic3r::ColorRGBA &colors)
-{
-    const float FullyTransparentMaterialThreshold = 0.1f, FULL_BLACK_THRESHOLD = 0.2f;
-    const float alpha = std::max(colors.a(), FullyTransparentMaterialThreshold);
-    if (colors.r() < FULL_BLACK_THRESHOLD && colors.g() < FULL_BLACK_THRESHOLD && colors.b() < FULL_BLACK_THRESHOLD) {
-        const float grey = FULL_BLACK_THRESHOLD + 0.3f * (1.0f - alpha);
-        return {grey, grey, grey, alpha};
-    }
-    return {colors.r(), colors.g(), colors.b(), alpha};
-}
-
 namespace {
 std::mutex g_preview_mutex;
 std::unique_ptr<libvgcode::Viewer> g_viewer;

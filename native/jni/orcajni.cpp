@@ -1206,15 +1206,20 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_getMesh(JNIEnv *env, jcl
 }
 
 
-// Instance 0 state, 31 floats: [0..15] model matrix (column-major, for GL), [16..21] world bbox min/max,
-// [22..24] offset, [25..27] rotation (radians, XYZ Euler), [28..30] scale along the object's own axes.
+// Instance 0 state, 37 floats: [0..15] model matrix (column-major, for GL), [16..21] world bbox min/max,
+// [22..24] offset, [25..27] rotation (radians, XYZ Euler), [28..30] scale along the object's own axes, [31..36] the
+// box of its parts in its own frame (before the instance transform: Selection's instance local bounding box).
 static jfloatArray instance_state(JNIEnv *env, ModelObject &mo)
 {
     const ModelInstance &mi = *mo.instances.front();
     const Transform3d &m = mi.get_matrix();
     const BoundingBoxf3 bb = mo.instance_bounding_box(0);
     const Vec3d off = mi.get_offset(), rot = mi.get_rotation();
-    float out[31];
+    float out[37];
+    BoundingBoxf3 local;
+    for (const ModelVolume* v : mo.volumes)
+        if (v->is_model_part())
+            local.merge(v->mesh().transformed_bounding_box(v->get_matrix()));
     for (int i = 0; i < 16; ++i)
         out[i] = float(m.data()[i]); // Eigen is column-major, like GL
     for (int i = 0; i < 3; ++i) {
@@ -1222,11 +1227,13 @@ static jfloatArray instance_state(JNIEnv *env, ModelObject &mo)
         out[19 + i] = float(bb.max[i]);
         out[22 + i] = float(off[i]);
         out[25 + i] = float(rot[i]);
+        out[31 + i] = float(local.min[i]);
+        out[34 + i] = float(local.max[i]);
     }
     for (int i = 0; i < 3; ++i)
         out[28 + i] = float(mi.get_scaling_factor()[i]);
-    jfloatArray arr = env->NewFloatArray(31);
-    env->SetFloatArrayRegion(arr, 0, 31, out);
+    jfloatArray arr = env->NewFloatArray(37);
+    env->SetFloatArrayRegion(arr, 0, 37, out);
     return arr;
 }
 
@@ -1251,22 +1258,6 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_changeInstances(JNIEnv *env, jc
         mo.delete_last_instance();
     mo.invalidate_bounding_box();
     return jint(mo.instances.size());
-}
-
-// The object's other instances (Orca's copies, "×N" in the object list): their matrices, 16 floats each, column-major.
-JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_instanceCopies(JNIEnv *env, jclass, jint obj)
-{
-    std::lock_guard<std::mutex> lock(g_mutex);
-    std::vector<float> out;
-    if (obj >= 0 && size_t(obj) < g_model.objects.size())
-        for (size_t i = 1; i < g_model.objects[obj]->instances.size(); ++i) {
-            const Transform3d &m = g_model.objects[obj]->instances[i]->get_matrix();
-            for (int k = 0; k < 16; ++k)
-                out.push_back(float(m.data()[k]));
-        }
-    jfloatArray arr = env->NewFloatArray(jsize(out.size()));
-    env->SetFloatArrayRegion(arr, 0, jsize(out.size()), out.data());
-    return arr;
 }
 
 // Orca's "Scale to fit" (Selection::scale_to_fit_print_volume): uniform scale so the object fills the build volume

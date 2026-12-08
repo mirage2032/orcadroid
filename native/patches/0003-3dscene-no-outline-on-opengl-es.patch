@@ -1,0 +1,23 @@
+diff --git a/src/slic3r/GUI/3DScene.cpp b/src/slic3r/GUI/3DScene.cpp
+index 5cdf3b0f..20caef54 100644
+--- a/src/slic3r/GUI/3DScene.cpp
++++ b/src/slic3r/GUI/3DScene.cpp
+@@ -554,6 +554,10 @@ void GLVolume::render()
+ //BBS: add outline related logic
+ void GLVolume::render_with_outline(const GUI::Size& cnv_size)
+ {
++#if SLIC3R_OPENGL_ES
++    // The outline resolves the silhouette from a multisample depth texture, which OpenGL ES 3.0 does not have.
++    render();
++#else
+     if (!is_active)
+         return;
+ 
+@@ -702,6 +706,7 @@ void GLVolume::render_with_outline(const GUI::Size& cnv_size)
+     }
+     if (depth_tex != 0)
+         glsafe(::glDeleteTextures(1, &depth_tex));
++#endif // SLIC3R_OPENGL_ES
+ }
+ 
+ //BBS add render for simple case

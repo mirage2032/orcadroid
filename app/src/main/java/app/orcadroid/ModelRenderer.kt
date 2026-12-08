@@ -13,13 +13,47 @@ import kotlin.math.max
 import kotlin.math.sin
 
 /**
- * GLES 3 viewer: bed grid + flat-shaded meshes, Z-up world in millimetres.
+ * GLES 3 viewer, Z-up world in millimetres: the objects through Orca's GL layer (Native.prepareRender), the plate grid,
+ * gizmos, tool overlays and mesh previews drawn here with Orca's shaders, and the G-code preview (libvgcode).
  * Scene data is set from the UI thread; GL objects are only touched on the GL thread.
  */
 class ModelRenderer : GLSurfaceView.Renderer {
+    /**
+     * One of Orca's shaders, as its GLShadersManager loaded it (Native.shaderProgram), its uniforms set by name as
+     * GLShaderProgram::set_uniform does. Matrices as Orca's: view_model_matrix, projection_matrix, view_normal_matrix
+     * and volume_world_matrix (unused ones are skipped by GL).
+     */
+    private class OrcaShader(val id: Int) {
+        private val locations = HashMap<String, Int>()
+        private fun loc(name: String) = locations.getOrPut(name) { glGetUniformLocation(id, name) }
+        fun set(name: String, v: Boolean) = glUniform1i(loc(name), if (v) 1 else 0)
+        fun set(name: String, v: Int) = glUniform1i(loc(name), v)
+        fun set(name: String, vararg v: Float) = when (v.size) {
+            1 -> glUniform1f(loc(name), v[0]); 2 -> glUniform2fv(loc(name), 1, v, 0)
+            3 -> glUniform3fv(loc(name), 1, v, 0); else -> glUniform4fv(loc(name), 1, v, 0)
+        }
+        fun color(r: Float, g: Float, b: Float, a: Float = 1f) = glUniform4f(loc("uniform_color"), r, g, b, a)
+        fun use(projection: FloatArray) { glUseProgram(id); glUniformMatrix4fv(loc("projection_matrix"), 1, false, projection, 0) }
+        fun model(view: FloatArray, world: FloatArray) {
+            val vm = FloatArray(16).also { Matrix.multiplyMM(it, 0, view, 0, world, 0) }
+            glUniformMatrix4fv(loc("view_model_matrix"), 1, false, vm, 0)
+            glUniformMatrix4fv(loc("volume_world_matrix"), 1, false, world, 0)
+            // Normals: the inverse transpose of view_model's 3x3, as Orca computes view_normal_matrix.
+            val inv = FloatArray(16)
+            val n = if (Matrix.invertM(inv, 0, vm, 0)) FloatArray(9) { k -> inv[(k % 3) * 4 + k / 3] } else FloatArray(9) { k -> vm[(k / 3) * 4 + k % 3] }
+            glUniformMatrix3fv(loc("view_normal_matrix"), 1, false, n, 0)
+        }
+    }
+    private lateinit var gouraud: OrcaShader
+    private lateinit var gouraudLight: OrcaShader
+    private lateinit var flat: OrcaShader
+    private lateinit var printbed: OrcaShader
+    private lateinit var thumbnail: OrcaShader
+
     /** [pending]: part triangles (6 floats/vertex); [pendingOverlay]: modifiers etc., 10 floats/vertex with RGBA. */
-    /** [copies]: the object's other instances, drawn but not editable here (16-float matrices). */
-    private class Obj(var pending: FloatArray?, var pendingOverlay: FloatArray?, val state: FloatArray, val copies: FloatArray = FloatArray(0)) {
+    private class Obj(var pending: FloatArray?, var pendingOverlay: FloatArray?, val state: FloatArray) {
+        /** Shows a mesh the model does not have (simplify preview): drawn here, not by Orca's GLVolumes. */
+        var preview = false
         var vbo = 0
         var vertexCount = 0
         var overlayVbo = 0
@@ -30,28 +64,35 @@ class ModelRenderer : GLSurfaceView.Renderer {
     private val objs = ArrayList<Obj>()
     private val vbosToDelete = ArrayList<Int>()
     @Volatile var selected = -1
-    /** Each object's filament colour (RGB), as Orca draws objects; Orca's orange where unknown. */
+    /** Each object's filament colour (RGB), for its thumbnail. */
     @Volatile var objectColors: List<FloatArray> = emptyList()
     /** Orca's multi-selection: all selected objects when more than one, else empty. */
     @Volatile var group: Set<Int> = emptySet()
-    private var copiesToDraw = emptyList<Triple<Int, Int, FloatArray>>()
-    /** Gizmo axis being dragged (0 = X, 1 = Y, 2 = Z), drawn highlighted; -1 for none. */
-    @Volatile var activeAxis = -1
+    private var previews = BooleanArray(0)
+    /** Set once the app's resources (Orca's shaders among them) are unpacked: nothing is drawn before. */
+    @Volatile var resourcesReady = false
+    private var shadersLoaded = false
+    /** The grabber being dragged, drawn highlighted (the others hidden where Orca hides them); -1 for none. What axisAt
+     *  returned: the axis (0..2) for move and rotate, an index in grabbers() for scale, a CUT_* handle for cut. */
+    @Volatile var activeHandle = -1
     /** Which of Orca's gizmos the selection shows: GIZMO_MOVE, GIZMO_ROTATE or GIZMO_SCALE. */
     @Volatile var gizmo = GIZMO_MOVE
-    /** Cut gizmo plane: point x, y, z and unit normal; null when the cut gizmo is off. */
+    /** Cut gizmo plane: point x, y, z, unit normal, then the plane's own X and Y axes; null when the cut gizmo is off. */
     @Volatile var cutPlane: FloatArray? = null
-    /** Which halves the cut keeps (upper, lower): the selection is coloured by side of the plane, dropped halves grey. */
-    @Volatile var cutKeep = true to true
     /** Measure tool: corners of the face touched last (x y z each), ringed so a finger can aim at them. */
     @Volatile var measureCorners = FloatArray(0)
     /** Measure tool: the feature a long-press would pick, drawn in yellow while aiming. */
     @Volatile var measureHover: FloatArray? = null
     /** On-screen radius of those rings, in pixels. */
     @Volatile var markerPx = 30f
-    /** Printable height (printable_height): with the plate areas, the box outside of which objects are drawn darker. */
-    @Volatile var printHeight = 0f
-    private var volumes: List<FloatArray?> = emptyList()
+    /** Pixels per dp (the screen's density): Orca's gizmo sizes are in desktop pixels, here in dp. */
+    @Volatile var dp = 1f
+    /** The cut gizmo's dovetail grabbers: 0 none (planar cut), 1 turn about the normal and slide along X, 2 also along Y. */
+    @Volatile var cutDovetail = 0
+    /** While a rotate ring is dragged: how far it has turned (radians), which moves its grabber round, as in Orca. */
+    @Volatile var gizmoAngle = 0f
+    /** The angle dial a rotation drag shows (Orca's scale, snap marks and reference radius); null when none. */
+    @Volatile var dial: Dial? = null
     /** Dovetail preview drawn in place of the selected object: (triangles, upper half's float count), see Native.groovePreview. */
     @Volatile var cutShape: Pair<FloatBuffer, Int>? = null
     // Cut connectors: world x, y, z, radius each, drawn as rings on the cut plane.
@@ -106,11 +147,13 @@ class ModelRenderer : GLSurfaceView.Renderer {
     /** Every plate's area (min x, min y, max x, max y) and the current plate's index. */
     private var plates = listOf(floatArrayOf(0f, 0f, 200f, 200f))
     private var currentPlate = 0
-    private var arrowVbo = 0
-    private var arrowVertices = 0
     private var ringVbo = 0
     private var ringVertices = 0
     private var cubeVbo = 0
+    private var sphereVbo = 0
+    private var sphereVertices = 0
+    private var coneVbo = 0
+    private var coneVertices = 0
     private var cubeVertices = 0
     private var overlays: List<Pair<Int, Int>> = emptyList()
 
@@ -126,15 +169,11 @@ class ModelRenderer : GLSurfaceView.Renderer {
     /** Camera direction in degrees: yaw 0 looks from +X, -90 from the front (-Y); pitch 89 from the top. */
     fun setView(yawDeg: Float, pitchDeg: Float) = synchronized(lock) { yaw = yawDeg; pitch = pitchDeg }
 
-    /** Objects Orca would draw as unprintable (greyed): their indices. */
-    @Volatile var unprintable: Set<Int> = emptySet()
+    fun add(mesh: FloatArray, overlay: FloatArray, state: FloatArray) = synchronized(lock) { objs += Obj(mesh, overlay, state.copyOf()) }
 
-    fun add(mesh: FloatArray, overlay: FloatArray, state: FloatArray, copies: FloatArray = FloatArray(0)) =
-        synchronized(lock) { objs += Obj(mesh, overlay, state.copyOf(), copies) }
-
-    /** Replaces object i's displayed mesh (6 floats per vertex), e.g. with a simplify preview. */
-    fun setMesh(i: Int, mesh: FloatArray) = synchronized(lock) {
-        objs.getOrNull(i)?.let { o -> if (o.vbo > 0) vbosToDelete += o.vbo; o.vbo = 0; o.pending = mesh }
+    /** Replaces object i's displayed mesh (6 floats per vertex): a [preview] (simplify), or the model's again. */
+    fun setMesh(i: Int, mesh: FloatArray, preview: Boolean) = synchronized(lock) {
+        objs.getOrNull(i)?.let { o -> if (o.vbo > 0) vbosToDelete += o.vbo; o.vbo = 0; o.pending = mesh; o.preview = preview }
     }
 
     fun setState(i: Int, state: FloatArray) = synchronized(lock) { state.copyInto(objs[i].state) }
@@ -168,8 +207,109 @@ class ModelRenderer : GLSurfaceView.Renderer {
     /** Arrow length in mm: a constant fraction of the view, so the gizmo keeps its on-screen size. */
     fun arrowLength() = distance * 0.15f
 
-    /** Rotate-gizmo ring radius in mm. */
-    fun ringRadius() = arrowLength() * 0.9f
+    /** Millimetres one dp covers at world point [p] (Orca's grabbers keep a fixed size on screen). */
+    fun mmPerDp(p: FloatArray): Float {
+        val e = eye()
+        val d = kotlin.math.sqrt((0..2).sumOf { ((e[it] - p[it]) * (e[it] - p[it])).toDouble() }).toFloat()
+        return dp * 2f * kotlin.math.tan(Math.toRadians(FOV_Y / 2.0)).toFloat() / height * d
+    }
+
+    /** GLGizmoRotate's ring radius: 5 mm past the selection's bounding sphere (here its box's half diagonal). */
+    fun ringRadius(): Float = groupBox()?.let { b ->
+        5f + 0.5f * kotlin.math.sqrt((0..2).sumOf { ((b[3 + it] - b[it]) * (b[3 + it] - b[it])).toDouble() }).toFloat()
+    } ?: arrowLength()
+
+    /** A grabber of the move, rotate or scale gizmo: the [axis] it works on (0..2, or UNIFORM), where it is, and the
+     *  [pivot] it acts about (the box centre). */
+    class Grabber(val axis: Int, val pos: FloatArray, val pivot: FloatArray)
+
+    /** The rotate rings' own frames (GLGizmoRotate::local_transform): the grabber's rest direction u, then v, with u x v
+     *  along the ring's axis, so angles from u towards v turn about the axis. */
+    private val ringFrames = arrayOf(
+        floatArrayOf(0f, -1f, 0f) to floatArrayOf(0f, 0f, -1f),
+        floatArrayOf(0f, 0f, 1f) to floatArrayOf(1f, 0f, 0f),
+        floatArrayOf(1f, 0f, 0f) to floatArrayOf(0f, 1f, 0f))
+
+    /** The selection's grabbers, in Orca's places: GLGizmoMove3D one per world axis 20 dp past the box's side;
+     *  GLGizmoRotate3D one per ring at 1.15 its radius (the dragged ring's turned by [gizmoAngle]); GLGizmoScale3D on the
+     *  object's own box: both sides of X and Y at the bottom, Z on top, the four bottom corners (uniform). */
+    fun grabbers(): List<Grabber> {
+        val b = groupBox() ?: return emptyList()
+        val c = FloatArray(3) { (b[it] + b[3 + it]) / 2 }
+        return when (gizmo) {
+            GIZMO_MOVE -> (0..2).map { k ->
+                Grabber(k, FloatArray(3) { c[it] + if (it == k) (b[3 + k] - b[k]) / 2 + 20 * mmPerDp(c) else 0f }, c)
+            }
+            GIZMO_ROTATE -> (0..2).map { k ->
+                val (u, v) = ringFrames[k]
+                val a = if (activeHandle == k) gizmoAngle else 0f
+                // While dragged the ring stays where the drag began (the box grows as the object turns).
+                val o = dial?.center ?: c
+                val r = 1.15f * (dial?.radius ?: ringRadius())
+                Grabber(k, FloatArray(3) { o[it] + r * (cos(a) * u[it] + sin(a) * v[it]) }, o)
+            }
+            GIZMO_SCALE -> {
+                // The object's own box and matrix; a group's world box.
+                val st = synchronized(lock) { if (group.isEmpty()) objs.getOrNull(selected)?.state else null }
+                val lo = st?.copyOfRange(31, 34) ?: b.copyOfRange(0, 3)
+                val hi = st?.copyOfRange(34, 37) ?: b.copyOfRange(3, 6)
+                fun world(x: Float, y: Float, z: Float): FloatArray {
+                    if (st == null) return floatArrayOf(x, y, z)
+                    return FloatArray(3) { st[it] * x + st[4 + it] * y + st[8 + it] * z + st[12 + it] }
+                }
+                val m = FloatArray(3) { (lo[it] + hi[it]) / 2 }
+                val pivot = world(m[0], m[1], m[2])
+                listOf(
+                    0 to floatArrayOf(lo[0], m[1], lo[2]), 0 to floatArrayOf(hi[0], m[1], lo[2]),
+                    1 to floatArrayOf(m[0], lo[1], lo[2]), 1 to floatArrayOf(m[0], hi[1], lo[2]),
+                    2 to floatArrayOf(m[0], m[1], hi[2]),
+                    UNIFORM to floatArrayOf(lo[0], lo[1], lo[2]), UNIFORM to floatArrayOf(hi[0], lo[1], lo[2]),
+                    UNIFORM to floatArrayOf(hi[0], hi[1], lo[2]), UNIFORM to floatArrayOf(lo[0], hi[1], lo[2]),
+                ).map { (k, p) -> Grabber(k, world(p[0], p[1], p[2]), pivot) }
+            }
+            else -> emptyList()
+        }
+    }
+
+    /** A rotation drag's dial: [center], its frame [u], [v] (turning from u towards v is positive), [radius] where its
+     *  scale is drawn, and the finger distances that snap the angle (Orca: to 45° in [coarse], 5° in [fine]). */
+    class Dial(val center: FloatArray, val u: FloatArray, val v: FloatArray, val radius: Float,
+               val coarse: ClosedFloatingPointRange<Float>, val fine: ClosedFloatingPointRange<Float>) {
+        /** The finger's point on the dial's plane: its angle from u and its distance from the centre; null edge-on. */
+        fun at(o: FloatArray, d: FloatArray): Pair<Float, Float>? {
+            val n = floatArrayOf(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+            fun dot(a: FloatArray, b: FloatArray) = a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+            val dn = dot(d, n)
+            if (kotlin.math.abs(dn) < 1e-6f) return null
+            val t = dot(FloatArray(3) { center[it] - o[it] }, n) / dn
+            val q = FloatArray(3) { o[it] + d[it] * t - center[it] }
+            val x = dot(q, u); val y = dot(q, v)
+            return kotlin.math.atan2(y, x) to kotlin.math.hypot(x, y)
+        }
+
+        /** [theta] snapped as GLGizmoRotate::on_dragging, by where the finger is ([distance] from the centre). */
+        fun snap(theta: Float, distance: Float): Float {
+            val step = when (distance) { in coarse -> 2 * Math.PI.toFloat() / 8; in fine -> 2 * Math.PI.toFloat() / 72; else -> return theta }
+            return step * kotlin.math.round(theta / step)
+        }
+    }
+
+    /** The dial of grabber [handle] of the current gizmo, as it stands now (taken when a drag starts). */
+    fun dialFor(handle: Int): Dial? {
+        if (gizmo == GIZMO_ROTATE && handle in 0..2) {
+            val b = groupBox() ?: return null
+            val (u, v) = ringFrames[handle]
+            val r = ringRadius()
+            return Dial(FloatArray(3) { (b[it] + b[3 + it]) / 2 }, u, v, r, r / 3..2 * r / 3, r..1.1f * r)
+        }
+        if (gizmo != GIZMO_CUT || handle !in listOf(CUT_ROTATE_X, CUT_ROTATE_Y, CUT_ROTATE_Z)) return null
+        val p = cutPlane ?: return null
+        val g = cutGrabbers(p)
+        val (u, v) = when (handle) { CUT_ROTATE_X -> g.y to g.n; CUT_ROTATE_Y -> g.n to g.x; else -> g.x to g.y }
+        // GLGizmoCut3D: the scale at m_grabber_radius (0.85 of the stalk), coarse snaps inside a third of it, fine near the stalk's length.
+        val r = 0.85f * g.length
+        return Dial(g.center, u, v, r, r / 3..2 * r / 3, 0.85f * g.length..1.15f * g.length)
+    }
 
     /** Camera position in world coordinates. */
     fun eye(): FloatArray = synchronized(lock) {
@@ -194,51 +334,108 @@ class ModelRenderer : GLSurfaceView.Renderer {
         floatArrayOf(v[0] / n, v[1] / n, v[2] / n)
     }
 
-    /** Gizmo axis (0..2) whose arrow, ring or scale handle is within reach of a touch, or -1. */
-    fun axisAt(px: Float, py: Float): Int {
-        val c = gizmoCenter() ?: return -1
-        val a = project(c)
+    /** The grabber within reach of a touch, or -1: for move and rotate its axis (0..2), for scale its index in
+     *  grabbers(), for cut a CUT_* handle. For the cut gizmo, a touch on the plane itself is its move handle too
+     *  (GLGizmoCut3D's CutPlane), unless [cutPlaneMoves] is off. */
+    fun axisAt(px: Float, py: Float, cutPlaneMoves: Boolean = true): Int {
         val reach = 0.05f * minOf(width, height) // finger-sized, ~70 px on a phone
-        var best = -1
-        var bestD = reach
-        for (axis in 0..(if (gizmo == GIZMO_SCALE) UNIFORM else 2)) {
-            if (gizmo == GIZMO_CUT) { // one handle: the arrow along the plane's normal
+        fun pointDistance(p: FloatArray) = project(p).let { q -> kotlin.math.hypot(px - q[0], py - q[1]) }
+        fun segment(a: FloatArray, b: FloatArray) = project(a).let { s -> project(b).let { e -> segmentDistance(px, py, s[0], s[1], e[0], e[1]) } }
+        val candidates: List<Pair<Int, Float>> = when (gizmo) {
+            GIZMO_CUT -> {
                 val p = cutPlane ?: return -1
-                val a0 = project(floatArrayOf(p[0], p[1], p[2]))
-                val b = project(FloatArray(3) { p[it] + p[3 + it] * arrowLength() })
-                return if (axis == 0 && segmentDistance(px, py, a0[0], a0[1], b[0], b[1]) < reach) 0 else -1
+                cutGrabbers(p).handles().map { (h, segments) -> h to segments.minOf { (a, b) -> segment(a, b) } }
             }
-            val d = if (gizmo == GIZMO_ROTATE) {
-                // Distance to the ring's outline on screen.
-                val u = floatArrayOf(0f, 0f, 0f).also { it[(axis + 1) % 3] = ringRadius() }
-                val v = floatArrayOf(0f, 0f, 0f).also { it[(axis + 2) % 3] = ringRadius() }
-                val pts = (0..48).map { i ->
-                    val t = 2 * Math.PI * i / 48
-                    project(FloatArray(3) { k -> c[k] + u[k] * cos(t).toFloat() + v[k] * sin(t).toFloat() })
+            GIZMO_ROTATE -> {
+                val c = gizmoCenter() ?: return -1
+                val r = ringRadius()
+                grabbers().map { g ->
+                    // The ring's outline on screen, or its grabber.
+                    val (u, v) = ringFrames[g.axis]
+                    val pts = (0..48).map { i ->
+                        val t = 2 * Math.PI * i / 48
+                        project(FloatArray(3) { k -> c[k] + r * (u[k] * cos(t).toFloat() + v[k] * sin(t).toFloat()) })
+                    }
+                    g.axis to minOf(pts.zipWithNext { a, b -> segmentDistance(px, py, a[0], a[1], b[0], b[1]) }.min(), pointDistance(g.pos))
                 }
-                pts.zipWithNext { p, q -> segmentDistance(px, py, p[0], p[1], q[0], q[1]) }.min()
-            } else {
-                val dir = if (gizmo == GIZMO_SCALE) localAxis(axis) else floatArrayOf(0f, 0f, 0f).also { it[axis] = 1f }
-                val b = project(FloatArray(3) { c[it] + dir[it] * arrowLength() })
-                segmentDistance(px, py, a[0], a[1], b[0], b[1])
             }
-            if (d < bestD) { bestD = d; best = axis }
+            GIZMO_MOVE -> grabbers().map { g ->
+                // The connection line and the cone past it.
+                val tip = FloatArray(3) { g.pos[it] + if (it == g.axis) 24 * mmPerDp(g.pos) else 0f }
+                g.axis to segment(g.pivot, tip)
+            }
+            GIZMO_SCALE -> grabbers().mapIndexed { i, g -> i to pointDistance(g.pos) }
+            else -> emptyList()
         }
-        return best
+        candidates.filter { it.second < reach }.minByOrNull { it.second }?.let { return it.first }
+        if (gizmo == GIZMO_CUT && cutPlaneMoves) {
+            // shortcut: the plane's inscribed circle (the square it is drawn as turns with the view's frame()).
+            val p = cutPlane ?: return -1
+            val (o, d) = ray(px, py)
+            val dn = d[0] * p[3] + d[1] * p[4] + d[2] * p[5]
+            if (kotlin.math.abs(dn) > 1e-6f) {
+                val t = ((p[0] - o[0]) * p[3] + (p[1] - o[1]) * p[4] + (p[2] - o[2]) * p[5]) / dn
+                val r = FloatArray(3) { o[it] + d[it] * t - p[it] }
+                if (t > 0 && kotlin.math.sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]) <= cutPlaneSize() / 2) return CUT_MOVE
+            }
+        }
+        return -1
+    }
+
+    /** The cut plane's drawn side: 1.3 times the selected object's largest extent. */
+    private fun cutPlaneSize(): Float = synchronized(lock) { objs.getOrNull(selected)?.state }?.let { st ->
+        1.3f * maxOf(st[19] - st[16], st[20] - st[17], st[21] - st[18])
+    } ?: arrowLength()
+
+    /** Where the cut gizmo's grabbers are (GLGizmoCut3D::render_cut_plane_grabbers): the plane's [center], its frame
+     *  [x], [y], [n] (normal), the stalk's [length] along the normal to its [top], the grabbers' half [size], and which
+     *  dovetail grabbers show ([dovetail], as cutDovetail). */
+    class CutGrabbers(val center: FloatArray, val x: FloatArray, val y: FloatArray, val n: FloatArray, val length: Float,
+                      val size: Float, val dovetail: Int) {
+        val top = at(n, length)
+        fun at(d: FloatArray, t: Float, from: FloatArray = center) = FloatArray(3) { from[it] + d[it] * t }
+
+        /** The two cones of a tilt handle, as (base, outward direction): about X they point along the plane's Y, and back. */
+        fun cones(handle: Int): List<Pair<FloatArray, FloatArray>> {
+            val side = if (handle == CUT_ROTATE_X) y else x
+            return listOf(1f, -1f).map { k -> at(side, k * 1.25f * size, top) to FloatArray(3) { k * side[it] } }
+        }
+
+        /** The dovetail's turning sphere, 1.75 stalks along -Y (3/4 the size of the others). */
+        val turn = at(y, -1.75f * length)
+        /** The dovetail's slide grabbers: a cube 3/4 of a stalk along the plane's X (or Y), and a cone past it. */
+        fun slide(d: FloatArray) = at(d, 0.75f * length)
+
+        /** Every grabber shown, as handle to the segments a touch is measured against. */
+        fun handles(): List<Pair<Int, List<Pair<FloatArray, FloatArray>>>> = buildList {
+            add(CUT_MOVE to listOf(center to at(n, length + size)))
+            for (h in listOf(CUT_ROTATE_X, CUT_ROTATE_Y))
+                add(h to cones(h).map { (base, dir) -> at(dir, 0.9f * size, base).let { it to it } })
+            if (dovetail > 0) {
+                add(CUT_ROTATE_Z to listOf(turn to turn))
+                add(CUT_MOVE_X to listOf(slide(x) to at(x, 0.75f * length + 2.8f * size)))
+            }
+            if (dovetail > 1) add(CUT_MOVE_Y to listOf(slide(y) to at(y, 0.75f * length + 2.8f * size)))
+        }
+    }
+
+    /** The grabbers of cut plane [p] (Renderer.cutPlane). Orca's sizes: the stalk half the object's bounding radius,
+     *  the grabbers 11 px. shortcut: the stalk is at least 50 dp long, so the grabbers stay apart for a finger. */
+    fun cutGrabbers(p: FloatArray): CutGrabbers {
+        val c = floatArrayOf(p[0], p[1], p[2])
+        val radius = synchronized(lock) { objs.getOrNull(selected)?.state }?.let { st ->
+            0.5f * kotlin.math.sqrt((0..2).sumOf { ((st[19 + it] - st[16 + it]) * (st[19 + it] - st[16 + it])).toDouble() }).toFloat()
+        } ?: arrowLength()
+        val mm = mmPerDp(c)
+        return CutGrabbers(c, p.copyOfRange(6, 9), p.copyOfRange(9, 12), p.copyOfRange(3, 6), maxOf(0.5f * radius, 50 * mm),
+            11.2f * mm, cutDovetail)
     }
 
     fun count(): Int = synchronized(lock) { objs.size }
 
-    /** View-projection matrix for the current camera. */
     /** Camera view and projection matrices (column-major). */
     fun viewAndProj(): Pair<FloatArray, FloatArray> = synchronized(lock) {
-        val p = Math.toRadians(pitch.toDouble())
-        val y = Math.toRadians(yaw.toDouble())
-        val eye = floatArrayOf(
-            target[0] + (distance * cos(p) * cos(y)).toFloat(),
-            target[1] + (distance * cos(p) * sin(y)).toFloat(),
-            target[2] + (distance * sin(p)).toFloat(),
-        )
+        val eye = eye()
         val view = FloatArray(16)
         val proj = FloatArray(16)
         Matrix.setLookAtM(view, 0, eye[0], eye[1], eye[2], target[0], target[1], target[2], 0f, 0f, 1f)
@@ -265,7 +462,6 @@ class ModelRenderer : GLSurfaceView.Renderer {
         set(v) { synchronized(lock) { if (v != field) { field = v; textureDirty = true } } }
     private var textureDirty = false
     private var textureId = 0
-    private var textureProgram = 0
 
     /** Preview tab: draw the sliced toolpaths (Orca's libvgcode) instead of the objects. */
     @Volatile var preview = false
@@ -348,8 +544,9 @@ class ModelRenderer : GLSurfaceView.Renderer {
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        Native.prepareSurfaceCreated() // first: it drops the old context's objects by id
         program = buildProgram()
-        textureProgram = buildProgram(TEXTURE_VERTEX, TEXTURE_FRAGMENT)
+        shadersLoaded = false
         lowFbo = 0 // the old context's framebuffer went with it
         synchronized(lock) {
             textureId = 0
@@ -360,9 +557,11 @@ class ModelRenderer : GLSurfaceView.Renderer {
             vbosToDelete.clear()
             objs.forEach { it.vbo = 0; it.overlayVbo = 0 }
         }
-        arrowVbo = upload(arrowMesh().also { arrowVertices = it.size / 6 })
-        ringVbo = upload(ringMesh().also { ringVertices = it.size / 6 })
-        cubeVbo = upload(cubeMesh().also { cubeVertices = it.size / 6 })
+        // Orca's handle shapes (Native.gizmoMesh), in unit frames.
+        ringVbo = upload(Native.gizmoMesh(Native.SHAPE_RING).also { ringVertices = it.size / 6 })
+        cubeVbo = upload(Native.gizmoMesh(Native.SHAPE_CUBE).also { cubeVertices = it.size / 6 })
+        sphereVbo = upload(Native.gizmoMesh(Native.SHAPE_SPHERE).also { sphereVertices = it.size / 6 })
+        coneVbo = upload(Native.gizmoMesh(Native.SHAPE_CONE).also { coneVertices = it.size / 6 })
         Native.previewSurfaceCreated()
         glEnable(GL_DEPTH_TEST)
     }
@@ -384,6 +583,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
      * [plate] defaults to the current one; project saving renders every plate.
      */
     fun renderThumbnails(sizes: IntArray, color: FloatArray = floatArrayOf(0.95f, 0.55f, 0.15f), plate: Int = currentPlate): List<ByteArray> {
+        if (!shadersLoaded) return emptyList()
         val items = synchronized(lock) {
             val b = plates.getOrNull(plate) ?: return emptyList()
             // Each object in its filament's colour, as the 3D view (objectColors follows objs); [color] when unknown.
@@ -406,14 +606,10 @@ class ModelRenderer : GLSurfaceView.Renderer {
         val ids = IntArray(3)
         glGenFramebuffers(1, ids, 0); glGenRenderbuffers(2, ids, 1)
         glBindFramebuffer(GL_FRAMEBUFFER, ids[0])
-        glUseProgram(program)
-        glUniform1f(glGetUniformLocation(program, "uLit"), 1f)
-        glUniform1f(glGetUniformLocation(program, "uUseAttr"), 0f)
-        glUniform1f(glGetUniformLocation(program, "uAlpha"), 1f)
-        glUniform1f(glGetUniformLocation(program, "uClipOn"), 0f)
-        glUniform1f(glGetUniformLocation(program, "uVolOn"), 0f)
+        // Orca's thumbnail shader, lit (ban_light off), as render_thumbnail_internal.
         // shortcut: an object's parts on other filaments are drawn in the object's colour.
-        val uColor = glGetUniformLocation(program, "uColor")
+        glUseProgram(thumbnail.id)
+        thumbnail.set("ban_light", false); thumbnail.set("emission_factor", 0f)
         glEnableVertexAttribArray(0); glEnableVertexAttribArray(1); glDisableVertexAttribArray(2)
         for (k in 0 until sizes.size / 2) {
             val w = sizes[2 * k].coerceIn(1, 1024); val h = sizes[2 * k + 1].coerceIn(1, 1024)
@@ -437,13 +633,11 @@ class ModelRenderer : GLSurfaceView.Renderer {
             }
             val zoom = 0.95f * 2f / maxOf(x1 - x0, y1 - y0, 1e-3f)
             val fit = floatArrayOf(zoom, 0f, 0f, 0f, 0f, zoom, 0f, 0f, 0f, 0f, 1f, 0f, -zoom * (x0 + x1) / 2, -zoom * (y0 + y1) / 2, 0f, 1f)
-            Matrix.multiplyMM(mvp, 0, fit, 0, vp, 0)
-            mvp.copyInto(vp)
+            Matrix.multiplyMM(mvp, 0, fit, 0, proj, 0)
+            thumbnail.use(mvp)
             for ((vbo, count, state, rgb) in items) {
-                glUniform3f(uColor, rgb[0], rgb[1], rgb[2])
-                Matrix.multiplyMM(mvp, 0, vp, 0, state, 0)
-                glUniformMatrix4fv(glGetUniformLocation(program, "uMvp"), 1, false, mvp, 0)
-                glUniformMatrix4fv(glGetUniformLocation(program, "uModel"), 1, false, state, 0)
+                thumbnail.color(rgb[0], rgb[1], rgb[2])
+                thumbnail.model(view, state)
                 glBindBuffer(GL_ARRAY_BUFFER, vbo)
                 glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
                 glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
@@ -518,6 +712,13 @@ class ModelRenderer : GLSurfaceView.Renderer {
 
     override fun onDrawFrame(gl: GL10?) {
         onFrame?.invoke()
+        if (!shadersLoaded) {
+            if (!resourcesReady) { glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT); return }
+            fun orca(name: String) = OrcaShader(Native.shaderProgram(name).also { check(it != 0) { "Orca's $name shader did not load" } })
+            gouraud = orca("gouraud"); gouraudLight = orca("gouraud_light"); flat = orca("flat"); printbed = orca("printbed")
+            thumbnail = orca("thumbnail")
+            shadersLoaded = true
+        }
         // A new plate texture, read outside the lock (rasterizing takes a moment; the UI thread takes the lock too).
         synchronized(lock) { if (textureDirty) { textureDirty = false; bedTexture } else null }?.let { path ->
             if (textureId != 0) glDeleteTextures(1, intArrayOf(textureId), 0)
@@ -558,86 +759,64 @@ class ModelRenderer : GLSurfaceView.Renderer {
                 measurePlaneVbos = measurePlaneData.map { if (it.isEmpty()) 0 to 0 else upload(it) to it.size / 6 }
                 measureDirty = false
             }
-            // Each object's printable box: the plate under its bounding-box centre (null: on no plate).
-            volumes = objs.map { o ->
-                val cx = (o.state[16] + o.state[19]) / 2; val cy = (o.state[17] + o.state[20]) / 2
-                plates.firstOrNull { cx >= it[0] && cx <= it[2] && cy >= it[1] && cy <= it[3] }
-            }
-            copiesToDraw = objs.filter { it.copies.isNotEmpty() && it.vbo != 0 }.flatMap { o ->
-                (0 until o.copies.size / 16).map { k -> Triple(o.vbo, o.vertexCount, o.copies.copyOfRange(16 * k, 16 * k + 16)) }
-            }
+            previews = BooleanArray(objs.size) { objs[it].preview }
             objs.map { it.vbo to it.vertexCount to it.state.copyOf(16) }
         }
-        val vp = viewProj()
+        val (view, proj) = viewAndProj()
+        val vp = FloatArray(16).also { Matrix.multiplyMM(it, 0, proj, 0, view, 0) }
         // Moving the preview: everything below goes to the half-size framebuffer, stretched to the screen at the end.
         val timed = preview && moving
         if (timed) chooseQuality() else gestureFrames = 0
         val low = if (timed && lowRes) bindLowFramebuffer() else null
         if (dark) glClearColor(0.17f, 0.18f, 0.19f, 1f) else glClearColor(0.92f, 0.92f, 0.94f, 1f)
         glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
-        glUseProgram(program)
-        val uMvp = glGetUniformLocation(program, "uMvp")
-        val uModel = glGetUniformLocation(program, "uModel")
-        val uColor = glGetUniformLocation(program, "uColor")
-        val uLit = glGetUniformLocation(program, "uLit")
-        val uUseAttr = glGetUniformLocation(program, "uUseAttr")
-        glUniform1f(uUseAttr, 0f)
-        val uAlpha = glGetUniformLocation(program, "uAlpha")
-        glUniform1f(uAlpha, 1f)
-        val uClipOn = glGetUniformLocation(program, "uClipOn")
-        glUniform1f(uClipOn, 0f)
-
-        // Bed grid: unlit lines, constant normal.
         val identity = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
-        glUniformMatrix4fv(uMvp, 1, false, vp, 0)
-        glUniformMatrix4fv(uModel, 1, false, identity, 0)
-        if (dark) glUniform3f(uColor, 0.45f, 0.47f, 0.5f) else glUniform3f(uColor, 0.55f, 0.55f, 0.6f)
-        glUniform1f(uLit, 0f)
+
+        // Bed grid: lines in Orca's flat shader.
+        flat.use(proj); flat.model(view, identity)
+        if (dark) flat.color(0.45f, 0.47f, 0.5f) else flat.color(0.55f, 0.55f, 0.6f)
         glBindBuffer(GL_ARRAY_BUFFER, bedVbo)
         glEnableVertexAttribArray(0)
         glVertexAttribPointer(0, 3, GL_FLOAT, false, 12, 0)
         glDisableVertexAttribArray(1)
-        glVertexAttrib3f(1, 0f, 0f, 1f)
         glDrawArrays(GL_LINES, 0, currentPlateVertices)
-        if (dark) glUniform3f(uColor, 0.3f, 0.31f, 0.33f) else glUniform3f(uColor, 0.75f, 0.75f, 0.8f) // other plates: lighter, like Orca's unselected plates
+        if (dark) flat.color(0.3f, 0.31f, 0.33f) else flat.color(0.75f, 0.75f, 0.8f) // other plates: lighter, like Orca's unselected plates
         glDrawArrays(GL_LINES, currentPlateVertices, bedLineVertices - currentPlateVertices)
         if (excludeVertices > 0) {
             // PartPlate::render_exclude_area: translucent, without writing depth; Orca's colours.
             glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); glDepthMask(false)
             glBindBuffer(GL_ARRAY_BUFFER, excludeVbo)
             glVertexAttribPointer(0, 3, GL_FLOAT, false, 12, 0)
-            glUniform3f(uColor, 0.9f, 0.86f, 0.82f); glUniform1f(uAlpha, 0.7f)
+            flat.color(0.9f, 0.86f, 0.82f, 0.7f)
             glDrawArrays(GL_TRIANGLES, 0, currentExcludeVertices)
-            glUniform3f(uColor, 0.6f, 0.6f, 0.6f); glUniform1f(uAlpha, 0.3f)
+            flat.color(0.6f, 0.6f, 0.6f, 0.3f)
             glDrawArrays(GL_TRIANGLES, currentExcludeVertices, excludeVertices - currentExcludeVertices)
-            glUniform1f(uAlpha, 1f); glDepthMask(true); glDisable(GL_BLEND)
+            glDepthMask(true); glDisable(GL_BLEND)
         }
         // PartPlate::render_logo, third-party printers: the texture over the selected plate, after the grid, not from below.
         // shortcut: drawn over the plate's bounding box (Orca fills the bed's outline; their textures fit that box).
         val plate = plates.getOrNull(currentPlate)
         if (textureId != 0 && plate != null && pitch > 0) {
-            glUseProgram(textureProgram)
-            glUniformMatrix4fv(glGetUniformLocation(textureProgram, "uMvp"), 1, false, vp, 0)
+            // Orca's printbed shader as PartPlate sets it for a third-party texture: the texture as is.
+            printbed.use(proj); printbed.model(view, identity)
+            printbed.set("svg_source", false); printbed.set("transparent_background", false); printbed.set("in_texture", 0)
             glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); glDepthMask(false)
             glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, textureId)
-            glUniform1i(glGetUniformLocation(textureProgram, "uTex"), 0)
             // x, y, z, u, v: the image's top edge at the back of the plate (append_expolygon_triangles' flipped v).
             val (x0, y0, x1, y1) = plate.toList()
             val quad = floatArrayOf(x0, y0, 0.02f, 0f, 1f, x1, y0, 0.02f, 1f, 1f, x1, y1, 0.02f, 1f, 0f, x0, y1, 0.02f, 0f, 0f)
             val buf = ByteBuffer.allocateDirect(quad.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().put(quad).position(0)
             glBindBuffer(GL_ARRAY_BUFFER, 0)
-            glEnableVertexAttribArray(0); glEnableVertexAttribArray(1)
+            glEnableVertexAttribArray(0); glEnableVertexAttribArray(ATTR_TEX)
             glVertexAttribPointer(0, 3, GL_FLOAT, false, 20, buf)
-            glVertexAttribPointer(1, 2, GL_FLOAT, false, 20, (buf.duplicate() as FloatBuffer).position(3))
+            glVertexAttribPointer(ATTR_TEX, 2, GL_FLOAT, false, 20, (buf.duplicate() as FloatBuffer).position(3))
             glDrawArrays(GL_TRIANGLE_FAN, 0, 4)
-            glDisableVertexAttribArray(1)
+            glDisableVertexAttribArray(ATTR_TEX)
             glBindTexture(GL_TEXTURE_2D, 0)
             glDepthMask(true); glDisable(GL_BLEND)
-            glUseProgram(program)
         }
 
         if (preview) {
-            val (view, proj) = viewAndProj()
             // Print adds the plate origin back for the G-code processor (set_xy_offset): toolpaths already sit on their plate.
             val t0 = System.nanoTime()
             val shown = Native.previewRender(view, proj, if (timed) stride else 1)
@@ -657,73 +836,46 @@ class ModelRenderer : GLSurfaceView.Renderer {
             return
         }
 
-        // Objects: lit triangles, selected one highlighted.
-        glUniform1f(uLit, 1f)
+        // Objects: Orca's GLVolumes (Native.prepareRender). The app draws only meshes the model does not have, in place of
+        // the selected object: a simplify preview, or a dovetail's two halves (Native.groovePreview).
+        val cutting = cutPlane?.takeIf { gizmo == GIZMO_CUT }
+        val shape = cutShape?.takeIf { cutting != null }
+        val states = FloatArray(16 * toDraw.size).also { a -> toDraw.forEachIndexed { i, (_, m) -> m.copyInto(a, 16 * i) } }
+        val flags = IntArray(toDraw.size) { i ->
+            (if (i == selected || i in group) Native.PREPARE_SELECTED else 0) or
+                (if (previews.getOrElse(i) { false } || (i == selected && shape != null)) Native.PREPARE_OWN else 0)
+        }
+        val cut = cutting?.let { p -> floatArrayOf(p[3], p[4], p[5], p[0] * p[3] + p[1] * p[4] + p[2] * p[5]) }
+        Native.prepareRender(view, proj, states, flags, cut, dark)
+        fun own(i: Int) = flags[i] and Native.PREPARE_OWN != 0
+
+        // The previews: Orca's gouraud shader with GLVolumeCollection::render's uniforms, nothing clipped or darkened.
+        val g = gouraud
+        g.use(proj)
+        g.set("z_range", -Float.MAX_VALUE, Float.MAX_VALUE)
+        g.set("clipping_plane", 0f, 0f, 1f, Float.MAX_VALUE) // ClipsNothing
+        g.set("slope.actived", false); g.set("is_outline", false); g.set("use_static_light", false)
+        g.set("translucent_filament", false); g.set("shadow_intensity", 0f); g.set("extruder_printable_heights", 0f, 0f, 0f)
+        g.set("use_color_clip_plane", false); g.set("print_volume.type", -1)
         glEnableVertexAttribArray(1)
-        val mvp = FloatArray(16)
         toDraw.forEachIndexed { i, (vboCount, model) ->
             val (vbo, count) = vboCount
-            if (vbo == 0) return@forEachIndexed
-            Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
-            glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
-            glUniformMatrix4fv(uModel, 1, false, model, 0)
-            // Selection is light orange, not green/blue, so it does not read as a gizmo axis.
-            when {
-                i in unprintable -> if (i == selected || i in group) glUniform3f(uColor, 0.8f, 0.8f, 0.8f) else glUniform3f(uColor, 0.6f, 0.6f, 0.6f)
-                i == selected || i in group -> glUniform3f(uColor, 1.0f, 0.78f, 0.45f)
-                else -> objectColors.getOrNull(i)?.let { glUniform3f(uColor, it[0], it[1], it[2]) } ?: glUniform3f(uColor, 0.95f, 0.55f, 0.15f)
-            }
-            // As Orca's gouraud shader: what lies outside the object's plate volume is drawn a third darker.
-            val vol = volumes.getOrNull(i)
-            glUniform1f(glGetUniformLocation(program, "uVolOn"), if (printHeight > 0f) 1f else 0f)
-            if (vol != null) {
-                glUniform3f(glGetUniformLocation(program, "uVolMin"), vol[0], vol[1], 0f)
-                glUniform3f(glGetUniformLocation(program, "uVolMax"), vol[2], vol[3], printHeight)
-            } else { // on no plate: all of it is outside
-                glUniform3f(glGetUniformLocation(program, "uVolMin"), 1e9f, 1e9f, 1e9f)
-                glUniform3f(glGetUniformLocation(program, "uVolMax"), -1e9f, -1e9f, -1e9f)
-            }
-            // Cut preview, as Orca's cut gizmo: the part above the plane in the selection colour, below in blue.
-            val clip = cutPlane?.takeIf { gizmo == GIZMO_CUT && i == selected }
-            glUniform1f(uClipOn, if (clip != null) 1f else 0f)
-            if (clip != null) {
-                glUniform4f(glGetUniformLocation(program, "uClip"), clip[3], clip[4], clip[5], clip[0] * clip[3] + clip[1] * clip[4] + clip[2] * clip[5])
-                val (up, low) = cutKeep
-                glUniform2f(glGetUniformLocation(program, "uKeep"), if (up) 1f else 0f, if (low) 1f else 0f)
-            }
-            val shape = cutShape?.takeIf { gizmo == GIZMO_CUT && i == selected }
-            if (shape != null) {
-                // The two halves of the groove cut, coloured as the plane preview; a dropped half in grey.
-                glUniform1f(uClipOn, 0f)
+            if (vbo == 0 || !own(i)) return@forEachIndexed
+            g.model(view, model)
+            if (shape != null && i == selected) {
+                // GLGizmoCut3D's colours, as the planar cut's: the upper half cyan, the lower magenta.
                 val (buf, upperFloats) = shape
-                val (up, low) = cutKeep
                 glBindBuffer(GL_ARRAY_BUFFER, 0)
-                for ((first, floats, keep) in listOf(Triple(0, upperFloats, up), Triple(upperFloats, buf.capacity() - upperFloats, low))) {
+                for ((first, floats, c) in listOf(Triple(0, upperFloats, CUT_UPPER), Triple(upperFloats, buf.capacity() - upperFloats, CUT_LOWER))) {
                     if (floats <= 0) continue
-                    when {
-                        !keep -> glUniform3f(uColor, 0.78f, 0.78f, 0.78f)
-                        first == 0 -> glUniform3f(uColor, 1.0f, 0.78f, 0.45f)
-                        else -> glUniform3f(uColor, 0.35f, 0.6f, 0.95f)
-                    }
+                    g.color(c[0], c[1], c[2])
                     buf.position(first); glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, buf)
                     buf.position(first + 3); glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, buf)
                     glDrawArrays(GL_TRIANGLES, 0, floats / 6)
                 }
                 return@forEachIndexed
             }
-            glBindBuffer(GL_ARRAY_BUFFER, vbo)
-            glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
-            glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
-            glDrawArrays(GL_TRIANGLES, 0, count)
-        }
-        glUniform1f(uClipOn, 0f)
-        glUniform1f(glGetUniformLocation(program, "uVolOn"), 0f)
-        // The objects' other instances, in the object colour (they are edited as copies in Orca; here only shown).
-        glUniform3f(uColor, 0.95f, 0.55f, 0.15f)
-        for ((vbo, count, model) in copiesToDraw) {
-            Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
-            glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
-            glUniformMatrix4fv(uModel, 1, false, model, 0)
+            g.color(SELECTED[0], SELECTED[1], SELECTED[2])
             glBindBuffer(GL_ARRAY_BUFFER, vbo)
             glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
             glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
@@ -735,10 +887,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
             val m = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
             Matrix.translateM(m, 0, t[0] + t[2] / 2, t[1] + t[3] / 2, t[4] / 2)
             Matrix.scaleM(m, 0, t[2], t[3], t[4])
-            if (wipeTowerActive) glUniform3f(uColor, 1.0f, 0.78f, 0.45f) else glUniform3f(uColor, 0.6f, 0.66f, 0.74f)
-            Matrix.multiplyMM(mvp, 0, vp, 0, m, 0)
-            glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
-            glUniformMatrix4fv(uModel, 1, false, m, 0)
+            if (wipeTowerActive) g.color(SELECTED[0], SELECTED[1], SELECTED[2]) else g.color(0.6f, 0.66f, 0.74f)
+            g.model(view, m)
             glBindBuffer(GL_ARRAY_BUFFER, cubeVbo)
             glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
             glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
@@ -746,14 +896,18 @@ class ModelRenderer : GLSurfaceView.Renderer {
         }
 
         // Modifiers, negative parts and support volumes: translucent in Orca's colours, over the solid parts.
+        // shortcut: they carry a colour per vertex, which Orca's shaders do not take; drawn by the app's own shader.
+        glUseProgram(program)
+        val uMvp = glGetUniformLocation(program, "uMvp")
+        val uModel = glGetUniformLocation(program, "uModel")
+        val mvp = FloatArray(16)
         glEnable(GL_BLEND)
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
         glDepthMask(false)
-        glUniform1f(uUseAttr, 1f)
         glEnableVertexAttribArray(2)
         toDraw.forEachIndexed { i, (_, model) ->
             val (vbo, count) = overlays.getOrNull(i) ?: return@forEachIndexed
-            if (vbo <= 0) return@forEachIndexed
+            if (vbo <= 0 || !own(i)) return@forEachIndexed // Orca's GLVolumes draw modifiers too
             Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
             glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
             glUniformMatrix4fv(uModel, 1, false, model, 0)
@@ -782,65 +936,93 @@ class ModelRenderer : GLSurfaceView.Renderer {
             glDisable(GL_POLYGON_OFFSET_FILL)
         }
         glDisableVertexAttribArray(2)
-        glUniform1f(uUseAttr, 0f)
         glDepthMask(true)
         glDisable(GL_BLEND)
 
         // Gizmo at the selection's centre, drawn over the model so it stays grabbable.
         val c = gizmoCenter() ?: return
         cutPlane?.takeIf { gizmo == GIZMO_CUT }?.let { p ->
-            // Cut plane: a translucent square through the object, hidden where the part above it is in front.
-            val size = synchronized(lock) { objs.getOrNull(selected)?.state }?.let { st ->
-                1.3f * maxOf(st[19] - st[16], st[20] - st[17], st[21] - st[18])
-            } ?: arrowLength()
-            val m = frame(floatArrayOf(p[0], p[1], p[2]), floatArrayOf(p[3], p[4], p[5]), 0.01f, size)
-            Matrix.multiplyMM(mvp, 0, vp, 0, m, 0)
-            glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
-            glUniformMatrix4fv(uModel, 1, false, m, 0)
+            // Cut plane: a translucent square through the object (Orca's flat shader), hidden where the part above it is in front.
+            val size = cutPlaneSize()
+            flat.use(proj); flat.model(view, frame(floatArrayOf(p[0], p[1], p[2]), floatArrayOf(p[3], p[4], p[5]), 0.01f, size))
             glBindBuffer(GL_ARRAY_BUFFER, cubeVbo)
             glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
-            glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
             glEnable(GL_BLEND)
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
             glDepthMask(false)
-            glUniform1f(uLit, 0f)
-            glUniform1f(uAlpha, 0.45f)
-            glUniform3f(uColor, 0.9f, 0.9f, 0.95f)
+            flat.color(0.9f, 0.9f, 0.95f, 0.45f)
             glDrawArrays(GL_TRIANGLES, 0, cubeVertices)
-            glUniform1f(uAlpha, 1f)
-            glUniform1f(uLit, 1f)
             glDepthMask(true)
             glDisable(GL_BLEND)
         }
         glClear(GL_DEPTH_BUFFER_BIT)
-        fun color(axis: Int) = (if (axis == activeAxis) floatArrayOf(1f, 0.9f, 0.1f) else if (axis == UNIFORM) floatArrayOf(0.75f, 0.75f, 0.75f) else AXIS_COLORS[axis]).also { glUniform3f(uColor, it[0], it[1], it[2]) }
+        // Handles in Orca's gouraud_light shader, as GLGizmoBase::render_grabbers.
+        val h = gouraudLight
+        h.use(proj)
+        h.set("emission_factor", 0.1f)
+        glEnableVertexAttribArray(1)
+        fun color(axis: Int) = (if (axis == activeHandle) floatArrayOf(1f, 0.9f, 0.1f) else if (axis == UNIFORM) floatArrayOf(0.75f, 0.75f, 0.75f) else AXIS_COLORS[axis]).also { h.color(it[0], it[1], it[2]) }
         fun attribs() {
             glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
             glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
         }
         fun draw(m: FloatArray, vertices: Int) {
-            Matrix.multiplyMM(mvp, 0, vp, 0, m, 0)
-            glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
-            glUniformMatrix4fv(uModel, 1, false, m, 0)
+            h.model(view, m)
             glDrawArrays(GL_TRIANGLES, 0, vertices)
         }
+        // GL_LINES in Orca's flat shader (its grabber connections, the dial): world points, one colour.
+        fun lines(points: FloatArray, rgb: FloatArray) {
+            if (lineBuffer.capacity() < points.size)
+                lineBuffer = ByteBuffer.allocateDirect(points.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+            val buf = lineBuffer
+            buf.clear(); buf.put(points); buf.position(0)
+            flat.use(proj); flat.model(view, identity); flat.color(rgb[0], rgb[1], rgb[2])
+            glBindBuffer(GL_ARRAY_BUFFER, 0)
+            glDisableVertexAttribArray(1)
+            glVertexAttribPointer(0, 3, GL_FLOAT, false, 12, buf)
+            glLineWidth(1.5f * dp)
+            glDrawArrays(GL_LINES, 0, points.size / 3)
+            glEnableVertexAttribArray(1)
+            h.use(proj)
+        }
+        fun cube(p: FloatArray, sizeMm: Float, up: FloatArray = floatArrayOf(0f, 0f, 1f)) {
+            glBindBuffer(GL_ARRAY_BUFFER, cubeVbo); attribs()
+            draw(frame(p, up, sizeMm, sizeMm), cubeVertices)
+        }
+        fun cone(base: FloatArray, dir: FloatArray, length: Float, radius: Float) {
+            glBindBuffer(GL_ARRAY_BUFFER, coneVbo); attribs()
+            draw(frame(base, dir, length, radius), coneVertices)
+        }
+        val yellow = floatArrayOf(1f, 0.9f, 0.1f)
+        // The dragged rotation's dial (GLGizmoRotate render_scale, render_snap_radii, render_reference_radius): a circle,
+        // a tick every 5° (longer every 10°), the 45° snap marks inside, and the line it turns from.
+        dial?.let { d ->
+            val pts = ArrayList<Float>()
+            fun pt(r: Float, a: Double) = FloatArray(3) { d.center[it] + r * (cos(a).toFloat() * d.u[it] + sin(a).toFloat() * d.v[it]) }
+            fun seg(r1: Float, r2: Float, a: Double) { pts.addAll(pt(r1, a).asList()); pts.addAll(pt(r2, a).asList()) }
+            val r = d.radius
+            for (i in 0 until 64) { pts.addAll(pt(r, 2 * Math.PI * i / 64).asList()); pts.addAll(pt(r, 2 * Math.PI * (i + 1) / 64).asList()) }
+            for (i in 0 until 72) seg(r, r * (if (i % 2 == 0) 1.1f else 1.05f), 2 * Math.PI * i / 72)
+            for (i in 0 until 8) seg(r / 3, 2 * r / 3, 2 * Math.PI * i / 8)
+            seg(0f, r, 0.0)
+            lines(pts.toFloatArray(), floatArrayOf(1f, 1f, 1f))
+        }
         if (gizmo == GIZMO_ROTATE) {
-            // Rotate gizmo: a ring around each world axis.
-            glBindBuffer(GL_ARRAY_BUFFER, ringVbo)
-            glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
-            glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
-            val r = ringRadius()
-            for (axis in 0..2) {
+            // GLGizmoRotate3D: a ring around each world axis, a grey line out to its cube grabber. The dragged one alone.
+            val r = dial?.radius ?: ringRadius()
+            for (g in grabbers()) {
+                if (activeHandle >= 0 && activeHandle != g.axis) continue
+                val c = g.pivot
+                val (u, v) = ringFrames[g.axis]
                 val m = FloatArray(16)
                 Matrix.setIdentityM(m, 0)
-                Matrix.translateM(m, 0, c[0], c[1], c[2])
-                when (axis) { // the ring mesh lies around +Z
-                    0 -> Matrix.rotateM(m, 0, 90f, 0f, 1f, 0f)
-                    1 -> Matrix.rotateM(m, 0, -90f, 1f, 0f, 0f)
-                }
-                Matrix.scaleM(m, 0, r, r, r)
-                color(axis)
+                for (k in 0..2) { m[k] = u[k] * r; m[4 + k] = v[k] * r; m[8 + k] = (if (k == g.axis) 1f else 0f) * r; m[12 + k] = c[k] }
+                glBindBuffer(GL_ARRAY_BUFFER, ringVbo); attribs()
+                color(g.axis)
                 draw(m, ringVertices)
+                lines(c + g.pos, if (activeHandle == g.axis) yellow else floatArrayOf(0.6f, 0.6f, 0.6f))
+                color(g.axis)
+                cube(g.pos, 16 * mmPerDp(g.pos))
             }
             return
         }
@@ -848,7 +1030,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
             // Orca draws each ear as a disc on the bed; here a ring of the ear's radius.
             val e = brimEars
             glBindBuffer(GL_ARRAY_BUFFER, ringVbo); attribs()
-            glUniform3f(uColor, 0.1f, 0.6f, 0.95f)
+            h.color(0.1f, 0.6f, 0.95f)
             for (k in 0 until e.size / 4) {
                 val r = e[4 * k + 3]
                 draw(frame(floatArrayOf(e[4 * k], e[4 * k + 1], 0.05f), floatArrayOf(0f, 0f, 1f), r, r), ringVertices)
@@ -874,9 +1056,9 @@ class ModelRenderer : GLSurfaceView.Renderer {
                     if (dist < 1e-3f) continue
                     val r = markerPx * mmPerPx * dist
                     // Dark ring inside a white one: visible on light and dark faces alike.
-                    glUniform3f(uColor, 1f, 1f, 1f)
+                    h.color(1f, 1f, 1f)
                     draw(frame(p, FloatArray(3) { to[it] / dist }, r * 1.08f, r * 1.08f), ringVertices)
-                    glUniform3f(uColor, 0.15f, 0.15f, 0.15f)
+                    h.color(0.15f, 0.15f, 0.15f)
                     draw(frame(p, FloatArray(3) { to[it] / dist }, r, r), ringVertices)
                 }
                 glEnable(GL_DEPTH_TEST)
@@ -890,7 +1072,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
             val hover = measureHover
             (features + listOfNotNull(hover)).forEachIndexed { i, f ->
                 val col = if (f === hover) floatArrayOf(1f, 0.85f, 0.1f) else colors[i]
-                glUniform3f(uColor, col[0], col[1], col[2])
+                h.color(col[0], col[1], col[2])
                 val p1 = f.copyOfRange(1, 4)
                 val p2 = f.copyOfRange(4, 7)
                 when (f[0].toInt()) {
@@ -898,17 +1080,19 @@ class ModelRenderer : GLSurfaceView.Renderer {
                     2 -> { glBindBuffer(GL_ARRAY_BUFFER, cubeVbo); attribs(); box(p1, p2, s) }
                     4 -> { glBindBuffer(GL_ARRAY_BUFFER, ringVbo); attribs(); draw(frame(p1, p2, f[7], f[7]), ringVertices) }
                     8 -> planes.getOrNull(i)?.takeIf { it.first != 0 }?.let { (vbo, n) ->
+                        // A plane: translucent and unlit, in the flat shader.
+                        flat.use(proj); flat.model(view, identity); flat.color(col[0], col[1], col[2], 0.6f)
                         glBindBuffer(GL_ARRAY_BUFFER, vbo); attribs()
                         glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
-                        glUniform1f(uAlpha, 0.6f); glUniform1f(uLit, 0f)
-                        draw(FloatArray(16).also { Matrix.setIdentityM(it, 0) }, n)
-                        glUniform1f(uAlpha, 1f); glUniform1f(uLit, 1f); glDisable(GL_BLEND)
+                        glDrawArrays(GL_TRIANGLES, 0, n)
+                        glDisable(GL_BLEND)
+                        h.use(proj)
                     }
                 }
             }
             result?.takeIf { it[2] != 0f }?.let { r ->
                 glBindBuffer(GL_ARRAY_BUFFER, cubeVbo); attribs()
-                glUniform3f(uColor, 0.1f, 0.1f, 0.1f)
+                h.color(0.1f, 0.1f, 0.1f)
                 box(r.copyOfRange(4, 7), r.copyOfRange(7, 10), s * 0.5f)
             }
             return
@@ -917,55 +1101,79 @@ class ModelRenderer : GLSurfaceView.Renderer {
             val cc = cutConnectors
             if (cc.isNotEmpty()) {
                 glBindBuffer(GL_ARRAY_BUFFER, ringVbo); attribs()
-                glUniform3f(uColor, 0.95f, 0.45f, 0.15f)
+                h.color(0.95f, 0.45f, 0.15f)
                 for (k in 0 until cc.size / 4)
                     draw(frame(floatArrayOf(cc[4 * k], cc[4 * k + 1], cc[4 * k + 2]), floatArrayOf(p[3], p[4], p[5]), cc[4 * k + 3], cc[4 * k + 3]), ringVertices)
             }
-            // Cut gizmo arrow, to drag the plane along its normal (the plane itself was drawn depth-tested).
-            glBindBuffer(GL_ARRAY_BUFFER, arrowVbo)
-            glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
-            glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
-            if (activeAxis == 0) color(0) else glUniform3f(uColor, 0.15f, 0.35f, 0.9f) // highlighted while dragged
-            draw(frame(floatArrayOf(p[0], p[1], p[2]), floatArrayOf(p[3], p[4], p[5]), arrowLength(), arrowLength()), arrowVertices)
+            // GLGizmoCut3D::render_cut_plane_grabbers: a stalk along the normal with a sphere on top, and at the top a pair
+            // of cones for each tilt (red: about the plane's X axis, green: about its Y); for a dovetail, a blue sphere
+            // to turn the plane about its normal and grabbers to slide it along its X (and Y). The dragged one is
+            // highlighted and alone, as in Orca.
+            val g = cutGrabbers(p)
+            fun shown(handle: Int) = activeHandle < 0 || activeHandle == handle
+            fun tint(handle: Int, rgb: FloatArray) = (if (activeHandle == handle) yellow else rgb).let { h.color(it[0], it[1], it[2]) }
+            val grey = floatArrayOf(0.6f, 0.6f, 0.6f)
+            val planeColour = floatArrayOf(0.8f, 0.8f, 0.85f)
+            if (shown(CUT_MOVE)) {
+                lines(g.center + g.top, if (activeHandle == CUT_MOVE) yellow else grey)
+                tint(CUT_MOVE, grey)
+                glBindBuffer(GL_ARRAY_BUFFER, sphereVbo); attribs()
+                draw(frame(g.top, g.n, g.size, g.size), sphereVertices)
+            }
+            for (handle in listOf(CUT_ROTATE_X, CUT_ROTATE_Y)) {
+                if (!shown(handle)) continue
+                if (activeHandle == handle) lines(g.center + g.top, AXIS_COLORS[handle - 1])
+                tint(handle, AXIS_COLORS[handle - 1])
+                for ((base, dir) in g.cones(handle)) cone(base, dir, 1.8f * g.size, 0.75f * g.size)
+            }
+            if (g.dovetail > 0 && shown(CUT_ROTATE_Z)) {
+                val s = 0.75f * g.size
+                if (activeHandle == CUT_ROTATE_Z) {
+                    lines(g.center + g.turn, grey)
+                    tint(CUT_ROTATE_Z, AXIS_COLORS[2])
+                    for (k in listOf(1f, -1f)) cone(g.at(g.x, k * 1.25f * s, g.turn), FloatArray(3) { k * g.x[it] }, 1.8f * s, 0.75f * s)
+                }
+                tint(CUT_ROTATE_Z, if (activeHandle == CUT_ROTATE_Z) AXIS_COLORS[2] else planeColour)
+                glBindBuffer(GL_ARRAY_BUFFER, sphereVbo); attribs()
+                draw(frame(g.turn, g.n, s, s), sphereVertices)
+            }
+            for ((handle, d) in listOf(CUT_MOVE_X to g.x, CUT_MOVE_Y to g.y)) {
+                if (g.dovetail < (if (handle == CUT_MOVE_X) 1 else 2) || !shown(handle)) continue
+                val at = g.slide(d)
+                lines(g.center + at, grey)
+                tint(handle, if (activeHandle == handle) AXIS_COLORS[handle - CUT_MOVE_X] else planeColour)
+                cube(at, g.size, g.n)
+                cone(g.at(d, g.size, at), d, 1.8f * g.size, 0.5f * g.size)
+            }
             return
         }
         if (gizmo == GIZMO_SCALE) {
-            // Scale gizmo: a stem and a cube handle along each of the object's own axes.
-            glBindBuffer(GL_ARRAY_BUFFER, cubeVbo)
-            glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
-            glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
-            val len = arrowLength()
-            // Plus Orca's uniform-scale corner handle (grey), on the diagonal of the three axes.
-            for (axis in 0..UNIFORM) {
-                val d = localAxis(axis)
-                color(axis)
-                draw(frame(FloatArray(3) { c[it] + d[it] * len / 2 }, d, len, len * 0.03f), cubeVertices)
-                draw(frame(FloatArray(3) { c[it] + d[it] * len }, d, len * 0.12f, len * 0.12f), cubeVertices)
+            // GLGizmoScale3D: cubes on the box (X and Y at both sides, Z on top, grey uniform ones at the bottom corners)
+            // and the bottom outline through the corners. The dragged one highlighted.
+            val gs = grabbers()
+            if (gs.size == 9) for ((a, b, k) in listOf(Triple(5, 6, 1), Triple(6, 7, 1), Triple(7, 8, 0), Triple(8, 5, 0)))
+                lines(gs[a].pos + gs[b].pos, AXIS_COLORS[k])
+            val up = localAxis(2)
+            gs.forEachIndexed { i, gr ->
+                val rgb = if (i == activeHandle) yellow else if (gr.axis == UNIFORM) floatArrayOf(0.75f, 0.75f, 0.75f) else AXIS_COLORS[gr.axis]
+                h.color(rgb[0], rgb[1], rgb[2])
+                cube(gr.pos, 16 * mmPerDp(gr.pos), up)
             }
             return
         }
         if (gizmo != GIZMO_MOVE) return // Simplify, Boolean: no handles, as in Orca
-        glBindBuffer(GL_ARRAY_BUFFER, arrowVbo)
-        glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
-        glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
-        val len = arrowLength()
-        val model = FloatArray(16)
-        for (axis in 0..2) {
-            Matrix.setIdentityM(model, 0)
-            Matrix.translateM(model, 0, c[0], c[1], c[2])
-            when (axis) { // the arrow mesh points along +Z
-                0 -> Matrix.rotateM(model, 0, 90f, 0f, 1f, 0f)
-                1 -> Matrix.rotateM(model, 0, -90f, 1f, 0f, 0f)
-            }
-            Matrix.scaleM(model, 0, len, len, len)
-            Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
-            glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
-            glUniformMatrix4fv(uModel, 1, false, model, 0)
-            val color = if (axis == activeAxis) floatArrayOf(1f, 0.9f, 0.1f) else AXIS_COLORS[axis]
-            glUniform3f(uColor, color[0], color[1], color[2])
-            glDrawArrays(GL_TRIANGLES, 0, arrowVertices)
+        // GLGizmoMove3D: a line from the centre to each axis's grabber, a cone (PosZ extension: 9 dp wide, 24 long).
+        for (g in grabbers()) {
+            val dir = floatArrayOf(0f, 0f, 0f).also { it[g.axis] = 1f }
+            lines(g.pivot + g.pos, if (activeHandle == g.axis) yellow else AXIS_COLORS[g.axis])
+            color(g.axis)
+            val mm = mmPerDp(g.pos)
+            cone(g.pos, dir, 24 * mm, 9 * mm)
         }
     }
+
+    /** lines()'s client-side vertices, kept between frames (grown as needed). GL thread. */
+    private var lineBuffer: FloatBuffer = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder()).asFloatBuffer()
 
     private fun upload(data: FloatArray): Int {
         val buf: FloatBuffer = ByteBuffer.allocateDirect(data.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().put(data)
@@ -1003,7 +1211,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
         return id
     }
 
-    private fun buildProgram(vertex: String = VERTEX, fragment: String = FRAGMENT): Int {
+    /** The app's own shader (VERTEX, FRAGMENT). */
+    private fun buildProgram(): Int {
         fun shader(type: Int, src: String): Int = glCreateShader(type).also {
             glShaderSource(it, src)
             glCompileShader(it)
@@ -1011,9 +1220,11 @@ class ModelRenderer : GLSurfaceView.Renderer {
             check(ok[0] != 0) { glGetShaderInfoLog(it) }
         }
         val p = glCreateProgram()
-        glAttachShader(p, shader(GL_VERTEX_SHADER, vertex))
-        glAttachShader(p, shader(GL_FRAGMENT_SHADER, fragment))
+        glAttachShader(p, shader(GL_VERTEX_SHADER, VERTEX))
+        glAttachShader(p, shader(GL_FRAGMENT_SHADER, FRAGMENT))
         glLinkProgram(p)
+        val ok = IntArray(1).also { glGetProgramiv(p, GL_LINK_STATUS, it, 0) }
+        check(ok[0] != 0) { glGetProgramInfoLog(p) }
         return p
     }
 
@@ -1021,45 +1232,14 @@ class ModelRenderer : GLSurfaceView.Renderer {
         const val FOV_Y = 40f
         /** GPU time a moving preview frame aims to stay under: 60 frames a second with room for the rest. */
         private const val FRAME_MS = 12f
-        /** Orca's printbed shader for a third-party texture (non_svg_color, opaque background off): the texture as is. */
-        private const val TEXTURE_VERTEX = """#version 300 es
-layout(location = 0) in vec3 aPos;
-layout(location = 1) in vec2 aUv;
-uniform mat4 uMvp;
-out vec2 vUv;
-void main() { vUv = aUv; gl_Position = uMvp * vec4(aPos, 1.0); }
-"""
-        private const val TEXTURE_FRAGMENT = """#version 300 es
-precision mediump float;
-uniform sampler2D uTex;
-in vec2 vUv;
-out vec4 color;
-void main() { color = texture(uTex, vUv); }
-"""
+        /** Vertex attribute slot of texture coordinates (Orca's v_tex_coord, as Native.shaderProgram binds it). */
+        private const val ATTR_TEX = 2
+        /** Selection: light orange, not green/blue, so it does not read as a gizmo axis. */
+        private val SELECTED = floatArrayOf(1.0f, 0.78f, 0.45f)
+        /** GLGizmoCut3D's UPPER_PART_COLOR and LOWER_PART_COLOR. */
+        private val CUT_UPPER = floatArrayOf(0f, 1f, 1f)
+        private val CUT_LOWER = floatArrayOf(1f, 0f, 1f)
         val AXIS_COLORS = arrayOf(floatArrayOf(0.85f, 0.15f, 0.15f), floatArrayOf(0.15f, 0.7f, 0.2f), floatArrayOf(0.15f, 0.35f, 0.9f))
-
-        /** Unit arrow along +Z: 8-sided shaft (0..0.78) and cone head (0.78..1); x,y,z,nx,ny,nz per vertex. */
-        fun arrowMesh(): FloatArray {
-            val out = ArrayList<Float>()
-            val sides = 8
-            val shaft = 0.025f
-            val head = 0.07f
-            val neck = 0.78f
-            fun v(x: Float, y: Float, z: Float, nx: Float, ny: Float, nz: Float) { out += listOf(x, y, z, nx, ny, nz) }
-            for (i in 0 until sides) {
-                val a0 = 2 * Math.PI * i / sides
-                val a1 = 2 * Math.PI * (i + 1) / sides
-                val c0 = cos(a0).toFloat(); val s0 = sin(a0).toFloat()
-                val c1 = cos(a1).toFloat(); val s1 = sin(a1).toFloat()
-                // Shaft side quad.
-                v(shaft * c0, shaft * s0, 0f, c0, s0, 0f); v(shaft * c1, shaft * s1, 0f, c1, s1, 0f); v(shaft * c1, shaft * s1, neck, c1, s1, 0f)
-                v(shaft * c0, shaft * s0, 0f, c0, s0, 0f); v(shaft * c1, shaft * s1, neck, c1, s1, 0f); v(shaft * c0, shaft * s0, neck, c0, s0, 0f)
-                // Cone side and its base disc.
-                v(head * c0, head * s0, neck, c0, s0, 0.4f); v(head * c1, head * s1, neck, c1, s1, 0.4f); v(0f, 0f, 1f, (c0 + c1) / 2, (s0 + s1) / 2, 0.4f)
-                v(0f, 0f, neck, 0f, 0f, -1f); v(head * c1, head * s1, neck, 0f, 0f, -1f); v(head * c0, head * s0, neck, 0f, 0f, -1f)
-            }
-            return out.toFloatArray()
-        }
 
         /** Model matrix placing the unit cube (centred, side 1) at [c], [along] mm along unit [d] and [across] mm wide. */
         fun frame(c: FloatArray, d: FloatArray, along: Float, across: Float): FloatArray {
@@ -1071,40 +1251,6 @@ void main() { color = texture(uTex, vUv); }
             val e2 = cross(d, e1)
             return floatArrayOf(e1[0] * across, e1[1] * across, e1[2] * across, 0f, e2[0] * across, e2[1] * across, e2[2] * across, 0f,
                 d[0] * along, d[1] * along, d[2] * along, 0f, c[0], c[1], c[2], 1f)
-        }
-
-        /** Unit cube centred on the origin, x,y,z,nx,ny,nz per vertex. */
-        fun cubeMesh(): FloatArray {
-            val out = ArrayList<Float>()
-            for (axis in 0..2) for (sign in listOf(-1f, 1f)) {
-                val n = FloatArray(3).also { it[axis] = sign }
-                val u = (axis + 1) % 3
-                val v = (axis + 2) % 3
-                val corners = listOf(-1f to -1f, 1f to -1f, 1f to 1f, -1f to 1f).map { (a, b) ->
-                    FloatArray(3).also { it[axis] = 0.5f * sign; it[u] = 0.5f * a; it[v] = 0.5f * b }
-                }
-                for (i in listOf(0, 1, 2, 0, 2, 3)) out += corners[i].toList() + n.toList()
-            }
-            return out.toFloatArray()
-        }
-
-        /** Unit-radius ring around +Z (a thin torus), x,y,z,nx,ny,nz per vertex. */
-        fun ringMesh(): FloatArray {
-            val out = ArrayList<Float>()
-            val tube = 0.02f
-            val seg = 64
-            val sides = 6
-            fun p(i: Int, j: Int): List<Float> {
-                val a = 2 * Math.PI * i / seg
-                val b = 2 * Math.PI * j / sides
-                val nx = (cos(b) * cos(a)).toFloat(); val ny = (cos(b) * sin(a)).toFloat(); val nz = sin(b).toFloat()
-                return listOf(cos(a).toFloat() + tube * nx, sin(a).toFloat() + tube * ny, tube * nz, nx, ny, nz)
-            }
-            for (i in 0 until seg) for (j in 0 until sides) {
-                out += p(i, j) + p(i + 1, j) + p(i + 1, j + 1)
-                out += p(i, j) + p(i + 1, j + 1) + p(i, j + 1)
-            }
-            return out.toFloatArray()
         }
 
         /** The excluded area's triangles ([area]: x,y from the bed's corner) laid on plate [b], just above the bed. */
@@ -1131,6 +1277,7 @@ void main() { color = texture(uTex, vUv); }
             val t = if (len2 < 1e-6f) 0f else (((px - ax) * dx + (py - ay) * dy) / len2).coerceIn(0f, 1f)
             return kotlin.math.hypot(px - (ax + t * dx), py - (ay + t * dy))
         }
+        /** The app's own shader, for what has a colour per vertex (volume overlays, Mesh Boolean's highlight). */
         const val VERTEX = """#version 300 es
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNrm;
@@ -1139,36 +1286,16 @@ uniform mat4 uMvp;
 uniform mat4 uModel;
 out vec3 vN;
 out vec4 vColor;
-out highp vec3 vW; // world position, for the cut preview
-void main() { vN = mat3(uModel) * aNrm; vColor = aColor; vW = (uModel * vec4(aPos, 1.0)).xyz; gl_Position = uMvp * vec4(aPos, 1.0); }
+void main() { vN = mat3(uModel) * aNrm; vColor = aColor; gl_Position = uMvp * vec4(aPos, 1.0); }
 """
         const val FRAGMENT = """#version 300 es
 precision mediump float;
 in vec3 vN;
 in vec4 vColor;
-in highp vec3 vW;
-uniform highp vec4 uClip; // cut plane: normal, offset
-uniform float uClipOn;
-uniform vec2 uKeep;       // upper, lower half kept
-uniform vec3 uColor;
-uniform float uLit;
-uniform float uUseAttr; // 1: per-vertex RGBA (volume overlays), 0: uColor, opaque
-uniform float uAlpha;   // extra opacity for uColor (the cut plane)
-uniform highp vec3 uVolMin; // object's printable volume (world)
-uniform highp vec3 uVolMax;
-uniform float uVolOn;
 out vec4 outColor;
 void main() {
     float d = abs(dot(normalize(vN), normalize(vec3(0.3, 0.5, 1.0))));
-    vec4 c = mix(vec4(uColor, uAlpha), vColor, uUseAttr);
-    if (uClipOn > 0.5) {
-        bool upper = dot(uClip.xyz, vW) >= uClip.w;
-        vec3 side = upper ? c.rgb : vec3(0.35, 0.6, 0.95);
-        c.rgb = (upper ? uKeep.x : uKeep.y) > 0.5 ? side : vec3(0.78);
-    }
-    // 0.01 mm slack, so faces lying on the bed or a plate edge do not flicker.
-    if (uVolOn > 0.5 && (any(lessThan(vW, uVolMin - 0.01)) || any(greaterThan(vW, uVolMax + 0.01)))) c.rgb = mix(c.rgb, vec3(0.0), 0.3333);
-    outColor = vec4(c.rgb * mix(1.0, 0.35 + 0.65 * d, uLit), c.a);
+    outColor = vec4(vColor.rgb * (0.35 + 0.65 * d), vColor.a);
 }
 """
     }
@@ -1176,3 +1303,11 @@ void main() {
 
 /** The scale gizmo's uniform (corner) handle, after the X, Y, Z handles 0..2. */
 const val UNIFORM = 3
+/** The cut gizmo's handles: the stalk and sphere (slide the plane along its normal), the cones turning it about its X and Y axes. */
+const val CUT_MOVE = 0
+const val CUT_ROTATE_X = 1
+const val CUT_ROTATE_Y = 2
+/** Dovetail only: turn the plane about its normal, slide it along its own X or Y. */
+const val CUT_ROTATE_Z = 3
+const val CUT_MOVE_X = 4
+const val CUT_MOVE_Y = 5

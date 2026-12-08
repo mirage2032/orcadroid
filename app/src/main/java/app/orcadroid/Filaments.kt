@@ -1,5 +1,7 @@
 package app.orcadroid
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -60,15 +62,16 @@ fun ColourDialog(initial: String, onDismiss: () -> Unit, onPick: (String) -> Uni
     val valid = Regex("#[0-9A-Fa-f]{6}").matches(hex.trim())
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Filament colour") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (p in ORCA_PALETTE) Box(Modifier.size(36.dp).background(hexColour(p), CircleShape)
+            // Scrolls: in landscape the palette alone can fill the dialog's height and squash the hex field to nothing.
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (p in ORCA_PALETTE) Box(Modifier.size(28.dp).background(hexColour(p), CircleShape)
                         .border(if (p.equals(hex.trim(), true)) 3.dp else 1.dp, if (p.equals(hex.trim(), true)) MaterialTheme.colorScheme.primary else Color(0x55000000), CircleShape)
                         .clickable { hex = p })
                 }
                 OutlinedTextField(hex, { hex = it }, label = { Text("Hex (#RRGGBB)") }, singleLine = true, isError = !valid)
             }
         },
-        confirmButton = { TextButton(enabled = valid, onClick = { onDismiss(); onPick(hex.trim().uppercase()) }) { Text("OK") } },
+        confirmButton = { TextButton(enabled = valid, onClick = { onPick(hex.trim().uppercase()); onDismiss() }) { Text("OK") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
 }

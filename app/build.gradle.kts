@@ -7,6 +7,34 @@ plugins {
 }
 
 /**
+ * Orca's GLSL 1.40 shaders (resources/shaders/140), turned into GLSL ES 3.00 as resources/shaders/ES, where Orca's
+ * GLShadersManager looks for them when built with SLIC3R_OPENGL_ES (Orca ships no ES set): the version line becomes
+ * "300 es" with default precisions, and the desktop-only GL_ARB extensions go (their #ifdef fallbacks stay).
+ * shortcut: shaders with a geometry stage (dashed_thick_lines) cannot run on ES and are left out.
+ */
+abstract class OrcaShaders : DefaultTask() {
+    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val shaders: DirectoryProperty
+    @get:OutputDirectory abstract val output: DirectoryProperty
+
+    @TaskAction fun convert() {
+        val out = output.get().asFile.also { it.deleteRecursively(); it.mkdirs() }
+        val all = shaders.get().asFile.listFiles()!!
+        val geometry = all.filter { it.extension == "gs" }.map { it.nameWithoutExtension }.toSet()
+        all.filter { (it.extension == "vs" || it.extension == "fs") && it.nameWithoutExtension !in geometry }.forEach { f ->
+            val es = f.readLines().filterNot { it.startsWith("#extension GL_ARB") }.joinToString("\n") {
+                if (it.startsWith("#version")) "#version 300 es\nprecision highp float;\nprecision highp int;" else it
+            }
+            out.resolve(f.name).writeText(es + "\n")
+        }
+    }
+}
+
+val orcaShaders = tasks.register<OrcaShaders>("orcaShaders") {
+    shaders.set(rootProject.layout.projectDirectory.dir("native/OrcaSlicer/resources/shaders/140"))
+    output.set(layout.buildDirectory.dir("generated/orcaShaders"))
+}
+
+/**
  * Orca's settings layout and Preview menus, read from its sources by tools/extract_tabs.py into assets/tabs.json on every
  * build: an Orca upgrade brings its new settings, groups, icons and colour schemes without editing the app.
  */
@@ -36,14 +64,17 @@ abstract class ProfilesZip : DefaultTask() {
     @get:InputFile @get:PathSensitive(PathSensitivity.RELATIVE) abstract val tabs: RegularFileProperty
     /** The app's Kotlin sources: every quoted name there that is an Orca icon gets bundled (no list to keep up). */
     @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val code: DirectoryProperty
+    /** OrcaShaders' output, packed as shaders/ES. */
+    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val shaders: DirectoryProperty
     @get:OutputDirectory abstract val output: DirectoryProperty
 
     @TaskAction fun pack() {
         val root = profiles.get().asFile
         val out = output.get().asFile.also { it.deleteRecursively(); it.mkdirs() }
         ZipOutputStream(out.resolve("profiles.zip").outputStream().buffered()).use { zip ->
-            // The JSON, and the plate textures the printer models name ("bed_texture", drawn on the plate as Orca does).
-            val textureRef = Regex("\"bed_texture\"\\s*:\\s*\"([^\"]+)\"")
+            // The JSON, and the files the printer models name: the plate texture ("bed_texture") and the bed model under
+            // the plate ("bed_model"), drawn as Orca does.
+            val textureRef = Regex("\"bed_(?:texture|model)\"\\s*:\\s*\"([^\"]+)\"")
             val textures = root.listFiles()!!.filter { it.isDirectory }.flatMap { vendor ->
                 vendor.walkTopDown().filter { it.isFile && it.extension == "json" }
                     .flatMap { j -> textureRef.findAll(j.readText()).map { vendor.resolve(it.groupValues[1]) } }
@@ -57,6 +88,11 @@ abstract class ProfilesZip : DefaultTask() {
             val calibRoot = calib.get().asFile
             calibRoot.walkTopDown().filter { it.isFile && it.extension != "py" }.sorted().forEach { f ->
                 zip.putNextEntry(ZipEntry("calib/" + f.relativeTo(calibRoot).invariantSeparatorsPath))
+                f.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+            shaders.get().asFile.listFiles()!!.sorted().forEach { f ->
+                zip.putNextEntry(ZipEntry("shaders/ES/" + f.name))
                 f.inputStream().use { it.copyTo(zip) }
                 zip.closeEntry()
             }
@@ -104,6 +140,7 @@ val profilesZip = tasks.register<ProfilesZip>("profilesZip") {
     homeImages.set(rootProject.layout.projectDirectory.dir("native/OrcaSlicer/resources/web/homepage/img"))
     tabs.set(orcaLayout.flatMap { it.output.file("tabs.json") })
     code.set(layout.projectDirectory.dir("src/main/java"))
+    shaders.set(orcaShaders.flatMap { it.output })
 }
 
 android {
@@ -118,8 +155,8 @@ android {
         applicationId = "app.orcadroid"
         minSdk = 26
         targetSdk = 37
-        versionCode = 14
-        versionName = "0.1.13"
+        versionCode = 15
+        versionName = "0.1.14"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild {
             cmake {
@@ -162,4 +199,5 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui")
+    testImplementation("junit:junit:4.13.2")
 }
