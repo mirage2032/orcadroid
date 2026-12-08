@@ -303,7 +303,6 @@ bool has_wipe_tower(const DynamicPrintConfig &config)
 
 // The prime towers in world mm, as GLCanvas3D::reload_scene shows them: one per plate holding objects, each
 // plate index, x, y (front-left corner), width, depth, height; empty when the settings print none.
-// shortcut: by-object plates get one too (Orca only for a single printable instance there).
 JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_wipeTowers(JNIEnv *env, jclass)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -316,11 +315,17 @@ JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_wipeTowers(JNIEnv *env, 
             config.apply(g_plates[p].config);
             if (!has_wipe_tower(config))
                 continue;
+            int printable = 0;
             bool used = false;
             for (const ModelObject *mo : g_model.objects)
-                for (size_t i = 0; i < mo->instances.size() && !used; ++i)
-                    used = plate_of(bed, *mo, i) == p;
-            if (!used)
+                for (size_t i = 0; i < mo->instances.size(); ++i)
+                    if (plate_of(bed, *mo, i) == p) {
+                        used = true;
+                        printable += mo->printable && mo->instances[i]->printable;
+                    }
+            // As Orca: a plate printed by object has a tower only when it holds one printable instance.
+            const auto *seq = config.option<ConfigOptionEnum<PrintSequence>>("print_sequence");
+            if (!used || (seq != nullptr && seq->value == PrintSequence::ByObject && printable != 1))
                 continue;
             const TowerBox b = wipe_tower_box(config, p);
             const Vec2d o = plate_origin(bed, p);
