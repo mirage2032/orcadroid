@@ -772,6 +772,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
         glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
         val identity = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
 
+        // Orca's order: the bed model and axes, then the plate (grid, logo) over them, then the objects.
+        Native.prepareBed(view, proj, dark)
         // Bed grid: lines in Orca's flat shader.
         flat.use(proj); flat.model(view, identity)
         if (dark) flat.color(0.45f, 0.47f, 0.5f) else flat.color(0.55f, 0.55f, 0.6f)
