@@ -226,6 +226,7 @@ object Native {
 
     /** Whether plate [plate]'s last slice is still its G-code after the changes since (Orca's per-plate Print::apply). */
     @JvmStatic external fun plateSliced(plate: Int): Boolean
+    @JvmStatic external fun plateToolpathsKept(plate: Int): Boolean
 
     /** The model's change state: every edit makes a new one, undo and redo bring back the earlier one. */
     @JvmStatic external fun modelGeneration(): Long

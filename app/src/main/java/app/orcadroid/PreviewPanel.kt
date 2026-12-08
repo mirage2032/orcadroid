@@ -113,7 +113,7 @@ private fun PauseControls(here: Tick?, enabled: Boolean, onChange: (Int) -> Unit
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (here == null) SmallButton("Add pause", Modifier.fillMaxWidth(), enabled) { onChange(1) }
         else SmallButton("Delete ${TICK_NAMES.getOrElse(here.type) { "G-code" }.lowercase()}", Modifier.fillMaxWidth(), enabled) { onChange(-1) }
-        Note("Insert a pause command at the beginning of this layer. The plate is sliced again to apply it.")
+        Note("Insert a pause command at the beginning of this layer. Slice the plate again to apply it.")
         if (pauseGcode.isBlank()) Note("This printer's Pause G-code (Printer settings › Machine G-code) is empty: the printer will not stop.", error = true)
     }
 }
@@ -145,7 +145,7 @@ private fun CustomGcodeControls(z: Float, here: Tick?, enabled: Boolean, templat
             SmallButton(if (here == null) "Add custom G-code" else "Save", Modifier.weight(1f), enabled && text.isNotBlank() && text != saved) { onSave(text) }
             if (here != null) SmallButton("Delete", Modifier.weight(1f), enabled) { onSave("") }
         }
-        Note("Inserted at the beginning of this layer. The plate is sliced again to apply it.")
+        Note("Inserted at the beginning of this layer. Slice the plate again to apply it.")
         if (here == null && template) SmallButton("Add custom template", Modifier.fillMaxWidth(), enabled) { onTemplate(3) }
     }
 }
@@ -162,7 +162,7 @@ private fun FilamentControls(here: Tick?, colours: List<String>, canChange: Bool
             Note("Orca changes filament by layer only when everything on the plate prints with one filament, and not in spiral vase mode.", error = true)
             return@Column
         }
-        Note("Change filament at the beginning of this layer. The plate is sliced again to apply it.")
+        Note("Change filament at the beginning of this layer. Slice the plate again to apply it.")
         androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             colours.forEachIndexed { i, c -> FilamentButton(i + 1, c, enabled) { onChange(2, i + 1) } }
         }
