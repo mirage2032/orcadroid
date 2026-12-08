@@ -1,6 +1,5 @@
 package app.orcadroid
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -101,7 +100,9 @@ fun CalibrationDialog(onDismiss: () -> Unit, onFlow: (type: Int, pattern: Int) -
                     Chips(listOf("PA Tower", "PA Line", "PA Pattern"), paMethod) { paMethod = it; resetPa() }
                     Chips(listOf("DDE", "Bowden"), if (bowden) 1 else 0) { bowden = it == 1; resetPa() }
                 }
-                if (test == Calibration.TEMPERATURE) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                // Wrapped like the tests above: scrolling sideways hid the later materials (PCTG, TPU, PA-CF…).
+                @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                if (test == Calibration.TEMPERATURE) androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     tempPresets.forEach { (name, range) ->
                         FilterChip(selected = start == range.first.toDouble().toString() && end == range.second.toDouble().toString(),
                             onClick = { start = range.first.toDouble().toString(); end = range.second.toDouble().toString() }, label = { Text(name) })
@@ -197,7 +198,8 @@ fun CalibrationDialog(onDismiss: () -> Unit, onFlow: (type: Int, pattern: Int) -
 
 @Composable
 private fun Chips(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         labels.forEachIndexed { i, l -> FilterChip(selected = selected == i, onClick = { onSelect(i) }, label = { Text(l) }) }
     }
 }
