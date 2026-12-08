@@ -101,7 +101,7 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
 
     init {
         setEGLContextClientVersion(3)
-        setEGLConfigChooser(8, 8, 8, 8, 16, 0)
+        setEGLConfigChooser(8, 8, 8, 8, 24, 0) // 24-bit depth as Orca's canvas: 16 bits fight over the 0.45 mm between a bed model and the grid
         preserveEGLContextOnPause = true // keep meshes on the GPU across app switches where the driver allows
         setRenderer(renderer)
         renderMode = RENDERMODE_WHEN_DIRTY
