@@ -842,6 +842,9 @@ class MainActivity : ComponentActivity() {
                     if (slicedPlates.size > 1) DropdownMenuItem(text = { Text("Save all sliced plates…") }, enabled = !busy,
                         onClick = { open = false; saveAllFiles() })
                     DropdownMenuItem(text = { Text("Plate settings…") }, onClick = { open = false; plateSettingsOpen = true })
+                    DropdownMenuItem(text = { Text("Duplicate Current Plate") }, enabled = !busy && scene.objectCount > 0, onClick = {
+                        open = false; runCatching { scene.duplicatePlate(scene.currentPlate) }.onFailure { status = it.message.orEmpty() }
+                    })
                     if (scene.plateCount > 1) DropdownMenuItem(text = { Text("Remove the selected plate") },
                         onClick = { open = false; deletePlate(scene.currentPlate) })
                 }

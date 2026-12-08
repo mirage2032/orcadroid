@@ -612,6 +612,11 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         revision++
     }
 
+    fun duplicatePlate(plate: Int) {
+        Native.duplicatePlate(plate)
+        reload()
+    }
+
     fun deletePlate(plate: Int) {
         Native.deletePlate(plate)
         reload()

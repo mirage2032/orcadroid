@@ -6,12 +6,25 @@ extern "C" {
 
 std::vector<Plate> g_plates(1);
 int plate_count() { return int(g_plates.size()); }
-std::vector<std::optional<Vec2d>> tower_positions()
+std::vector<Plate> plate_states()
 {
-    std::vector<std::optional<Vec2d>> out;
+    std::vector<Plate> out;
     for (const Plate &p : g_plates)
-        out.push_back(p.tower);
+        out.push_back({p.config, p.name, p.tower, nullptr, nullptr, {}});
     return out;
+}
+
+void restore_plates(std::vector<Plate> &&plates)
+{
+    if (plates.size() == g_plates.size()) {
+        // Same plates: only the towers are undo steps (plate settings are not, as Orca's), the slices stay for Print::apply.
+        for (size_t p = 0; p < plates.size(); ++p)
+            g_plates[p].tower = plates[p].tower;
+        return;
+    }
+    // A plate added, duplicated or deleted since: the plates as they were, sliced again when asked.
+    g_plates = std::move(plates);
+    g_current_plate = std::min(g_current_plate, plate_count() - 1);
 }
 // The slicing data of every plate is dropped (another model, or a new project).
 void drop_slices()
@@ -118,6 +131,38 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_addPlate(JNIEnv *, jclass)
     set_plate_count(plate_count() + 1);
     g_current_plate = plate_count() - 1;
     touch_model();
+}
+
+// Orca's Edit > Duplicate Current Plate (PartPlateList::duplicate_plate): a new last plate with a copy of every object on
+// [plate], at the same place on it. shortcut: copies only the instances on the plate (Orca copies the whole object and
+// shifts all its instances, so copies of instances on other plates land beside them); one undo step (Orca takes none).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_duplicatePlate(JNIEnv *env, jclass, jint plate)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (plate < 0 || plate >= plate_count())
+        return throw_java(env, "Cannot duplicate this plate");
+    push_undo();
+    set_plate_count(plate_count() + 1);
+    const BoundingBoxf bed = bed_box();
+    const int to = plate_count() - 1;
+    const Vec2d d = plate_origin(bed, to) - plate_origin(bed, plate);
+    const size_t n = g_model.objects.size();
+    for (size_t o = 0; o < n; ++o) {
+        ModelObject *mo = g_model.objects[o];
+        std::vector<size_t> on;
+        for (size_t i = 0; i < mo->instances.size(); ++i)
+            if (plate_of(bed, *mo, i) == plate)
+                on.push_back(i);
+        if (on.empty())
+            continue;
+        ModelObject *copy = g_model.add_object(*mo);
+        for (size_t i = copy->instances.size(); i-- > 0;)
+            if (std::find(on.begin(), on.end(), i) == on.end())
+                copy->delete_instance(i);
+        for (ModelInstance *mi : copy->instances)
+            mi->set_offset(mi->get_offset() + Vec3d(d.x(), d.y(), 0.));
+        copy->invalidate_bounding_box();
+    }
 }
 
 // Orca's "Delete plate": removes the plate with its objects; later plates move up. The last plate cannot go.

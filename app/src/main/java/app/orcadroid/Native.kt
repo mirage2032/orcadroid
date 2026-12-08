@@ -251,6 +251,9 @@ object Native {
 
     @JvmStatic external fun addPlate()
 
+    /** Orca's Duplicate Current Plate: a new last plate with copies of [plate]'s objects. One undo step. */
+    @JvmStatic external fun duplicatePlate(plate: Int)
+
     /** Deletes the plate and its objects; throws for the last plate. */
     @JvmStatic external fun deletePlate(plate: Int)
 

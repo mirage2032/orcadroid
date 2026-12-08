@@ -27,7 +27,7 @@ void push_undo()
 {
     if (g_batch)
         return;
-    g_undo.push_back({g_model, tower_positions(), g_generation});
+    g_undo.push_back({g_model, plate_states(), g_generation});
     touch_model();
     if (g_undo.size() > UNDO_LIMIT)
         g_undo.pop_front();
@@ -446,12 +446,10 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_undo(JNIEnv *, jclass, jboo
     auto &to = redo ? g_undo : g_redo;
     if (from.empty())
         return JNI_FALSE;
-    to.push_back({std::move(g_model), tower_positions(), g_generation});
+    to.push_back({std::move(g_model), plate_states(), g_generation});
     g_model = std::move(from.back().model);
     g_generation = from.back().generation;
-    const auto &towers = from.back().towers;
-    for (size_t p = 0; p < g_plates.size(); ++p)
-        g_plates[p].tower = p < towers.size() ? towers[p] : std::nullopt;
+    restore_plates(std::move(from.back().plates));
     from.pop_back();
     return JNI_TRUE;
 }

@@ -68,13 +68,10 @@ extern Slic3r::PresetBundle *g_toggle_bundle; // config_toggles.cpp
 // ---- state (orcajni.cpp) ----
 extern std::mutex g_mutex;
 extern Model g_model;
-// An undo step: the model and the prime towers' places (Orca's stack records "Move wipe tower" too).
-struct Snapshot { Model model; std::vector<std::optional<Vec2d>> towers; long generation; };
 // The model's change state, as Orca's ProjectDirtyStateManager reads it from the undo stack: every edit takes a new
 // one, undo and redo bring the snapshot's back, so a project undone to where it was saved is clean again.
 extern long g_generation;
 void touch_model(); // a change outside the undo stack (plate count, plate settings, a calibration project)
-extern std::deque<Snapshot> g_undo, g_redo;
 extern Calib_Params g_calib;
 extern bool g_batch;
 extern std::mutex g_progress_mutex;
@@ -99,13 +96,18 @@ struct Plate {
     std::shared_ptr<GCodeProcessorResult> result;
     std::vector<std::string> result_colours;
 };
+// An undo step: the model and the plates (their count, settings and prime towers' places; Orca's stack records "Move
+// wipe tower" too), without their slices.
+struct Snapshot { Model model; std::vector<Plate> plates; long generation; };
+extern std::deque<Snapshot> g_undo, g_redo;
 // The prime tower's place and size on a plate (plate-local mm).
 struct TowerBox { double x = 0., y = 0., w = 0., d = 0., h = 0.; };
 // Defined inside the files' extern "C" blocks, so C linkage.
 extern "C" {
 // ---- plates.cpp
 extern std::vector<Plate> g_plates;
-std::vector<std::optional<Vec2d>> tower_positions(); // for the undo snapshots
+std::vector<Plate> plate_states(); // for the undo snapshots: the plates without their slices
+void restore_plates(std::vector<Plate> &&plates); // undo/redo: the snapshot's plates (g_mutex held)
 void drop_slices(); // every plate's slicing data, for another model or a new project
 void set_plate_count(int count);
 TowerBox wipe_tower_box(const DynamicPrintConfig &config, int plate);
