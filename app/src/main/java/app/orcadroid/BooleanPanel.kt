@@ -51,7 +51,9 @@ fun BooleanPanel(scene: Scene) {
     var error by remember { mutableStateOf<String?>(null) }
     // Show the two picked parts on the model while choosing; cleared when the tool closes.
     LaunchedEffect(obj, src, tool, volumes.size) {
+        // Cleared once a boolean leaves one part: the highlight is a copy of the old meshes and kept the deleted tool drawn.
         if (volumes.size >= 2) scene.highlightVolumes(obj, intArrayOf(src, tool), SRC_COLOR + TOOL_COLOR)
+        else scene.highlightVolumes(-1, IntArray(0), FloatArray(0))
     }
     DisposableEffect(Unit) { onDispose { scene.highlightVolumes(-1, IntArray(0), FloatArray(0)) } }
     Column(Modifier.fillMaxWidth()) { // inside the floating tool card, which has the frame and title
