@@ -119,6 +119,11 @@ class MainActivity : ComponentActivity() {
      * on one plate leaves the others sliced. Send and Save check again before using a file.
      */
     private var validPlates by mutableStateOf(emptySet<Int>())
+    /**
+     * Plates whose G-code is out of date but whose toolpaths still hold (Native.plateToolpathsKept): a pause or filament
+     * change since the slice. Preview keeps showing them with the new marks, as Orca's, until the plate is sliced again.
+     */
+    private var keptPlates by mutableStateOf(emptySet<Int>())
     /** Orca's preview-only mode after Open G-code: plate 1 shows the file's moves, until objects or a new project come. */
     private var gcodeOnly by mutableStateOf(false)
     private val plateSliced get() = scene.currentPlate in validPlates || (gcodeOnly && scene.currentPlate == 0)
@@ -137,6 +142,7 @@ class MainActivity : ComponentActivity() {
         gcodeNames.clear()
         names.forEach { (k, v) -> if (k < p) gcodeNames[k] = v else if (k > p) gcodeNames[k - 1] = v }
         validPlates = validPlates.filter { it != p }.map { if (it > p) it - 1 else it }.toSet()
+        keptPlates = keptPlates.filter { it != p }.map { if (it > p) it - 1 else it }.toSet()
     }
     private var modelName = "plate"
     private var sendDialog by mutableStateOf(false)
@@ -291,7 +297,7 @@ class MainActivity : ComponentActivity() {
 
     /** A project just opened or saved has nothing to restore, and no unsaved changes. */
     private fun newProject() {
-        Native.newProject(); modelName = "plate"; gcodeOnly = false; validPlates = emptySet()
+        Native.newProject(); modelName = "plate"; gcodeOnly = false; validPlates = emptySet(); keptPlates = emptySet()
         scene.clearMeasure(); scene.reload(); projectOpened()
     }
 
@@ -1209,7 +1215,7 @@ class MainActivity : ComponentActivity() {
                     // A failed slice is an error notice that stays until closed, as Orca's slicing error.
                     result.exceptionOrNull()?.message?.takeIf { it != Native.CANCELED && !(plates.size > 1 && it == Native.NOTHING_TO_SLICE) }
                         ?.let { notices = notices + Notice(Notice.Level.ERROR, it.trim(), Native.sliceErrorObject(), if (plates.size > 1) p else -1) }
-                    if (result.isSuccess) validPlates = validPlates + p
+                    if (result.isSuccess) { validPlates = validPlates + p; keptPlates = keptPlates - p }
                     else if (result.exceptionOrNull()?.message == Native.CANCELED) break
                     else if (plates.size > 1 && result.exceptionOrNull()?.message == Native.NOTHING_TO_SLICE) empty++ // Orca skips empty plates
                     else failed += "plate ${p + 1}: ${result.exceptionOrNull()?.message}"
@@ -1541,17 +1547,22 @@ class MainActivity : ComponentActivity() {
             }) { Text("Yes") } },
             dismissButton = { TextButton(onClick = { restoreQuestion = false; backupFile.delete() }) { Text("No") } })
         val wide = LocalConfiguration.current.screenWidthDp >= 600
-        val previewing = tab == TAB_PREVIEW && plateSliced
+        val shown = plateSliced || scene.currentPlate in keptPlates
+        val previewing = tab == TAB_PREVIEW && shown
         // A plate sliced earlier shows its own result again (the preview holds one at a time).
-        androidx.compose.runtime.LaunchedEffect(scene.currentPlate, plateSliced) { if (plateSliced) Native.showPlateResult(scene.currentPlate) }
+        androidx.compose.runtime.LaunchedEffect(scene.currentPlate, shown) { if (shown) Native.showPlateResult(scene.currentPlate) }
         // Orca's per-plate Print::apply after changes: which plates' slices still hold, once edits settle (a drag is
         // many revisions; the check copies the model).
         androidx.compose.runtime.LaunchedEffect(scene.revision, settingsRevision, filaments, scene.plateCount, busy) {
             if (gcodeOnly && scene.objectCount > 0) gcodeOnly = false // objects added: the G-code is no longer the plate's
-            if (busy || validPlates.isEmpty()) return@LaunchedEffect
+            if (busy || validPlates.isEmpty() && keptPlates.isEmpty()) return@LaunchedEffect
             kotlinx.coroutines.delay(300)
-            val plates = validPlates
-            validPlates = withContext(Dispatchers.Default) { plates.filter { Native.plateSliced(it) }.toSet() }
+            val plates = validPlates + keptPlates
+            val (valid, kept) = withContext(Dispatchers.Default) {
+                val valid = plates.filter { Native.plateSliced(it) }.toSet()
+                valid to (plates - valid).filter { Native.plateToolpathsKept(it) }.toSet()
+            }
+            validPlates = valid; keptPlates = kept
         }
         // Objects in their filament's colour (shortcut: a part on another filament is drawn in its object's colour).
         // The prime tower follows the objects (its height), the filaments, the plate and the settings.
@@ -1611,7 +1622,7 @@ class MainActivity : ComponentActivity() {
             }
             Box(Modifier.fillMaxSize()) {
                 viewport()
-                if (tab == TAB_PREVIEW) PreviewOverlay(!previewing, onTicksChanged = { scene.changed(); slice() }, onCardHeight = { previewCardH = it }) { action ->
+                if (tab == TAB_PREVIEW) PreviewOverlay(!previewing, onTicksChanged = { scene.changed() }, onCardHeight = { previewCardH = it }) { action ->
                     view.queueEvent { action(); view.requestRender() } }
                 if (tab == TAB_PREPARE && (scene.objectCount > 0 || scene.undoSteps.first > 0)) PlateBar()
                 emptyMenuAt?.let { at ->

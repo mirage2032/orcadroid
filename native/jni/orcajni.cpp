@@ -1,6 +1,7 @@
 // JNI bridge: app.orcadroid.Native <-> libslic3r. The core: model, undo, files, slicing, object edits.
 // Plates (plates.cpp), arrange and orient (arrange.cpp), presets (presets.cpp), the editing tools (tools.cpp) and
 // calibration (calib.cpp) are next to it.
+#include <functional>
 #include "orcajni.hpp"
 #include "slic3r/Utils/ASCIIFolding.hpp"
 #include "libslic3r/Tesselate.hpp"
@@ -835,22 +836,39 @@ static DynamicPrintConfig apply_plate(Print &print, int plate)
 // Whether [plate]'s kept slice is still its G-code: the current model and settings applied to its Print, as Orca's
 // background process does after each change, leave the G-code export done. Orca keeps other plates' slices this way
 // when one plate changes.
-JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_plateSliced(JNIEnv *, jclass, jint plate)
+// [done] on the plate's kept Print after Print::apply of the current model and settings; false while it is being sliced.
+static bool plate_check(int plate, const std::function<bool(const Print &)> &done)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (plate < 0 || plate >= plate_count() || !g_plates[plate].print || !g_plates[plate].result)
-        return JNI_FALSE;
+        return false;
     Print &print = *g_plates[plate].print;
     if (g_slicing == &print)
-        return JNI_FALSE; // being sliced
-    bool done = false;
+        return false; // being sliced
+    bool ok = false;
     try {
         apply_plate(print, plate);
-        done = print.is_step_done(psGCodeExport);
+        ok = done(print);
     } catch (const std::exception &) {
     }
     g_model.curr_plate_index = g_current_plate;
-    return done;
+    return ok;
+}
+
+JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_plateSliced(JNIEnv *, jclass, jint plate)
+{
+    return plate_check(plate, [](const Print &print) { return print.is_step_done(psGCodeExport); });
+}
+
+// The plate's toolpaths still hold, only its G-code is to be written again: as after a pause or filament change on the
+// layer slider, which invalidate the export (and the wipe tower, Print::apply), not the layers. Orca's preview keeps
+// showing them until the plate is sliced again (Preview::on_tick_changed only reloads it).
+JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_plateToolpathsKept(JNIEnv *, jclass, jint plate)
+{
+    return plate_check(plate, [](const Print &print) {
+        return print.is_step_done(posSlice) && print.is_step_done(posPerimeters) && print.is_step_done(posInfill) &&
+               print.is_step_done(posSupportMaterial) && print.is_step_done(psSkirtBrim);
+    });
 }
 
 JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_slice(JNIEnv *env, jclass, jstring outPath, jstring nameBase)
