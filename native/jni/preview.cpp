@@ -157,7 +157,8 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewSurfaceCreated(JNIEnv *,
 }
 
 // Draws the toolpaths with the app camera's column-major view and projection matrices. GL thread.
-JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewRender(JNIEnv *env, jclass, jfloatArray view, jfloatArray projection)
+// [moving]: the camera is moving, draw coarser (Viewer::set_segment_budget, OrcaDroid's libvgcode patch).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewRender(JNIEnv *env, jclass, jfloatArray view, jfloatArray projection, jboolean moving)
 {
     std::lock_guard<std::mutex> lock(g_preview_mutex);
     try {
@@ -170,6 +171,8 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewRender(JNIEnv *env, jcla
         }
         g_pending_move = -1;
         if (g_loaded) {
+            // About this many segments while moving: a phone GPU draws them at the touch rate.
+            g_viewer->set_segment_budget(moving ? 250000 : 0);
             g_viewer->render(to_mat(env, view), to_mat(env, projection));
             if (g_viewer->has_translucent_toolpaths())
                 g_viewer->render_translucent(to_mat(env, view), to_mat(env, projection));

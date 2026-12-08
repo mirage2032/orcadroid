@@ -613,7 +613,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
         if (preview) {
             val (view, proj) = viewAndProj()
             // Print adds the plate origin back for the G-code processor (set_xy_offset): toolpaths already sit on their plate.
-            Native.previewRender(view, proj)
+            Native.previewRender(view, proj, low != null)
             glBindVertexArray(0) // libvgcode leaves its own vertex array and program bound
             glEnable(GL_DEPTH_TEST)
             if (low != null) {

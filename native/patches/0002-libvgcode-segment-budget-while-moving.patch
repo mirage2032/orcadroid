@@ -1,0 +1,147 @@
+diff --git a/src/libvgcode/include/Viewer.hpp b/src/libvgcode/include/Viewer.hpp
+index 7343f75a..37374cad 100644
+--- a/src/libvgcode/include/Viewer.hpp
++++ b/src/libvgcode/include/Viewer.hpp
+@@ -90,6 +90,12 @@ public:
+     //
+     void set_tone(float exposure, float saturation);
+     //
++    // OrcaDroid: a coarser draw while the camera moves. With a budget, a draw of more segments joins each run of
++    // consecutive segments of a path into one straight segment, so about [max_segments] are drawn. 0, the default,
++    // draws them all. OpenGL ES only (the desktop shaders draw all).
++    //
++    void set_segment_budget(size_t max_segments);
++    //
+     // ORCA: section view. Cuts away where dot(plane, (x, y, z, 1)) < 0; { 0, 0, 0, 1 } keeps all.
+     //
+     void set_clipping_plane(const std::array<float, 4>& plane);
+diff --git a/src/libvgcode/src/ShadersES.hpp b/src/libvgcode/src/ShadersES.hpp
+index b4983ccf..9077cdca 100644
+--- a/src/libvgcode/src/ShadersES.hpp
++++ b/src/libvgcode/src/ShadersES.hpp
+@@ -54,6 +54,9 @@ static const char* Segments_Vertex_Shader_ES =
+ "out vec3 cut_color_direct;\n"
+ // ORCA: the opaque and the translucent segments are drawn in separate passes, see ViewerImpl::render_segments().
+ "uniform int first_instance;\n"
++// OrcaDroid: see Viewer::set_segment_budget()
++"uniform int segment_stride;\n"
++"uniform int last_instance;\n"
+ "flat out float alpha;\n"
+ // ORCA: the layers greyed or dimmed around the one the sliders show, see ViewerImpl::set_layer_colors().
+ "uniform ivec2 lit_layers;\n"
+@@ -91,10 +94,18 @@ static const char* Segments_Vertex_Shader_ES =
+ "}\n"
+ "void main() {\n"
+ "  int vertex_id = int(vertex_id_float);\n"
+-"  int instance = first_instance + (reverse_order ? instances_count - 1 - gl_InstanceID : gl_InstanceID);\n"
++"  int stride = max(segment_stride, 1);\n"
++"  int instance = first_instance + (reverse_order ? instances_count - 1 - gl_InstanceID : gl_InstanceID) * stride;\n"
+ "  int id_a = int(texelFetch(segment_index_tex, tex_coord_u(segment_index_tex, instance), 0).r);\n"
+ "  alpha = texelFetch(color_tex, tex_coord(color_tex, id_a), 0).a;\n"
+ "  int id_b = id_a + 1;\n"
++// OrcaDroid: a run of consecutive segments (one path, nothing hidden between) drawn as one, from its first vertex to its last
++"  if (stride > 1) {\n"
++"    int end = min(instance + stride - 1, last_instance);\n"
++"    int id_e = int(texelFetch(segment_index_tex, tex_coord_u(segment_index_tex, end), 0).r);\n"
++"    if (id_e - id_a == end - instance)\n"
++"      id_b = id_e + 1;\n"
++"  }\n"
+ "  vec3 pos_a = texelFetch(position_tex, tex_coord(position_tex, id_a), 0).xyz;\n"
+ "  vec3 pos_b = texelFetch(position_tex, tex_coord(position_tex, id_b), 0).xyz;\n"
+ "  vec3 line = pos_b - pos_a;\n"
+diff --git a/src/libvgcode/src/Viewer.cpp b/src/libvgcode/src/Viewer.cpp
+index f61cd07c..d974f84b 100644
+--- a/src/libvgcode/src/Viewer.cpp
++++ b/src/libvgcode/src/Viewer.cpp
+@@ -84,6 +84,11 @@ void Viewer::set_tone(float exposure, float saturation)
+     m_impl->set_tone(exposure, saturation);
+ }
+ 
++void Viewer::set_segment_budget(size_t max_segments)
++{
++    m_impl->set_segment_budget(max_segments);
++}
++
+ void Viewer::set_clipping_plane(const std::array<float, 4>& plane)
+ {
+     m_impl->set_clipping_plane(plane);
+diff --git a/src/libvgcode/src/ViewerImpl.cpp b/src/libvgcode/src/ViewerImpl.cpp
+index 7908fbed..632ece75 100644
+--- a/src/libvgcode/src/ViewerImpl.cpp
++++ b/src/libvgcode/src/ViewerImpl.cpp
+@@ -785,6 +785,9 @@ void ViewerImpl::SegmentsUniforms::init(unsigned int shader_id)
+     first_instance         = glGetUniformLocation(shader_id, "first_instance");
+     // ORCA: section view
+     clipping_plane         = glGetUniformLocation(shader_id, "clipping_plane");
++    // OrcaDroid: see Viewer::set_segment_budget()
++    segment_stride         = glGetUniformLocation(shader_id, "segment_stride");
++    last_instance          = glGetUniformLocation(shader_id, "last_instance");
+ }
+ 
+ void ViewerImpl::init(const std::string& opengl_context_version)
+@@ -2307,17 +2310,32 @@ void ViewerImpl::render_segments(const Mat4x4& view_matrix, const Mat4x4& projec
+ 
+     glsafe(glDisable(GL_CULL_FACE));
+ 
++#ifdef ENABLE_OPENGL_ES
++    const size_t total_segments = m_texture_data.get_enabled_segments_count();
++#else
++    const size_t total_segments = m_enabled_segments_count;
++#endif // ENABLE_OPENGL_ES
++    // OrcaDroid: see Viewer::set_segment_budget(); only where the shader reads the stride
++    const size_t stride = (m_segment_budget > 0 && uni.segment_stride != -1 && !m_rendering_shadow_casters) ?
++        std::clamp<size_t>((total_segments + m_segment_budget - 1) / m_segment_budget, 1, 4) : 1;
++    if (uni.segment_stride != -1)
++        glsafe(glUniform1i(uni.segment_stride, static_cast<int>(stride)));
++
+     // ORCA: of the count enabled segments, the last translucent_count are the translucent ones
+-    auto draw = [this, &uni, translucent](size_t count, size_t translucent_count) {
++    auto draw = [this, &uni, translucent, stride](size_t count, size_t translucent_count) {
+         const size_t first = translucent ? count - translucent_count : 0;
+         if (!m_rendering_shadow_casters)
+             count = translucent ? translucent_count : count - translucent_count;
+         if (count == 0)
+             return;
+-        glsafe(glUniform1i(uni.instances_count, static_cast<int>(count)));
++        // OrcaDroid: one instance per run of stride segments; the shader joins the run when it is one path
++        const size_t instances = (count + stride - 1) / stride;
++        if (uni.last_instance != -1)
++            glsafe(glUniform1i(uni.last_instance, static_cast<int>(first + count - 1)));
++        glsafe(glUniform1i(uni.instances_count, static_cast<int>(instances)));
+         glsafe(glUniform1i(uni.first_instance, static_cast<int>(first)));
+         if (!m_rendering_shadow_casters) {
+-            m_segment_template.render(count);
++            m_segment_template.render(instances);
+             return;
+         }
+         // ORCA: realistic view. 6 vertices per caster ribbon.
+diff --git a/src/libvgcode/src/ViewerImpl.hpp b/src/libvgcode/src/ViewerImpl.hpp
+index d9394d7e..642a466e 100644
+--- a/src/libvgcode/src/ViewerImpl.hpp
++++ b/src/libvgcode/src/ViewerImpl.hpp
+@@ -97,6 +97,7 @@ public:
+     // caller decides which of the two it varies with the realistic view setting.
+     //
+     void set_tone(float exposure, float saturation);
++    void set_segment_budget(size_t max_segments) { m_segment_budget = max_segments; }
+     // ORCA: section view, see Viewer::set_clipping_plane()
+     void set_clipping_plane(const std::array<float, 4>& plane) { m_clipping_plane = plane; }
+     void set_light_top_dir(const Vec3& direction) { m_light_top_dir = direction; }
+@@ -392,6 +393,8 @@ private:
+         int instances_count{ -1 };
+         int first_instance{ -1 };
+         int clipping_plane{ -1 };
++        int segment_stride{ -1 };
++        int last_instance{ -1 };
+ 
+         void init(unsigned int shader_id);
+     };
+@@ -578,6 +581,8 @@ private:
+     //
+     float m_exposure{ 1.0f };
+     float m_saturation{ 1.0f };
++    // OrcaDroid: see Viewer::set_segment_budget()
++    size_t m_segment_budget{ 0 };
+     // ORCA: the light the segments shader shades with, in eye space.
+     Vec3 m_light_top_dir{ -0.4574957f, 0.4574957f, 0.7624929f };
+     // ORCA: the untinted highlight of the filaments, see set_gloss()
