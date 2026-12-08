@@ -1,5 +1,6 @@
 package app.orcadroid
 
+import android.content.res.AssetManager
 import android.opengl.GLES30.*
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
@@ -16,7 +17,39 @@ import kotlin.math.sin
  * GLES 3 viewer: bed grid + flat-shaded meshes, Z-up world in millimetres.
  * Scene data is set from the UI thread; GL objects are only touched on the GL thread.
  */
-class ModelRenderer : GLSurfaceView.Renderer {
+class ModelRenderer(private val assets: AssetManager) : GLSurfaceView.Renderer {
+    /**
+     * One of Orca's shaders (assets/shaders: resources/shaders/140 made GLSL ES by the build), its uniforms set by name
+     * as GLShaderProgram::set_uniform does. Matrices as Orca's: view_model_matrix, projection_matrix, view_normal_matrix
+     * and volume_world_matrix (unused ones are skipped by GL).
+     */
+    private class OrcaShader(val id: Int) {
+        private val locations = HashMap<String, Int>()
+        private fun loc(name: String) = locations.getOrPut(name) { glGetUniformLocation(id, name) }
+        fun set(name: String, v: Boolean) = glUniform1i(loc(name), if (v) 1 else 0)
+        fun set(name: String, v: Int) = glUniform1i(loc(name), v)
+        fun set(name: String, vararg v: Float) = when (v.size) {
+            1 -> glUniform1f(loc(name), v[0]); 2 -> glUniform2fv(loc(name), 1, v, 0)
+            3 -> glUniform3fv(loc(name), 1, v, 0); else -> glUniform4fv(loc(name), 1, v, 0)
+        }
+        fun color(r: Float, g: Float, b: Float, a: Float = 1f) = glUniform4f(loc("uniform_color"), r, g, b, a)
+        fun use(projection: FloatArray) { glUseProgram(id); glUniformMatrix4fv(loc("projection_matrix"), 1, false, projection, 0) }
+        fun model(view: FloatArray, world: FloatArray) {
+            val vm = FloatArray(16).also { Matrix.multiplyMM(it, 0, view, 0, world, 0) }
+            glUniformMatrix4fv(loc("view_model_matrix"), 1, false, vm, 0)
+            glUniformMatrix4fv(loc("volume_world_matrix"), 1, false, world, 0)
+            // Normals: the inverse transpose of view_model's 3x3, as Orca computes view_normal_matrix.
+            val inv = FloatArray(16)
+            val n = if (Matrix.invertM(inv, 0, vm, 0)) FloatArray(9) { k -> inv[(k % 3) * 4 + k / 3] } else FloatArray(9) { k -> vm[(k / 3) * 4 + k % 3] }
+            glUniformMatrix3fv(loc("view_normal_matrix"), 1, false, n, 0)
+        }
+    }
+    private lateinit var gouraud: OrcaShader
+    private lateinit var gouraudLight: OrcaShader
+    private lateinit var flat: OrcaShader
+    private lateinit var printbed: OrcaShader
+    private lateinit var thumbnail: OrcaShader
+
     /** [pending]: part triangles (6 floats/vertex); [pendingOverlay]: modifiers etc., 10 floats/vertex with RGBA. */
     /** [copies]: the object's other instances, drawn but not editable here (16-float matrices). */
     private class Obj(var pending: FloatArray?, var pendingOverlay: FloatArray?, val state: FloatArray, val copies: FloatArray = FloatArray(0)) {
@@ -265,7 +298,6 @@ class ModelRenderer : GLSurfaceView.Renderer {
         set(v) { synchronized(lock) { if (v != field) { field = v; textureDirty = true } } }
     private var textureDirty = false
     private var textureId = 0
-    private var textureProgram = 0
 
     /** Preview tab: draw the sliced toolpaths (Orca's libvgcode) instead of the objects. */
     @Volatile var preview = false
@@ -349,7 +381,9 @@ class ModelRenderer : GLSurfaceView.Renderer {
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         program = buildProgram()
-        textureProgram = buildProgram(TEXTURE_VERTEX, TEXTURE_FRAGMENT)
+        fun orca(name: String) = OrcaShader(buildProgram(asset("shaders/$name.vs"), asset("shaders/$name.fs")))
+        gouraud = orca("gouraud"); gouraudLight = orca("gouraud_light"); flat = orca("flat"); printbed = orca("printbed")
+        thumbnail = orca("thumbnail")
         lowFbo = 0 // the old context's framebuffer went with it
         synchronized(lock) {
             textureId = 0
@@ -406,14 +440,10 @@ class ModelRenderer : GLSurfaceView.Renderer {
         val ids = IntArray(3)
         glGenFramebuffers(1, ids, 0); glGenRenderbuffers(2, ids, 1)
         glBindFramebuffer(GL_FRAMEBUFFER, ids[0])
-        glUseProgram(program)
-        glUniform1f(glGetUniformLocation(program, "uLit"), 1f)
-        glUniform1f(glGetUniformLocation(program, "uUseAttr"), 0f)
-        glUniform1f(glGetUniformLocation(program, "uAlpha"), 1f)
-        glUniform1f(glGetUniformLocation(program, "uClipOn"), 0f)
-        glUniform1f(glGetUniformLocation(program, "uVolOn"), 0f)
+        // Orca's thumbnail shader, lit (ban_light off), as render_thumbnail_internal.
         // shortcut: an object's parts on other filaments are drawn in the object's colour.
-        val uColor = glGetUniformLocation(program, "uColor")
+        glUseProgram(thumbnail.id)
+        thumbnail.set("ban_light", false); thumbnail.set("emission_factor", 0f)
         glEnableVertexAttribArray(0); glEnableVertexAttribArray(1); glDisableVertexAttribArray(2)
         for (k in 0 until sizes.size / 2) {
             val w = sizes[2 * k].coerceIn(1, 1024); val h = sizes[2 * k + 1].coerceIn(1, 1024)
@@ -437,13 +467,11 @@ class ModelRenderer : GLSurfaceView.Renderer {
             }
             val zoom = 0.95f * 2f / maxOf(x1 - x0, y1 - y0, 1e-3f)
             val fit = floatArrayOf(zoom, 0f, 0f, 0f, 0f, zoom, 0f, 0f, 0f, 0f, 1f, 0f, -zoom * (x0 + x1) / 2, -zoom * (y0 + y1) / 2, 0f, 1f)
-            Matrix.multiplyMM(mvp, 0, fit, 0, vp, 0)
-            mvp.copyInto(vp)
+            Matrix.multiplyMM(mvp, 0, fit, 0, proj, 0)
+            thumbnail.use(mvp)
             for ((vbo, count, state, rgb) in items) {
-                glUniform3f(uColor, rgb[0], rgb[1], rgb[2])
-                Matrix.multiplyMM(mvp, 0, vp, 0, state, 0)
-                glUniformMatrix4fv(glGetUniformLocation(program, "uMvp"), 1, false, mvp, 0)
-                glUniformMatrix4fv(glGetUniformLocation(program, "uModel"), 1, false, state, 0)
+                thumbnail.color(rgb[0], rgb[1], rgb[2])
+                thumbnail.model(view, state)
                 glBindBuffer(GL_ARRAY_BUFFER, vbo)
                 glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
                 glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
@@ -568,76 +596,61 @@ class ModelRenderer : GLSurfaceView.Renderer {
             }
             objs.map { it.vbo to it.vertexCount to it.state.copyOf(16) }
         }
-        val vp = viewProj()
+        val (view, proj) = viewAndProj()
+        val vp = FloatArray(16).also { Matrix.multiplyMM(it, 0, proj, 0, view, 0) }
         // Moving the preview: everything below goes to the half-size framebuffer, stretched to the screen at the end.
         val timed = preview && moving
         if (timed) chooseQuality() else gestureFrames = 0
         val low = if (timed && lowRes) bindLowFramebuffer() else null
         if (dark) glClearColor(0.17f, 0.18f, 0.19f, 1f) else glClearColor(0.92f, 0.92f, 0.94f, 1f)
         glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
-        glUseProgram(program)
-        val uMvp = glGetUniformLocation(program, "uMvp")
-        val uModel = glGetUniformLocation(program, "uModel")
-        val uColor = glGetUniformLocation(program, "uColor")
-        val uLit = glGetUniformLocation(program, "uLit")
-        val uUseAttr = glGetUniformLocation(program, "uUseAttr")
-        glUniform1f(uUseAttr, 0f)
-        val uAlpha = glGetUniformLocation(program, "uAlpha")
-        glUniform1f(uAlpha, 1f)
-        val uClipOn = glGetUniformLocation(program, "uClipOn")
-        glUniform1f(uClipOn, 0f)
-
-        // Bed grid: unlit lines, constant normal.
         val identity = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
-        glUniformMatrix4fv(uMvp, 1, false, vp, 0)
-        glUniformMatrix4fv(uModel, 1, false, identity, 0)
-        if (dark) glUniform3f(uColor, 0.45f, 0.47f, 0.5f) else glUniform3f(uColor, 0.55f, 0.55f, 0.6f)
-        glUniform1f(uLit, 0f)
+
+        // Bed grid: lines in Orca's flat shader.
+        flat.use(proj); flat.model(view, identity)
+        if (dark) flat.color(0.45f, 0.47f, 0.5f) else flat.color(0.55f, 0.55f, 0.6f)
         glBindBuffer(GL_ARRAY_BUFFER, bedVbo)
         glEnableVertexAttribArray(0)
         glVertexAttribPointer(0, 3, GL_FLOAT, false, 12, 0)
         glDisableVertexAttribArray(1)
-        glVertexAttrib3f(1, 0f, 0f, 1f)
         glDrawArrays(GL_LINES, 0, currentPlateVertices)
-        if (dark) glUniform3f(uColor, 0.3f, 0.31f, 0.33f) else glUniform3f(uColor, 0.75f, 0.75f, 0.8f) // other plates: lighter, like Orca's unselected plates
+        if (dark) flat.color(0.3f, 0.31f, 0.33f) else flat.color(0.75f, 0.75f, 0.8f) // other plates: lighter, like Orca's unselected plates
         glDrawArrays(GL_LINES, currentPlateVertices, bedLineVertices - currentPlateVertices)
         if (excludeVertices > 0) {
             // PartPlate::render_exclude_area: translucent, without writing depth; Orca's colours.
             glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); glDepthMask(false)
             glBindBuffer(GL_ARRAY_BUFFER, excludeVbo)
             glVertexAttribPointer(0, 3, GL_FLOAT, false, 12, 0)
-            glUniform3f(uColor, 0.9f, 0.86f, 0.82f); glUniform1f(uAlpha, 0.7f)
+            flat.color(0.9f, 0.86f, 0.82f, 0.7f)
             glDrawArrays(GL_TRIANGLES, 0, currentExcludeVertices)
-            glUniform3f(uColor, 0.6f, 0.6f, 0.6f); glUniform1f(uAlpha, 0.3f)
+            flat.color(0.6f, 0.6f, 0.6f, 0.3f)
             glDrawArrays(GL_TRIANGLES, currentExcludeVertices, excludeVertices - currentExcludeVertices)
-            glUniform1f(uAlpha, 1f); glDepthMask(true); glDisable(GL_BLEND)
+            glDepthMask(true); glDisable(GL_BLEND)
         }
         // PartPlate::render_logo, third-party printers: the texture over the selected plate, after the grid, not from below.
         // shortcut: drawn over the plate's bounding box (Orca fills the bed's outline; their textures fit that box).
         val plate = plates.getOrNull(currentPlate)
         if (textureId != 0 && plate != null && pitch > 0) {
-            glUseProgram(textureProgram)
-            glUniformMatrix4fv(glGetUniformLocation(textureProgram, "uMvp"), 1, false, vp, 0)
+            // Orca's printbed shader as PartPlate sets it for a third-party texture: the texture as is.
+            printbed.use(proj); printbed.model(view, identity)
+            printbed.set("svg_source", false); printbed.set("transparent_background", false); printbed.set("in_texture", 0)
             glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); glDepthMask(false)
             glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, textureId)
-            glUniform1i(glGetUniformLocation(textureProgram, "uTex"), 0)
             // x, y, z, u, v: the image's top edge at the back of the plate (append_expolygon_triangles' flipped v).
             val (x0, y0, x1, y1) = plate.toList()
             val quad = floatArrayOf(x0, y0, 0.02f, 0f, 1f, x1, y0, 0.02f, 1f, 1f, x1, y1, 0.02f, 1f, 0f, x0, y1, 0.02f, 0f, 0f)
             val buf = ByteBuffer.allocateDirect(quad.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().put(quad).position(0)
             glBindBuffer(GL_ARRAY_BUFFER, 0)
-            glEnableVertexAttribArray(0); glEnableVertexAttribArray(1)
+            glEnableVertexAttribArray(0); glEnableVertexAttribArray(ATTR_TEX)
             glVertexAttribPointer(0, 3, GL_FLOAT, false, 20, buf)
-            glVertexAttribPointer(1, 2, GL_FLOAT, false, 20, (buf.duplicate() as FloatBuffer).position(3))
+            glVertexAttribPointer(ATTR_TEX, 2, GL_FLOAT, false, 20, (buf.duplicate() as FloatBuffer).position(3))
             glDrawArrays(GL_TRIANGLE_FAN, 0, 4)
-            glDisableVertexAttribArray(1)
+            glDisableVertexAttribArray(ATTR_TEX)
             glBindTexture(GL_TEXTURE_2D, 0)
             glDepthMask(true); glDisable(GL_BLEND)
-            glUseProgram(program)
         }
 
         if (preview) {
-            val (view, proj) = viewAndProj()
             // Print adds the plate origin back for the G-code processor (set_xy_offset): toolpaths already sit on their plate.
             val t0 = System.nanoTime()
             val shown = Native.previewRender(view, proj, if (timed) stride else 1)
@@ -657,54 +670,64 @@ class ModelRenderer : GLSurfaceView.Renderer {
             return
         }
 
-        // Objects: lit triangles, selected one highlighted.
-        glUniform1f(uLit, 1f)
+        // Objects: Orca's gouraud shader with GLVolumeCollection::render's uniforms; the selected one highlighted.
+        val g = gouraud
+        g.use(proj)
+        g.set("z_range", -Float.MAX_VALUE, Float.MAX_VALUE)
+        g.set("clipping_plane", 0f, 0f, 1f, Float.MAX_VALUE) // ClipsNothing
+        g.set("slope.actived", false); g.set("is_outline", false); g.set("use_static_light", false)
+        g.set("translucent_filament", false); g.set("shadow_intensity", 0f); g.set("extruder_printable_heights", 0f, 0f, 0f)
         glEnableVertexAttribArray(1)
-        val mvp = FloatArray(16)
         toDraw.forEachIndexed { i, (vboCount, model) ->
             val (vbo, count) = vboCount
             if (vbo == 0) return@forEachIndexed
-            Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
-            glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
-            glUniformMatrix4fv(uModel, 1, false, model, 0)
+            g.model(view, model)
             // Selection is light orange, not green/blue, so it does not read as a gizmo axis.
-            when {
-                i in unprintable -> if (i == selected || i in group) glUniform3f(uColor, 0.8f, 0.8f, 0.8f) else glUniform3f(uColor, 0.6f, 0.6f, 0.6f)
-                i == selected || i in group -> glUniform3f(uColor, 1.0f, 0.78f, 0.45f)
-                else -> objectColors.getOrNull(i)?.let { glUniform3f(uColor, it[0], it[1], it[2]) } ?: glUniform3f(uColor, 0.95f, 0.55f, 0.15f)
+            val rgb = when {
+                i in unprintable -> if (i == selected || i in group) floatArrayOf(0.8f, 0.8f, 0.8f) else floatArrayOf(0.6f, 0.6f, 0.6f)
+                i == selected || i in group -> SELECTED
+                else -> objectColors.getOrNull(i) ?: ORANGE
             }
-            // As Orca's gouraud shader: what lies outside the object's plate volume is drawn a third darker.
+            g.color(rgb[0], rgb[1], rgb[2])
+            // What lies outside the object's plate volume is drawn a third darker (print_volume, a rectangle).
+            // 0.01 mm slack, so faces lying on the bed or a plate edge do not flicker.
             val vol = volumes.getOrNull(i)
-            glUniform1f(glGetUniformLocation(program, "uVolOn"), if (printHeight > 0f) 1f else 0f)
-            if (vol != null) {
-                glUniform3f(glGetUniformLocation(program, "uVolMin"), vol[0], vol[1], 0f)
-                glUniform3f(glGetUniformLocation(program, "uVolMax"), vol[2], vol[3], printHeight)
-            } else { // on no plate: all of it is outside
-                glUniform3f(glGetUniformLocation(program, "uVolMin"), 1e9f, 1e9f, 1e9f)
-                glUniform3f(glGetUniformLocation(program, "uVolMax"), -1e9f, -1e9f, -1e9f)
+            when {
+                printHeight <= 0f -> g.set("print_volume.type", -1)
+                vol != null -> {
+                    g.set("print_volume.type", 0)
+                    g.set("print_volume.xy_data", vol[0] - 0.01f, vol[1] - 0.01f, vol[2] + 0.01f, vol[3] + 0.01f)
+                    g.set("print_volume.z_data", -0.01f, printHeight + 0.01f)
+                }
+                else -> { // on no plate: all of it is outside
+                    g.set("print_volume.type", 0)
+                    g.set("print_volume.xy_data", 1e9f, 1e9f, -1e9f, -1e9f)
+                    g.set("print_volume.z_data", 1e9f, -1e9f)
+                }
             }
-            // Cut preview, as Orca's cut gizmo: the part above the plane in the selection colour, below in blue.
+            // Cut preview, as Orca's cut gizmo (color clip plane): the part above the plane in the selection colour,
+            // below in blue, a dropped half grey.
             val clip = cutPlane?.takeIf { gizmo == GIZMO_CUT && i == selected }
-            glUniform1f(uClipOn, if (clip != null) 1f else 0f)
+            g.set("use_color_clip_plane", clip != null)
             if (clip != null) {
-                glUniform4f(glGetUniformLocation(program, "uClip"), clip[3], clip[4], clip[5], clip[0] * clip[3] + clip[1] * clip[4] + clip[2] * clip[5])
+                g.set("color_clip_plane", clip[3], clip[4], clip[5], -(clip[0] * clip[3] + clip[1] * clip[4] + clip[2] * clip[5]))
                 val (up, low) = cutKeep
-                glUniform2f(glGetUniformLocation(program, "uKeep"), if (up) 1f else 0f, if (low) 1f else 0f)
+                val below = if (low) floatArrayOf(0.35f, 0.6f, 0.95f) else GREY
+                val above = if (up) rgb else GREY
+                g.set("uniform_color_clip_plane_1", below[0], below[1], below[2], 1f)
+                g.set("uniform_color_clip_plane_2", above[0], above[1], above[2], 1f)
             }
             val shape = cutShape?.takeIf { gizmo == GIZMO_CUT && i == selected }
             if (shape != null) {
                 // The two halves of the groove cut, coloured as the plane preview; a dropped half in grey.
-                glUniform1f(uClipOn, 0f)
+                g.set("use_color_clip_plane", false)
                 val (buf, upperFloats) = shape
                 val (up, low) = cutKeep
                 glBindBuffer(GL_ARRAY_BUFFER, 0)
                 for ((first, floats, keep) in listOf(Triple(0, upperFloats, up), Triple(upperFloats, buf.capacity() - upperFloats, low))) {
                     if (floats <= 0) continue
-                    when {
-                        !keep -> glUniform3f(uColor, 0.78f, 0.78f, 0.78f)
-                        first == 0 -> glUniform3f(uColor, 1.0f, 0.78f, 0.45f)
-                        else -> glUniform3f(uColor, 0.35f, 0.6f, 0.95f)
-                    }
+                    val c = when { !keep -> GREY; first == 0 -> SELECTED; else -> floatArrayOf(0.35f, 0.6f, 0.95f) }
+                    g.color(c[0], c[1], c[2])
                     buf.position(first); glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, buf)
                     buf.position(first + 3); glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, buf)
                     glDrawArrays(GL_TRIANGLES, 0, floats / 6)
@@ -716,14 +739,12 @@ class ModelRenderer : GLSurfaceView.Renderer {
             glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
             glDrawArrays(GL_TRIANGLES, 0, count)
         }
-        glUniform1f(uClipOn, 0f)
-        glUniform1f(glGetUniformLocation(program, "uVolOn"), 0f)
+        g.set("use_color_clip_plane", false)
+        g.set("print_volume.type", -1)
         // The objects' other instances, in the object colour (they are edited as copies in Orca; here only shown).
-        glUniform3f(uColor, 0.95f, 0.55f, 0.15f)
+        g.color(ORANGE[0], ORANGE[1], ORANGE[2])
         for ((vbo, count, model) in copiesToDraw) {
-            Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
-            glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
-            glUniformMatrix4fv(uModel, 1, false, model, 0)
+            g.model(view, model)
             glBindBuffer(GL_ARRAY_BUFFER, vbo)
             glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
             glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
@@ -735,10 +756,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
             val m = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
             Matrix.translateM(m, 0, t[0] + t[2] / 2, t[1] + t[3] / 2, t[4] / 2)
             Matrix.scaleM(m, 0, t[2], t[3], t[4])
-            if (wipeTowerActive) glUniform3f(uColor, 1.0f, 0.78f, 0.45f) else glUniform3f(uColor, 0.6f, 0.66f, 0.74f)
-            Matrix.multiplyMM(mvp, 0, vp, 0, m, 0)
-            glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
-            glUniformMatrix4fv(uModel, 1, false, m, 0)
+            if (wipeTowerActive) g.color(SELECTED[0], SELECTED[1], SELECTED[2]) else g.color(0.6f, 0.66f, 0.74f)
+            g.model(view, m)
             glBindBuffer(GL_ARRAY_BUFFER, cubeVbo)
             glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
             glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
@@ -746,10 +765,14 @@ class ModelRenderer : GLSurfaceView.Renderer {
         }
 
         // Modifiers, negative parts and support volumes: translucent in Orca's colours, over the solid parts.
+        // shortcut: they carry a colour per vertex, which Orca's shaders do not take; drawn by the app's own shader.
+        glUseProgram(program)
+        val uMvp = glGetUniformLocation(program, "uMvp")
+        val uModel = glGetUniformLocation(program, "uModel")
+        val mvp = FloatArray(16)
         glEnable(GL_BLEND)
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
         glDepthMask(false)
-        glUniform1f(uUseAttr, 1f)
         glEnableVertexAttribArray(2)
         toDraw.forEachIndexed { i, (_, model) ->
             val (vbo, count) = overlays.getOrNull(i) ?: return@forEachIndexed
@@ -782,53 +805,45 @@ class ModelRenderer : GLSurfaceView.Renderer {
             glDisable(GL_POLYGON_OFFSET_FILL)
         }
         glDisableVertexAttribArray(2)
-        glUniform1f(uUseAttr, 0f)
         glDepthMask(true)
         glDisable(GL_BLEND)
 
         // Gizmo at the selection's centre, drawn over the model so it stays grabbable.
         val c = gizmoCenter() ?: return
         cutPlane?.takeIf { gizmo == GIZMO_CUT }?.let { p ->
-            // Cut plane: a translucent square through the object, hidden where the part above it is in front.
+            // Cut plane: a translucent square through the object (Orca's flat shader), hidden where the part above it is in front.
             val size = synchronized(lock) { objs.getOrNull(selected)?.state }?.let { st ->
                 1.3f * maxOf(st[19] - st[16], st[20] - st[17], st[21] - st[18])
             } ?: arrowLength()
-            val m = frame(floatArrayOf(p[0], p[1], p[2]), floatArrayOf(p[3], p[4], p[5]), 0.01f, size)
-            Matrix.multiplyMM(mvp, 0, vp, 0, m, 0)
-            glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
-            glUniformMatrix4fv(uModel, 1, false, m, 0)
+            flat.use(proj); flat.model(view, frame(floatArrayOf(p[0], p[1], p[2]), floatArrayOf(p[3], p[4], p[5]), 0.01f, size))
             glBindBuffer(GL_ARRAY_BUFFER, cubeVbo)
             glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
-            glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
             glEnable(GL_BLEND)
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
             glDepthMask(false)
-            glUniform1f(uLit, 0f)
-            glUniform1f(uAlpha, 0.45f)
-            glUniform3f(uColor, 0.9f, 0.9f, 0.95f)
+            flat.color(0.9f, 0.9f, 0.95f, 0.45f)
             glDrawArrays(GL_TRIANGLES, 0, cubeVertices)
-            glUniform1f(uAlpha, 1f)
-            glUniform1f(uLit, 1f)
             glDepthMask(true)
             glDisable(GL_BLEND)
         }
         glClear(GL_DEPTH_BUFFER_BIT)
-        fun color(axis: Int) = (if (axis == activeAxis) floatArrayOf(1f, 0.9f, 0.1f) else if (axis == UNIFORM) floatArrayOf(0.75f, 0.75f, 0.75f) else AXIS_COLORS[axis]).also { glUniform3f(uColor, it[0], it[1], it[2]) }
+        // Handles in Orca's gouraud_light shader, as GLGizmoBase::render_grabbers.
+        val h = gouraudLight
+        h.use(proj)
+        h.set("emission_factor", 0.1f)
+        glEnableVertexAttribArray(1)
+        fun color(axis: Int) = (if (axis == activeAxis) floatArrayOf(1f, 0.9f, 0.1f) else if (axis == UNIFORM) floatArrayOf(0.75f, 0.75f, 0.75f) else AXIS_COLORS[axis]).also { h.color(it[0], it[1], it[2]) }
         fun attribs() {
             glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
             glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
         }
         fun draw(m: FloatArray, vertices: Int) {
-            Matrix.multiplyMM(mvp, 0, vp, 0, m, 0)
-            glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
-            glUniformMatrix4fv(uModel, 1, false, m, 0)
+            h.model(view, m)
             glDrawArrays(GL_TRIANGLES, 0, vertices)
         }
         if (gizmo == GIZMO_ROTATE) {
             // Rotate gizmo: a ring around each world axis.
-            glBindBuffer(GL_ARRAY_BUFFER, ringVbo)
-            glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
-            glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
+            glBindBuffer(GL_ARRAY_BUFFER, ringVbo); attribs()
             val r = ringRadius()
             for (axis in 0..2) {
                 val m = FloatArray(16)
@@ -848,7 +863,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
             // Orca draws each ear as a disc on the bed; here a ring of the ear's radius.
             val e = brimEars
             glBindBuffer(GL_ARRAY_BUFFER, ringVbo); attribs()
-            glUniform3f(uColor, 0.1f, 0.6f, 0.95f)
+            h.color(0.1f, 0.6f, 0.95f)
             for (k in 0 until e.size / 4) {
                 val r = e[4 * k + 3]
                 draw(frame(floatArrayOf(e[4 * k], e[4 * k + 1], 0.05f), floatArrayOf(0f, 0f, 1f), r, r), ringVertices)
@@ -874,9 +889,9 @@ class ModelRenderer : GLSurfaceView.Renderer {
                     if (dist < 1e-3f) continue
                     val r = markerPx * mmPerPx * dist
                     // Dark ring inside a white one: visible on light and dark faces alike.
-                    glUniform3f(uColor, 1f, 1f, 1f)
+                    h.color(1f, 1f, 1f)
                     draw(frame(p, FloatArray(3) { to[it] / dist }, r * 1.08f, r * 1.08f), ringVertices)
-                    glUniform3f(uColor, 0.15f, 0.15f, 0.15f)
+                    h.color(0.15f, 0.15f, 0.15f)
                     draw(frame(p, FloatArray(3) { to[it] / dist }, r, r), ringVertices)
                 }
                 glEnable(GL_DEPTH_TEST)
@@ -890,7 +905,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
             val hover = measureHover
             (features + listOfNotNull(hover)).forEachIndexed { i, f ->
                 val col = if (f === hover) floatArrayOf(1f, 0.85f, 0.1f) else colors[i]
-                glUniform3f(uColor, col[0], col[1], col[2])
+                h.color(col[0], col[1], col[2])
                 val p1 = f.copyOfRange(1, 4)
                 val p2 = f.copyOfRange(4, 7)
                 when (f[0].toInt()) {
@@ -898,17 +913,19 @@ class ModelRenderer : GLSurfaceView.Renderer {
                     2 -> { glBindBuffer(GL_ARRAY_BUFFER, cubeVbo); attribs(); box(p1, p2, s) }
                     4 -> { glBindBuffer(GL_ARRAY_BUFFER, ringVbo); attribs(); draw(frame(p1, p2, f[7], f[7]), ringVertices) }
                     8 -> planes.getOrNull(i)?.takeIf { it.first != 0 }?.let { (vbo, n) ->
+                        // A plane: translucent and unlit, in the flat shader.
+                        flat.use(proj); flat.model(view, identity); flat.color(col[0], col[1], col[2], 0.6f)
                         glBindBuffer(GL_ARRAY_BUFFER, vbo); attribs()
                         glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
-                        glUniform1f(uAlpha, 0.6f); glUniform1f(uLit, 0f)
-                        draw(FloatArray(16).also { Matrix.setIdentityM(it, 0) }, n)
-                        glUniform1f(uAlpha, 1f); glUniform1f(uLit, 1f); glDisable(GL_BLEND)
+                        glDrawArrays(GL_TRIANGLES, 0, n)
+                        glDisable(GL_BLEND)
+                        h.use(proj)
                     }
                 }
             }
             result?.takeIf { it[2] != 0f }?.let { r ->
                 glBindBuffer(GL_ARRAY_BUFFER, cubeVbo); attribs()
-                glUniform3f(uColor, 0.1f, 0.1f, 0.1f)
+                h.color(0.1f, 0.1f, 0.1f)
                 box(r.copyOfRange(4, 7), r.copyOfRange(7, 10), s * 0.5f)
             }
             return
@@ -917,23 +934,19 @@ class ModelRenderer : GLSurfaceView.Renderer {
             val cc = cutConnectors
             if (cc.isNotEmpty()) {
                 glBindBuffer(GL_ARRAY_BUFFER, ringVbo); attribs()
-                glUniform3f(uColor, 0.95f, 0.45f, 0.15f)
+                h.color(0.95f, 0.45f, 0.15f)
                 for (k in 0 until cc.size / 4)
                     draw(frame(floatArrayOf(cc[4 * k], cc[4 * k + 1], cc[4 * k + 2]), floatArrayOf(p[3], p[4], p[5]), cc[4 * k + 3], cc[4 * k + 3]), ringVertices)
             }
             // Cut gizmo arrow, to drag the plane along its normal (the plane itself was drawn depth-tested).
-            glBindBuffer(GL_ARRAY_BUFFER, arrowVbo)
-            glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
-            glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
-            if (activeAxis == 0) color(0) else glUniform3f(uColor, 0.15f, 0.35f, 0.9f) // highlighted while dragged
+            glBindBuffer(GL_ARRAY_BUFFER, arrowVbo); attribs()
+            if (activeAxis == 0) color(0) else h.color(0.15f, 0.35f, 0.9f) // highlighted while dragged
             draw(frame(floatArrayOf(p[0], p[1], p[2]), floatArrayOf(p[3], p[4], p[5]), arrowLength(), arrowLength()), arrowVertices)
             return
         }
         if (gizmo == GIZMO_SCALE) {
             // Scale gizmo: a stem and a cube handle along each of the object's own axes.
-            glBindBuffer(GL_ARRAY_BUFFER, cubeVbo)
-            glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
-            glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
+            glBindBuffer(GL_ARRAY_BUFFER, cubeVbo); attribs()
             val len = arrowLength()
             // Plus Orca's uniform-scale corner handle (grey), on the diagonal of the three axes.
             for (axis in 0..UNIFORM) {
@@ -945,9 +958,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
             return
         }
         if (gizmo != GIZMO_MOVE) return // Simplify, Boolean: no handles, as in Orca
-        glBindBuffer(GL_ARRAY_BUFFER, arrowVbo)
-        glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
-        glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
+        glBindBuffer(GL_ARRAY_BUFFER, arrowVbo); attribs()
         val len = arrowLength()
         val model = FloatArray(16)
         for (axis in 0..2) {
@@ -958,12 +969,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
                 1 -> Matrix.rotateM(model, 0, -90f, 1f, 0f, 0f)
             }
             Matrix.scaleM(model, 0, len, len, len)
-            Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
-            glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
-            glUniformMatrix4fv(uModel, 1, false, model, 0)
-            val color = if (axis == activeAxis) floatArrayOf(1f, 0.9f, 0.1f) else AXIS_COLORS[axis]
-            glUniform3f(uColor, color[0], color[1], color[2])
-            glDrawArrays(GL_TRIANGLES, 0, arrowVertices)
+            color(axis)
+            draw(model, arrowVertices)
         }
     }
 
@@ -1013,29 +1020,28 @@ class ModelRenderer : GLSurfaceView.Renderer {
         val p = glCreateProgram()
         glAttachShader(p, shader(GL_VERTEX_SHADER, vertex))
         glAttachShader(p, shader(GL_FRAGMENT_SHADER, fragment))
+        // Orca's shaders name their inputs; the app's buffers feed them at fixed slots.
+        glBindAttribLocation(p, 0, "v_position"); glBindAttribLocation(p, 1, "v_normal"); glBindAttribLocation(p, ATTR_TEX, "v_tex_coord")
         glLinkProgram(p)
+        val ok = IntArray(1).also { glGetProgramiv(p, GL_LINK_STATUS, it, 0) }
+        check(ok[0] != 0) { glGetProgramInfoLog(p) }
         return p
     }
+
+    private fun asset(path: String) = assets.open(path).bufferedReader().use { it.readText() }
 
     companion object {
         const val FOV_Y = 40f
         /** GPU time a moving preview frame aims to stay under: 60 frames a second with room for the rest. */
         private const val FRAME_MS = 12f
-        /** Orca's printbed shader for a third-party texture (non_svg_color, opaque background off): the texture as is. */
-        private const val TEXTURE_VERTEX = """#version 300 es
-layout(location = 0) in vec3 aPos;
-layout(location = 1) in vec2 aUv;
-uniform mat4 uMvp;
-out vec2 vUv;
-void main() { vUv = aUv; gl_Position = uMvp * vec4(aPos, 1.0); }
-"""
-        private const val TEXTURE_FRAGMENT = """#version 300 es
-precision mediump float;
-uniform sampler2D uTex;
-in vec2 vUv;
-out vec4 color;
-void main() { color = texture(uTex, vUv); }
-"""
+        /** Vertex attribute slot of texture coordinates (Orca's v_tex_coord). */
+        private const val ATTR_TEX = 2
+        /** Selection: light orange, not green/blue, so it does not read as a gizmo axis. */
+        private val SELECTED = floatArrayOf(1.0f, 0.78f, 0.45f)
+        /** Orca's orange, for objects whose filament colour is unknown. */
+        private val ORANGE = floatArrayOf(0.95f, 0.55f, 0.15f)
+        /** A dropped cut half. */
+        private val GREY = floatArrayOf(0.78f, 0.78f, 0.78f)
         val AXIS_COLORS = arrayOf(floatArrayOf(0.85f, 0.15f, 0.15f), floatArrayOf(0.15f, 0.7f, 0.2f), floatArrayOf(0.15f, 0.35f, 0.9f))
 
         /** Unit arrow along +Z: 8-sided shaft (0..0.78) and cone head (0.78..1); x,y,z,nx,ny,nz per vertex. */
@@ -1131,6 +1137,7 @@ void main() { color = texture(uTex, vUv); }
             val t = if (len2 < 1e-6f) 0f else (((px - ax) * dx + (py - ay) * dy) / len2).coerceIn(0f, 1f)
             return kotlin.math.hypot(px - (ax + t * dx), py - (ay + t * dy))
         }
+        /** The app's own shader, for what has a colour per vertex (volume overlays, Mesh Boolean's highlight). */
         const val VERTEX = """#version 300 es
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNrm;
@@ -1139,36 +1146,16 @@ uniform mat4 uMvp;
 uniform mat4 uModel;
 out vec3 vN;
 out vec4 vColor;
-out highp vec3 vW; // world position, for the cut preview
-void main() { vN = mat3(uModel) * aNrm; vColor = aColor; vW = (uModel * vec4(aPos, 1.0)).xyz; gl_Position = uMvp * vec4(aPos, 1.0); }
+void main() { vN = mat3(uModel) * aNrm; vColor = aColor; gl_Position = uMvp * vec4(aPos, 1.0); }
 """
         const val FRAGMENT = """#version 300 es
 precision mediump float;
 in vec3 vN;
 in vec4 vColor;
-in highp vec3 vW;
-uniform highp vec4 uClip; // cut plane: normal, offset
-uniform float uClipOn;
-uniform vec2 uKeep;       // upper, lower half kept
-uniform vec3 uColor;
-uniform float uLit;
-uniform float uUseAttr; // 1: per-vertex RGBA (volume overlays), 0: uColor, opaque
-uniform float uAlpha;   // extra opacity for uColor (the cut plane)
-uniform highp vec3 uVolMin; // object's printable volume (world)
-uniform highp vec3 uVolMax;
-uniform float uVolOn;
 out vec4 outColor;
 void main() {
     float d = abs(dot(normalize(vN), normalize(vec3(0.3, 0.5, 1.0))));
-    vec4 c = mix(vec4(uColor, uAlpha), vColor, uUseAttr);
-    if (uClipOn > 0.5) {
-        bool upper = dot(uClip.xyz, vW) >= uClip.w;
-        vec3 side = upper ? c.rgb : vec3(0.35, 0.6, 0.95);
-        c.rgb = (upper ? uKeep.x : uKeep.y) > 0.5 ? side : vec3(0.78);
-    }
-    // 0.01 mm slack, so faces lying on the bed or a plate edge do not flicker.
-    if (uVolOn > 0.5 && (any(lessThan(vW, uVolMin - 0.01)) || any(greaterThan(vW, uVolMax + 0.01)))) c.rgb = mix(c.rgb, vec3(0.0), 0.3333);
-    outColor = vec4(c.rgb * mix(1.0, 0.35 + 0.65 * d, uLit), c.a);
+    outColor = vec4(vColor.rgb * (0.35 + 0.65 * d), vColor.a);
 }
 """
     }

@@ -7,6 +7,33 @@ plugins {
 }
 
 /**
+ * Orca's GLSL 1.40 shaders (resources/shaders/140), turned into GLSL ES 3.00 for the Prepare view: the version line
+ * becomes "300 es" with default precisions, and the desktop-only GL_ARB extensions go (their #ifdef fallbacks stay).
+ * shortcut: shaders with a geometry stage (dashed_thick_lines) cannot run on ES and are left out.
+ */
+abstract class OrcaShaders : DefaultTask() {
+    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val shaders: DirectoryProperty
+    @get:OutputDirectory abstract val output: DirectoryProperty
+
+    @TaskAction fun convert() {
+        val out = output.get().asFile.resolve("shaders").also { it.deleteRecursively(); it.mkdirs() }
+        val all = shaders.get().asFile.listFiles()!!
+        val geometry = all.filter { it.extension == "gs" }.map { it.nameWithoutExtension }.toSet()
+        all.filter { (it.extension == "vs" || it.extension == "fs") && it.nameWithoutExtension !in geometry }.forEach { f ->
+            val es = f.readLines().filterNot { it.startsWith("#extension GL_ARB") }.joinToString("\n") {
+                if (it.startsWith("#version")) "#version 300 es\nprecision highp float;\nprecision highp int;" else it
+            }
+            out.resolve(f.name).writeText(es + "\n")
+        }
+    }
+}
+
+val orcaShaders = tasks.register<OrcaShaders>("orcaShaders") {
+    shaders.set(rootProject.layout.projectDirectory.dir("native/OrcaSlicer/resources/shaders/140"))
+    output.set(layout.buildDirectory.dir("generated/orcaShaders"))
+}
+
+/**
  * Orca's settings layout and Preview menus, read from its sources by tools/extract_tabs.py into assets/tabs.json on every
  * build: an Orca upgrade brings its new settings, groups, icons and colour schemes without editing the app.
  */
@@ -153,6 +180,7 @@ androidComponents {
     onVariants { variant ->
         variant.sources.assets?.addGeneratedSourceDirectory(profilesZip, ProfilesZip::output)
         variant.sources.assets?.addGeneratedSourceDirectory(orcaLayout, OrcaLayout::output)
+        variant.sources.assets?.addGeneratedSourceDirectory(orcaShaders, OrcaShaders::output)
     }
 }
 

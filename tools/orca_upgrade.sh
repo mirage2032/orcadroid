@@ -38,6 +38,8 @@ watch=(
   "src/slic3r/GUI/BitmapCache.cpp:icon recolouring for dark mode -> SvgIcon.kt"
   "src/slic3r/Utils/Moonraker.cpp:Moonraker upload -> Moonraker.kt"
   "src/slic3r/GUI/ConfigManipulation.cpp:compiled as is; only its wx stand-ins -> native/jni/config_toggles.cpp"
+  "resources/shaders/140/:converted by the build; the uniforms they gain -> ModelRenderer.kt (OrcaShader users)"
+  "src/slic3r/GUI/3DScene.cpp:GLVolumeCollection::render uniforms -> ModelRenderer.kt objects pass"
   "src/slic3r/GUI/Tab.cpp:read by tools/extract_tabs.py (toggle_options compiled too) -> run its --test"
 )
 echo
