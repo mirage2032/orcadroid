@@ -183,7 +183,8 @@ fun PreviewOverlay(stale: Boolean, onTicksChanged: () -> Unit, onCardHeight: (In
             return@BoxWithConstraints
         }
         // Colour scheme, total time and legend (top left): one compact row; the legend opens under it.
-        Column(Modifier.align(Alignment.TopStart).padding(8.dp)
+        // Over the layer slider's label, which sits left of the upper thumb and would cover the legend's last column.
+        Column(Modifier.align(Alignment.TopStart).zIndex(1f).padding(8.dp)
             // Up to the layer slider (64 dp on the right), so the whole row fits on most phones; it scrolls when not.
             .widthIn(max = (maxWidth - 80.dp).coerceAtLeast(280.dp))
             .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 2.dp)) {
