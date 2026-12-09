@@ -241,6 +241,7 @@ class MainActivity : ComponentActivity() {
                 runCatching { unpackProfiles(this@MainActivity); scene.renderer.resourcesReady = true; presets.restore() }
                     .onFailure { status = "Profiles failed: ${it.message}" }.isSuccess
             }
+            if (ok) launch(Dispatchers.Default) { printerModels } // the printer search's model list, ready before it is needed
             refreshPresets()
             moveAppConnection()
             // The process outlived the screen (Back, rotation…): show the plate the native side still holds.
@@ -509,14 +510,29 @@ class MainActivity : ComponentActivity() {
             .map { (name, vendor) -> PickRow(listOf(name), "\u0001" + presets.printerFavourite(vendor, name)) }
         val ownValues = own.map { it.value }.toSet()
         val favs = { presets.favourites(Native.PRINTER).sorted().map { PickRow(listOf(it.substringAfter('\t')), "\u0001$it", locked = "\u0001$it" !in ownValues) } }
-        picker = Picker("Printer maker", flatRows(Native.listVendors()), favourites = favs, userRows = own) { v ->
+        picker = Picker("Printer maker", flatRows(Native.listVendors()), favourites = favs, userRows = own, search = { printerModels }) { v ->
             if (v.startsWith('\u0001')) v.drop(1).split('\t', limit = 2).let { (vendor, printer) -> loadPrinters(vendor, printer) }
+            else if (v.startsWith('\u0002')) v.drop(1).split('\t', limit = 2).let { (vendor, model) -> loadPrinters(vendor, null, model) }
             else loadPrinters(v, null)
         }
     }
 
-    /** Loads a maker's profiles, then selects [printer] or, when null or gone, lets the user pick one. */
-    private fun loadPrinters(vendor: String, printer: String?) {
+    /**
+     * Every maker's printer models (machine_model_list in profiles/<maker>.json, what Orca's printer wizard lists), so the
+     * maker list's search finds a printer by model; read once, off the main thread at startup.
+     */
+    private val printerModels: List<PickRow> by lazy {
+        File(filesDir, "resources/profiles").listFiles { f -> f.extension == "json" }.orEmpty().flatMap { f ->
+            runCatching {
+                val models = org.json.JSONObject(f.readText()).optJSONArray("machine_model_list") ?: return@runCatching emptyList()
+                (0 until models.length()).map { models.getJSONObject(it).getString("name") }
+                    .map { PickRow(listOf(it), "\u0002${f.nameWithoutExtension}\t$it", locked = true) }
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    /** Loads a maker's profiles, then selects [printer] or, when null or gone, lets the user pick one ([model]: opened at it). */
+    private fun loadPrinters(vendor: String, printer: String?, model: String? = null) {
         busy = true
         status = "Loading $vendor profiles…"
         lifecycleScope.launch {
@@ -534,7 +550,7 @@ class MainActivity : ComponentActivity() {
                 // A user printer is not among the maker's printer names, but is loaded with them.
                 if (printer != null && (printer in names || Native.presetExists(Native.PRINTER, printer))) return@onSuccess use(printer)
                 val rows = presetRows(Native.PRINTER)
-                picker = Picker(vendor, rows, onCancel = ::restoreAfterCancel,
+                picker = Picker(vendor, rows, onCancel = ::restoreAfterCancel, start = listOfNotNull(model?.takeIf { m -> rows.any { it.path[0] == m } }),
                     favourites = { rows.filter { presets.printerFavourite(vendor, it.value) in presets.favourites(Native.PRINTER) } },
                     isFavourite = { presets.printerFavourite(vendor, it) in presets.favourites(Native.PRINTER) },
                     star = { toggleFavourite(Native.PRINTER, presets.printerFavourite(vendor, it)) }, onPick = ::use)
@@ -909,26 +925,58 @@ class MainActivity : ComponentActivity() {
     private var plateSettingsOpen by mutableStateOf(false)
     private var plateSettingsRev by mutableIntStateOf(0)
 
-    /** Orca's PlateSettingsDialog for the current plate: name, bed type, print sequence, spiral vase; "Same as global" unsets. */
+    /**
+     * Orca's PlateSettingsDialog for the current plate: name, bed type, print sequence, spiral vase ("Same as global"
+     * unsets), and the first and other layers' filament sequences (Auto unsets).
+     */
     @Composable
     private fun PlateSettingsDialog() {
         val plate = scene.currentPlate
         val v = remember(plate) { Native.plateSettings(plate).toMutableList().let { androidx.compose.runtime.mutableStateListOf(*it.toTypedArray()) } }
+        val count = filaments.size.coerceAtLeast(1)
+        var firstSeq by remember(plate) { mutableStateOf(v[4].takeIf { it.isNotBlank() }?.let { t -> filamentOrder(t.split(',').mapNotNull { it.trim().toIntOrNull() }, count) }) }
+        var otherSeq by remember(plate) { mutableStateOf(parseOtherLayers(v[5], v[6], count).takeIf { it.isNotEmpty() }) }
+        val seqError = otherSeq?.let(::otherLayersError)
         androidx.compose.material3.AlertDialog(onDismissRequest = { plateSettingsOpen = false },
             title = { Text("Plate settings") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     androidx.compose.material3.OutlinedTextField(v[0], { v[0] = it }, label = { Text("Plate name") }, singleLine = true)
                     PlateChoice("Bed type", "curr_bed_type", "Same as Global Plate Type", v[1]) { v[1] = it }
                     PlateChoice("Print sequence", "print_sequence", "Same as Global Print Sequence", v[2]) { v[2] = it }
                     PlateChoice("Spiral vase", "spiral_mode", "Same as Global", v[3]) { v[3] = it }
+                    SeqChoice("First layer filament sequence", firstSeq != null) { firstSeq = if (it) filamentOrder(emptyList(), count) else null }
+                    firstSeq?.let { o -> FilamentOrderList(o, filaments) { firstSeq = it } }
+                    SeqChoice("Other layers filament sequence", otherSeq != null) {
+                        otherSeq = if (it) listOf(LayerSeq(SEQ_MIN_LAYER, SEQ_END_LAYER, filamentOrder(emptyList(), count))) else null
+                    }
+                    otherSeq?.let { s -> OtherLayersList(s, filaments) { otherSeq = it } }
+                    seqError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 }
             },
-            confirmButton = { TextButton(onClick = {
+            confirmButton = { TextButton(enabled = seqError == null, onClick = {
+                v[4] = firstSeq?.joinToString(",").orEmpty()
+                otherSeq.let { s -> if (s == null) { v[5] = ""; v[6] = "" } else serializeOtherLayers(s).let { (a, n) -> v[5] = a; v[6] = n } }
                 status = runCatching { Native.setPlateSettings(plate, v.toTypedArray()); scene.changed() }.exceptionOrNull()?.message ?: status
                 plateSettingsRev++; plateSettingsOpen = false
             }) { Text("OK") } },
             dismissButton = { TextButton(onClick = { plateSettingsOpen = false }) { Text("Cancel") } })
+    }
+
+    /** Orca's Auto / Customize choice for a filament sequence. */
+    @Composable
+    private fun SeqChoice(label: String, custom: Boolean, onPick: (Boolean) -> Unit) {
+        var open by remember { mutableStateOf(false) }
+        Column {
+            Text(label, style = MaterialTheme.typography.labelLarge)
+            Box {
+                TextButton(onClick = { open = true }) { Text((if (custom) "Customize" else "Auto") + " ▾") }
+                DropdownMenu(open, onDismissRequest = { open = false }) {
+                    DropdownMenuItem(text = { Text("Auto") }, onClick = { open = false; onPick(false) })
+                    DropdownMenuItem(text = { Text("Customize") }, onClick = { open = false; onPick(true) })
+                }
+            }
+        }
     }
 
     /** One of the dialog's choices: "same as global" ("") or one of the option's values (Enable/Disable for spiral vase). */
@@ -1577,7 +1625,8 @@ class MainActivity : ComponentActivity() {
             }
             validPlates = valid; keptPlates = kept
         }
-        // Objects in their filament's colour (shortcut: a part on another filament is drawn in its object's colour).
+        // The objects' filament colours for the project thumbnails (the 3D view colours each part itself, in Orca's GLVolumes;
+        // shortcut: in the thumbnails a part on another filament is drawn in its object's colour).
         // The prime tower follows the objects (its height), the filaments, the plate and the settings.
         androidx.compose.runtime.LaunchedEffect(scene.revision, filaments, settingsRevision, scene.currentPlate) { scene.refreshWipeTower() }
         androidx.compose.runtime.LaunchedEffect(scene.revision, filaments) {
@@ -1946,7 +1995,8 @@ class MainActivity : ComponentActivity() {
                     else picker = presetPicker(Native.FILAMENT, "Filament ${i + 1}") { n -> Native.setFilament(i, n); filamentsChanged() }
                 }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (Native.isSystemPreset(Native.FILAMENT, name)) LockMark(Modifier.padding(end = 6.dp))
-                    Text(name, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.primary)
+                    Text(Native.presetLabel(Native.FILAMENT, name), Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.primary)
                     if (edited && dirty[Native.FILAMENT] > 0) Text(" (modified)", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 }
                 TextButton(enabled = !busy, onClick = {

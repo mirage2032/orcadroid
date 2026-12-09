@@ -29,12 +29,14 @@ object Native {
     /** Presets of [type] compatible with the selection, the selected one first. */
     @JvmStatic external fun presetNames(type: Int): Array<String>
 
-    /** Compatible presets of [type] as "name\tgroup\tsubgroup" (printer: model, nozzle; filament: brand, material). */
+    /** Compatible presets of [type] as "name\tgroup\tsubgroup\tsystem\tlabel" (printer: model, nozzle; filament: brand, material). */
     @JvmStatic external fun presetRows(type: Int): Array<String>
     /** The user's own printers of any maker, "name\tmaker", for the maker list. */
     @JvmStatic external fun userPrinters(): Array<String>
     /** Whether the preset of [type] named [name] is a maker's profile (locked: the first edit makes a user copy). */
     @JvmStatic external fun isSystemPreset(type: Int, name: String): Boolean
+    /** What Orca's sidebar shows for a preset: its alias ("Generic PLA" for a maker's filament), else [name]. */
+    @JvmStatic external fun presetLabel(type: Int, name: String): String
 
     /** Printable area min x, min y, max x, max y, then printable height (mm), then the excluded area as x,y triangles (Orca's plate drawing). */
     @JvmStatic external fun bed(): FloatArray
@@ -134,7 +136,7 @@ object Native {
 
     @JvmStatic external fun previewLayerZ(layer: Int): Float
 
-    /** "label\t#RRGGBB\tseconds" rows for the current colour scheme. */
+    /** Legend rows for the current colour scheme (format in preview.cpp previewLegend): feature types with time, %, grams, then Travel. */
     @JvmStatic external fun previewLegend(): Array<String>
     /** Hides or shows a feature type (GL thread). */
     @JvmStatic external fun previewToggleRole(role: Int)

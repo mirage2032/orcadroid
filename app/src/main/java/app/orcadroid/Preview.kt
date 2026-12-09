@@ -183,7 +183,8 @@ fun PreviewOverlay(stale: Boolean, onTicksChanged: () -> Unit, onCardHeight: (In
             return@BoxWithConstraints
         }
         // Colour scheme, total time and legend (top left): one compact row; the legend opens under it.
-        Column(Modifier.align(Alignment.TopStart).padding(8.dp)
+        // Over the layer slider's label, which sits left of the upper thumb and would cover the legend's last column.
+        Column(Modifier.align(Alignment.TopStart).zIndex(1f).padding(8.dp)
             // Up to the layer slider (64 dp on the right), so the whole row fits on most phones; it scrolls when not.
             .widthIn(max = (maxWidth - 80.dp).coerceAtLeast(280.dp))
             .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 2.dp)) {
@@ -218,19 +219,36 @@ fun PreviewOverlay(stale: Boolean, onTicksChanged: () -> Unit, onCardHeight: (In
                     }
                 }
             }
+            val small = MaterialTheme.typography.bodySmall
+            val end = androidx.compose.ui.text.style.TextAlign.End
+            // Orca's columns for feature types: Line Type, Time, %, Usage.
+            if (showLegend && legend.any { it.size > 6 }) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Line Type", Modifier.weight(1f).padding(start = 18.dp), style = MaterialTheme.typography.labelMedium)
+                Text("Time", Modifier.widthIn(min = 44.dp), style = MaterialTheme.typography.labelMedium, textAlign = end)
+                Text("%", Modifier.widthIn(min = 30.dp), style = MaterialTheme.typography.labelMedium, textAlign = end)
+                Text("Usage", Modifier.widthIn(min = 52.dp), style = MaterialTheme.typography.labelMedium, textAlign = end)
+            }
             if (showLegend) for (row in legend) {
-                // Feature types hide and show on a tap, as a click in Orca's legend; hidden ones are dimmed.
-                val role = row.getOrNull(3)?.toIntOrNull()
+                // The scheme's title (Orca's "Speed (mm/s)" over the range).
+                if (row[0].startsWith('\u0001')) { Text(row[0].drop(1), style = MaterialTheme.typography.labelMedium); continue }
+                // Feature types (and Travel, option "o0") hide and show on a tap, as a click in Orca's legend; hidden ones are dimmed.
+                val tag = row.getOrElse(3) { "" }
                 val hidden = row.getOrNull(4) == "0"
+                val toggle: (() -> Unit)? = when {
+                    tag.startsWith("o") -> tag.drop(1).toIntOrNull()?.let { o -> { onGl { Native.previewToggleOption(o) }; toggled++ } }
+                    else -> tag.toIntOrNull()?.let { r -> { onGl { Native.previewToggleRole(r) }; toggled++ } }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.alpha(if (hidden) 0.4f else 1f)
-                        .then(if (role != null) Modifier.clickable { onGl { Native.previewToggleRole(role) }; toggled++ } else Modifier)) {
+                    modifier = Modifier.alpha(if (hidden) 0.4f else 1f).then(if (toggle != null) Modifier.clickable { toggle() } else Modifier)) {
                     Box(Modifier.size(12.dp).background(Color(android.graphics.Color.parseColor(row[1]))))
-                    Text(row[0], Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1)
-                    if (row.getOrElse(2) { "" }.isNotEmpty()) Text(formatTime(row[2].toFloat()), style = MaterialTheme.typography.bodySmall)
-                    row.getOrNull(5)?.toFloatOrNull()?.let { g ->
-                        Text(formatWeight(g), Modifier.widthIn(min = 52.dp), style = MaterialTheme.typography.bodySmall,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.End)
+                    Text(row[0], Modifier.weight(1f), style = small, maxLines = 1)
+                    val time = row.getOrElse(2) { "" }
+                    if (time.isNotEmpty() || row.size > 6)
+                        Text(time.toFloatOrNull()?.let { formatTime(it) } ?: "", Modifier.widthIn(min = 44.dp), style = small, textAlign = end)
+                    row.getOrNull(6)?.let { Text(it, Modifier.widthIn(min = 30.dp), style = small, textAlign = end) }
+                    // Filament weight, or Travel's distance.
+                    (row.getOrNull(5)?.toFloatOrNull()?.let { formatWeight(it) } ?: row.getOrNull(7))?.let {
+                        Text(it, Modifier.widthIn(min = 52.dp), style = small, textAlign = end, maxLines = 1)
                     }
                 }
             }
@@ -240,26 +258,33 @@ fun PreviewOverlay(stale: Boolean, onTicksChanged: () -> Unit, onCardHeight: (In
         // Centred in the space the moves slider and the card leave above them.
         val bottomDp = with(androidx.compose.ui.platform.LocalDensity.current) { bottomH.toDp() }
         Column(Modifier.align(Alignment.CenterEnd).padding(end = 4.dp, bottom = bottomDp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("${state.high + 1}\n${String.format(Locale.US, "%.2f", Native.previewLayerZ(state.high))}",
-                style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), RoundedCornerShape(4.dp)).padding(4.dp))
-            RangeSlider(
-                value = state.low.toFloat()..state.high.toFloat(),
-                onValueChange = { r -> setLayers(r.start.toInt(), r.endInclusive.toInt()) },
-                valueRange = 0f..last.toFloat(),
-                // At most 360 dp, shorter when the open card leaves less (its labels and the legend take ~170 dp).
-                modifier = Modifier.vertical().width(with(androidx.compose.ui.platform.LocalDensity.current) {
-                    (boxH - bottomH).toDp() - 170.dp }.coerceIn(120.dp, 360.dp)).drawWithContent {
-                    drawContent()
-                    // A short bar across the track at each mark; the track runs between the thumbs' centres.
-                    val inset = SLIDER_INSET.toPx()
-                    for ((layer, colour) in ticks) {
-                        val x = inset + (size.width - 2 * inset) * layer / last
-                        drawLine(colour, androidx.compose.ui.geometry.Offset(x, size.height / 2 - 14.dp.toPx()),
-                            androidx.compose.ui.geometry.Offset(x, size.height / 2 + 14.dp.toPx()), strokeWidth = 3.dp.toPx())
-                    }
-                },
-            )
+            // At most 360 dp, shorter when the open card leaves less (its labels and the legend take ~170 dp).
+            val len = with(androidx.compose.ui.platform.LocalDensity.current) { (boxH - bottomH).toDp() - 170.dp }.coerceIn(120.dp, 360.dp)
+            Box {
+                RangeSlider(
+                    value = state.low.toFloat()..state.high.toFloat(),
+                    onValueChange = { r -> setLayers(r.start.toInt(), r.endInclusive.toInt()) },
+                    valueRange = 0f..last.toFloat(),
+                    modifier = Modifier.vertical().width(len).drawWithContent {
+                        drawContent()
+                        // A short bar across the track at each mark; the track runs between the thumbs' centres.
+                        val inset = SLIDER_INSET.toPx()
+                        for ((layer, colour) in ticks) {
+                            val x = inset + (size.width - 2 * inset) * layer / last
+                            drawLine(colour, androidx.compose.ui.geometry.Offset(x, size.height / 2 - 14.dp.toPx()),
+                                androidx.compose.ui.geometry.Offset(x, size.height / 2 + 14.dp.toPx()), strokeWidth = 3.dp.toPx())
+                        }
+                    },
+                )
+                // The top layer and its height beside the upper thumb, moving with it as on Orca's slider.
+                val thumbY = SLIDER_INSET + (len - SLIDER_INSET * 2) * (1f - state.high.toFloat() / last)
+                Text("${state.high + 1}\n${String.format(Locale.US, "%.2f", Native.previewLayerZ(state.high))}",
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.layout { m, _ ->
+                        val p = m.measure(Constraints())
+                        layout(0, 0) { p.place(-p.width - 2.dp.roundToPx(), thumbY.roundToPx() - p.height / 2) }
+                    }.background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), RoundedCornerShape(4.dp)).padding(4.dp))
+            }
             Text("${state.low + 1}", style = MaterialTheme.typography.labelSmall)
         }
     }

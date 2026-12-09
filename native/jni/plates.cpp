@@ -2,6 +2,8 @@
 // tower. Everything kept per plate is one Plate (orcajni.hpp).
 #include "orcajni.hpp"
 
+#include <iterator>
+
 extern "C" {
 
 std::vector<Plate> g_plates(1);
@@ -196,16 +198,20 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_deletePlate(JNIEnv *env, jclass
     g_current_plate = std::min(g_current_plate, plate_count() - 1);
 }
 
-// Orca's Plate Settings dialog: name, then bed type, print sequence and spiral vase as config text ("" = same as global).
+// Orca's Plate Settings dialog: name, then these as config text ("" = same as global, or Auto for the filament orders:
+// PartPlate::set_first_layer_print_sequence / set_other_layers_print_sequence leave them unset).
+static const char *const PLATE_KEYS[] = {"curr_bed_type", "print_sequence", "spiral_mode", "first_layer_print_sequence",
+                                         "other_layers_print_sequence", "other_layers_print_sequence_nums"};
+
 JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_plateSettings(JNIEnv *env, jclass, jint plate)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
-    std::vector<std::string> out(4);
+    std::vector<std::string> out(1 + std::size(PLATE_KEYS));
     if (plate >= 0 && plate < plate_count()) {
         const DynamicPrintConfig &c = g_plates[plate].config;
         out[0] = g_plates[plate].name;
         int i = 1;
-        for (const char *k : {"curr_bed_type", "print_sequence", "spiral_mode"})
+        for (const char *k : PLATE_KEYS)
             out[i++] = c.has(k) ? c.opt_serialize(k) : std::string();
     }
     return to_java(env, out);
@@ -214,13 +220,13 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_plateSettings(JNIEnv *e
 JNIEXPORT void JNICALL Java_app_orcadroid_Native_setPlateSettings(JNIEnv *env, jclass, jint plate, jobjectArray values)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (plate < 0 || plate >= plate_count() || env->GetArrayLength(values) < 4)
+    if (plate < 0 || plate >= plate_count() || env->GetArrayLength(values) < jsize(1 + std::size(PLATE_KEYS)))
         return throw_java(env, "Bad plate");
     auto get = [&](int i) { auto *j = static_cast<jstring>(env->GetObjectArrayElement(values, i)); std::string v = to_string(env, j); env->DeleteLocalRef(j); return v; };
     try {
         DynamicPrintConfig c = g_plates[plate].config;
         int i = 1;
-        for (const char *k : {"curr_bed_type", "print_sequence", "spiral_mode"}) {
+        for (const char *k : PLATE_KEYS) {
             const std::string v = get(i++);
             if (v.empty())
                 c.erase(k);

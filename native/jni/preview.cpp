@@ -312,8 +312,8 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewToggleOption(JNIEnv *, j
         g_viewer->toggle_option_visibility(libvgcode::EOptionType(option));
 }
 
-// Legend for the current colour scheme: "label\t#RRGGBB\tseconds\trole\tvisible\tgrams" per feature type (Orca's
-// used_filaments_per_role), "Filament N\t#RRGGBB\t\t\t\tgrams" per used filament in the filament scheme, or
+// Legend for the current colour scheme: "label\t#RRGGBB\tseconds\trole\tvisible\tgrams\tpercent" per feature type (Orca's
+// used_filaments_per_role) then "Travel\t#RRGGBB\tseconds\to0\tvisible\t\tpercent\tdistance", "Filament N\t#RRGGBB\t\t\t\tgrams" per used filament in the filament scheme, or
 // "value\t#RRGGBB\t" per step of a value range (height, speed, ...).
 JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_previewLegend(JNIEnv *env, jclass)
 {
@@ -324,29 +324,85 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_previewLegend(JNIEnv *e
         rows = last;
     else if (g_viewer && g_loaded) {
         if (g_viewer->get_view_type() == libvgcode::EViewType::FeatureType) {
+            // GCodeViewer::render_legend: each type's share of the total time ("0", "<0.1", "12.3").
+            const float mode_time = g_result ? g_result->print_statistics.modes[0].time : 0.f;
+            const float total = mode_time > 0.f ? mode_time : g_viewer->get_estimated_time();
+            auto percent = [total](float time) {
+                char buf[16];
+                const float p = total > 0.f ? time / total : 0.f;
+                if (p == 0.f) return std::string("0");
+                p > 0.001f ? std::snprintf(buf, sizeof(buf), "%.1f", p * 100.f) : std::snprintf(buf, sizeof(buf), "<0.1");
+                return std::string(buf);
+            };
             for (libvgcode::EGCodeExtrusionRole role : g_viewer->get_extrusion_roles()) {
                 const std::string name = Slic3r::ExtrusionEntity::role_to_string(libvgcode::convert(role));
-                rows.push_back(name + '\t' + hex(g_viewer->get_extrusion_role_color(role)) + '\t' +
-                               std::to_string(int(g_viewer->get_extrusion_role_estimated_time(role))) + '\t' +
+                const float time = g_viewer->get_extrusion_role_estimated_time(role);
+                rows.push_back(name + '\t' + hex(g_viewer->get_extrusion_role_color(role)) + '\t' + std::to_string(int(time)) + '\t' +
                                std::to_string(int(role)) + '\t' + (g_viewer->is_extrusion_role_visible(role) ? "1" : "0") + '\t');
                 if (g_result) {
                     const auto &used = g_result->print_statistics.used_filaments_per_role;
                     const auto it = used.find(libvgcode::convert(role));
                     rows.back() += std::to_string(it == used.end() ? 0. : it->second.second);
                 }
+                rows.back() += '\t' + percent(time);
             }
+            // Orca's Travel row: time, share and distance; a tap shows or hides travel moves (role "o0", the option).
+            const float travel = g_viewer->get_travels_estimated_time();
+            // shortcut: the distance only; Orca also shows the move count, which widens the column past the weights'.
+            char usage[32] = "";
+            if (g_result) {
+                const float mm = g_result->print_statistics.total_travel_distance;
+                mm < 1000.f ? std::snprintf(usage, sizeof(usage), "%.0fmm", mm) : std::snprintf(usage, sizeof(usage), "%.2fm", mm / 1000.f);
+            }
+            rows.push_back(std::string("Travel\t") + hex(g_viewer->get_option_color(libvgcode::EOptionType::Travels)) + '\t' +
+                           (travel > 0.f ? std::to_string(int(travel)) : "") + "\to0\t" +
+                           (g_viewer->is_option_visible(libvgcode::EOptionType::Travels) ? "1" : "0") + "\t\t" + percent(travel) + '\t' + usage);
         } else if (g_viewer->get_view_type() == libvgcode::EViewType::ColorPrint && g_result) {
             const auto &tools = g_viewer->get_tool_colors();
             for (const auto &[e, volume] : g_result->print_statistics.total_volumes_per_extruder)
                 rows.push_back("Filament " + std::to_string(e + 1) + '\t' + (e < tools.size() ? hex(tools[e]) : hex(libvgcode::DUMMY_COLOR)) +
                                "\t\t\t\t" + std::to_string(filament_grams(e)));
         } else {
-            const libvgcode::ColorRange &range = g_viewer->get_color_range(g_viewer->get_view_type());
-            for (float v : range.get_values()) {
-                char buf[32];
-                std::snprintf(buf, sizeof(buf), "%.2f", v);
-                rows.push_back(std::string(buf) + '\t' + hex(range.get_color_at(v)) + '\t');
+            // GCodeViewer::render_legend: the scheme's title (a row marked "\x01"), then the range from the top value down,
+            // each with its palette colour and the scheme's decimals.
+            using V = libvgcode::EViewType;
+            const V type = g_viewer->get_view_type();
+            const char *title = "";
+            unsigned decimals = 2;
+            switch (type) {
+            case V::Height: title = "Layer height (mm)"; break;
+            case V::Width: title = "Line width (mm)"; break;
+            case V::Speed: title = "Speed (mm/s)"; decimals = 0; break;
+            case V::ActualSpeed: title = "Actual Speed (mm/s)"; decimals = 0; break;
+            case V::Acceleration: title = "Acceleration (mm/s²)"; decimals = 0; break;
+            case V::Jerk: title = "Jerk (mm/s)"; decimals = 1; break;
+            case V::FanSpeed: title = "Fan speed (%)"; decimals = 0; break;
+            case V::Temperature: title = "Temperature (℃)"; decimals = 0; break;
+            case V::PressureAdvance: title = "Pressure Advance"; decimals = 3; break;
+            case V::VolumetricFlowRate: title = "Volumetric flow rate (mm³/s)"; break;
+            case V::ActualVolumetricFlowRate: title = "Actual volumetric flow rate (mm³/s)"; break;
+            case V::LayerTimeLinear: title = "Layer Time"; decimals = 1; break; // Orca passes true: one decimal
+            case V::LayerTimeLogarithmic: title = "Layer Time (log)"; decimals = 1; break;
+            default: break;
             }
+            if (*title)
+                rows.push_back(std::string("\x01") + title + '\t');
+            const libvgcode::ColorRange &range = g_viewer->get_color_range(type);
+            const std::vector<float> values = range.get_values();
+            const auto &palette = range.get_palette();
+            auto item = [&](size_t i, float v) {
+                char buf[32];
+                std::snprintf(buf, sizeof(buf), "%.*f", int(decimals), v);
+                rows.push_back(std::string(buf) + '\t' + hex(palette[i]) + '\t');
+            };
+            if (values.size() == 1)
+                item(0, values.front());
+            else if (values.size() == 2) {
+                item(palette.size() - 1, values.back());
+                item(0, values.front());
+            } else
+                for (size_t i = std::min(palette.size(), values.size()); i-- > 0;)
+                    item(i, values[i]);
         }
     }
     if (lock.owns_lock())
