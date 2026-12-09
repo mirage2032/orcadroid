@@ -126,6 +126,8 @@ void place_free(ModelObject &mo, size_t i); // moves an instance to a free spot 
 }
 
 void push_undo();
+// Orca's "keep_painting" preference: painting is remapped onto a changed mesh (split, cut, simplify) instead of cleared.
+extern bool g_keep_painting;
 PresetCollection *collection(int type);
 DynamicPrintConfig current_config();
 Vec2d bed_center();

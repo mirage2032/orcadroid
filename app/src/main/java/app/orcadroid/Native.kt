@@ -497,6 +497,8 @@ object Native {
     @JvmStatic external fun importConflicts(paths: Array<String>): Array<String>
 
     /** Orca's Replace with 3D file: volume [vol] of object [obj] takes the mesh of the model file at [path]. Throws on failure. */
+    /** Orca's "Keep painted feature after mesh change" for split, cut and simplify. */
+    @JvmStatic external fun setKeepPainting(on: Boolean)
     @JvmStatic external fun replaceVolume(obj: Int, vol: Int, path: String, keepPainting: Boolean)
     /** Orca's Export Configs: the selected non-system presets as .json files in [dir]; returns their paths. */
     @JvmStatic external fun exportPresets(dir: String): Array<String>

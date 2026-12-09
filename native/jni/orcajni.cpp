@@ -20,6 +20,7 @@ std::deque<Snapshot> g_undo, g_redo;
 Calib_Params g_calib;
 // While set (Native.batch), edits take no snapshot of their own: a group action is one undo step.
 bool g_batch = false;
+bool g_keep_painting = false;
 long g_generation = 0;
 static long g_last_generation = 0;
 void touch_model() { g_generation = ++g_last_generation; }
@@ -418,6 +419,12 @@ JNIEXPORT jintArray JNICALL Java_app_orcadroid_Native_rasterizeSvg(JNIEnv *env, 
     jintArray arr = env->NewIntArray(jsize(out.size()));
     env->SetIntArrayRegion(arr, 0, jsize(out.size()), out.data());
     return arr;
+}
+
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_setKeepPainting(JNIEnv *, jclass, jboolean on)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_keep_painting = on;
 }
 
 // Starts (true: one snapshot now) or ends a batch of edits that make one undo step, as Orca's TakeSnapshot over a
@@ -1745,7 +1752,7 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_splitToObjects(JNIEnv *env, jcl
     }
     Model copy = g_model;
     ModelObjectPtrs pieces;
-    copy.objects[obj]->split(&pieces, false);
+    copy.objects[obj]->split(&pieces, g_keep_painting);
     const jint n = jint(pieces.size());
     if (n > 1) {
         push_undo();
@@ -1775,7 +1782,7 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_splitToParts(JNIEnv *env, jclas
     if (!mo.volumes.front()->is_splittable())
         return 1;
     push_undo();
-    mo.volumes.front()->split(1, false);
+    mo.volumes.front()->split(1, g_keep_painting);
     mo.input_file.clear();
     mo.invalidate_bounding_box();
     return jint(mo.volumes.size());
