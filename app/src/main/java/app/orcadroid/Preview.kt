@@ -219,21 +219,36 @@ fun PreviewOverlay(stale: Boolean, onTicksChanged: () -> Unit, onCardHeight: (In
                     }
                 }
             }
+            val small = MaterialTheme.typography.bodySmall
+            val end = androidx.compose.ui.text.style.TextAlign.End
+            // Orca's columns for feature types: Line Type, Time, %, Usage.
+            if (showLegend && legend.any { it.size > 6 }) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Line Type", Modifier.weight(1f).padding(start = 18.dp), style = MaterialTheme.typography.labelMedium)
+                Text("Time", Modifier.widthIn(min = 44.dp), style = MaterialTheme.typography.labelMedium, textAlign = end)
+                Text("%", Modifier.widthIn(min = 30.dp), style = MaterialTheme.typography.labelMedium, textAlign = end)
+                Text("Usage", Modifier.widthIn(min = 52.dp), style = MaterialTheme.typography.labelMedium, textAlign = end)
+            }
             if (showLegend) for (row in legend) {
                 // The scheme's title (Orca's "Speed (mm/s)" over the range).
                 if (row[0].startsWith('\u0001')) { Text(row[0].drop(1), style = MaterialTheme.typography.labelMedium); continue }
-                // Feature types hide and show on a tap, as a click in Orca's legend; hidden ones are dimmed.
-                val role = row.getOrNull(3)?.toIntOrNull()
+                // Feature types (and Travel, option "o0") hide and show on a tap, as a click in Orca's legend; hidden ones are dimmed.
+                val tag = row.getOrElse(3) { "" }
                 val hidden = row.getOrNull(4) == "0"
+                val toggle: (() -> Unit)? = when {
+                    tag.startsWith("o") -> tag.drop(1).toIntOrNull()?.let { o -> { onGl { Native.previewToggleOption(o) }; toggled++ } }
+                    else -> tag.toIntOrNull()?.let { r -> { onGl { Native.previewToggleRole(r) }; toggled++ } }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.alpha(if (hidden) 0.4f else 1f)
-                        .then(if (role != null) Modifier.clickable { onGl { Native.previewToggleRole(role) }; toggled++ } else Modifier)) {
+                    modifier = Modifier.alpha(if (hidden) 0.4f else 1f).then(if (toggle != null) Modifier.clickable { toggle() } else Modifier)) {
                     Box(Modifier.size(12.dp).background(Color(android.graphics.Color.parseColor(row[1]))))
-                    Text(row[0], Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1)
-                    if (row.getOrElse(2) { "" }.isNotEmpty()) Text(formatTime(row[2].toFloat()), style = MaterialTheme.typography.bodySmall)
-                    row.getOrNull(5)?.toFloatOrNull()?.let { g ->
-                        Text(formatWeight(g), Modifier.widthIn(min = 52.dp), style = MaterialTheme.typography.bodySmall,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.End)
+                    Text(row[0], Modifier.weight(1f), style = small, maxLines = 1)
+                    val time = row.getOrElse(2) { "" }
+                    if (time.isNotEmpty() || row.size > 6)
+                        Text(time.toFloatOrNull()?.let { formatTime(it) } ?: "", Modifier.widthIn(min = 44.dp), style = small, textAlign = end)
+                    row.getOrNull(6)?.let { Text(it, Modifier.widthIn(min = 30.dp), style = small, textAlign = end) }
+                    // Filament weight, or Travel's distance.
+                    (row.getOrNull(5)?.toFloatOrNull()?.let { formatWeight(it) } ?: row.getOrNull(7))?.let {
+                        Text(it, Modifier.widthIn(min = 52.dp), style = small, textAlign = end, maxLines = 1)
                     }
                 }
             }

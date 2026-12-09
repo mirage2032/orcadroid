@@ -136,7 +136,7 @@ object Native {
 
     @JvmStatic external fun previewLayerZ(layer: Int): Float
 
-    /** "label\t#RRGGBB\tseconds" rows for the current colour scheme. */
+    /** Legend rows for the current colour scheme (format in preview.cpp previewLegend): feature types with time, %, grams, then Travel. */
     @JvmStatic external fun previewLegend(): Array<String>
     /** Hides or shows a feature type (GL thread). */
     @JvmStatic external fun previewToggleRole(role: Int)
