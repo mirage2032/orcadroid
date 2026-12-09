@@ -240,26 +240,33 @@ fun PreviewOverlay(stale: Boolean, onTicksChanged: () -> Unit, onCardHeight: (In
         // Centred in the space the moves slider and the card leave above them.
         val bottomDp = with(androidx.compose.ui.platform.LocalDensity.current) { bottomH.toDp() }
         Column(Modifier.align(Alignment.CenterEnd).padding(end = 4.dp, bottom = bottomDp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("${state.high + 1}\n${String.format(Locale.US, "%.2f", Native.previewLayerZ(state.high))}",
-                style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), RoundedCornerShape(4.dp)).padding(4.dp))
-            RangeSlider(
-                value = state.low.toFloat()..state.high.toFloat(),
-                onValueChange = { r -> setLayers(r.start.toInt(), r.endInclusive.toInt()) },
-                valueRange = 0f..last.toFloat(),
-                // At most 360 dp, shorter when the open card leaves less (its labels and the legend take ~170 dp).
-                modifier = Modifier.vertical().width(with(androidx.compose.ui.platform.LocalDensity.current) {
-                    (boxH - bottomH).toDp() - 170.dp }.coerceIn(120.dp, 360.dp)).drawWithContent {
-                    drawContent()
-                    // A short bar across the track at each mark; the track runs between the thumbs' centres.
-                    val inset = SLIDER_INSET.toPx()
-                    for ((layer, colour) in ticks) {
-                        val x = inset + (size.width - 2 * inset) * layer / last
-                        drawLine(colour, androidx.compose.ui.geometry.Offset(x, size.height / 2 - 14.dp.toPx()),
-                            androidx.compose.ui.geometry.Offset(x, size.height / 2 + 14.dp.toPx()), strokeWidth = 3.dp.toPx())
-                    }
-                },
-            )
+            // At most 360 dp, shorter when the open card leaves less (its labels and the legend take ~170 dp).
+            val len = with(androidx.compose.ui.platform.LocalDensity.current) { (boxH - bottomH).toDp() - 170.dp }.coerceIn(120.dp, 360.dp)
+            Box {
+                RangeSlider(
+                    value = state.low.toFloat()..state.high.toFloat(),
+                    onValueChange = { r -> setLayers(r.start.toInt(), r.endInclusive.toInt()) },
+                    valueRange = 0f..last.toFloat(),
+                    modifier = Modifier.vertical().width(len).drawWithContent {
+                        drawContent()
+                        // A short bar across the track at each mark; the track runs between the thumbs' centres.
+                        val inset = SLIDER_INSET.toPx()
+                        for ((layer, colour) in ticks) {
+                            val x = inset + (size.width - 2 * inset) * layer / last
+                            drawLine(colour, androidx.compose.ui.geometry.Offset(x, size.height / 2 - 14.dp.toPx()),
+                                androidx.compose.ui.geometry.Offset(x, size.height / 2 + 14.dp.toPx()), strokeWidth = 3.dp.toPx())
+                        }
+                    },
+                )
+                // The top layer and its height beside the upper thumb, moving with it as on Orca's slider.
+                val thumbY = SLIDER_INSET + (len - SLIDER_INSET * 2) * (1f - state.high.toFloat() / last)
+                Text("${state.high + 1}\n${String.format(Locale.US, "%.2f", Native.previewLayerZ(state.high))}",
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.layout { m, _ ->
+                        val p = m.measure(Constraints())
+                        layout(0, 0) { p.place(-p.width - 2.dp.roundToPx(), thumbY.roundToPx() - p.height / 2) }
+                    }.background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), RoundedCornerShape(4.dp)).padding(4.dp))
+            }
             Text("${state.low + 1}", style = MaterialTheme.typography.labelSmall)
         }
     }
