@@ -219,6 +219,8 @@ fun PreviewOverlay(stale: Boolean, onTicksChanged: () -> Unit, onCardHeight: (In
                 }
             }
             if (showLegend) for (row in legend) {
+                // The scheme's title (Orca's "Speed (mm/s)" over the range).
+                if (row[0].startsWith('\u0001')) { Text(row[0].drop(1), style = MaterialTheme.typography.labelMedium); continue }
                 // Feature types hide and show on a tap, as a click in Orca's legend; hidden ones are dimmed.
                 val role = row.getOrNull(3)?.toIntOrNull()
                 val hidden = row.getOrNull(4) == "0"

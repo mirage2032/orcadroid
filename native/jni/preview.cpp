@@ -341,12 +341,46 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_previewLegend(JNIEnv *e
                 rows.push_back("Filament " + std::to_string(e + 1) + '\t' + (e < tools.size() ? hex(tools[e]) : hex(libvgcode::DUMMY_COLOR)) +
                                "\t\t\t\t" + std::to_string(filament_grams(e)));
         } else {
-            const libvgcode::ColorRange &range = g_viewer->get_color_range(g_viewer->get_view_type());
-            for (float v : range.get_values()) {
-                char buf[32];
-                std::snprintf(buf, sizeof(buf), "%.2f", v);
-                rows.push_back(std::string(buf) + '\t' + hex(range.get_color_at(v)) + '\t');
+            // GCodeViewer::render_legend: the scheme's title (a row marked "\x01"), then the range from the top value down,
+            // each with its palette colour and the scheme's decimals.
+            using V = libvgcode::EViewType;
+            const V type = g_viewer->get_view_type();
+            const char *title = "";
+            unsigned decimals = 2;
+            switch (type) {
+            case V::Height: title = "Layer height (mm)"; break;
+            case V::Width: title = "Line width (mm)"; break;
+            case V::Speed: title = "Speed (mm/s)"; decimals = 0; break;
+            case V::ActualSpeed: title = "Actual Speed (mm/s)"; decimals = 0; break;
+            case V::Acceleration: title = "Acceleration (mm/s²)"; decimals = 0; break;
+            case V::Jerk: title = "Jerk (mm/s)"; decimals = 1; break;
+            case V::FanSpeed: title = "Fan speed (%)"; decimals = 0; break;
+            case V::Temperature: title = "Temperature (℃)"; decimals = 0; break;
+            case V::PressureAdvance: title = "Pressure Advance"; decimals = 3; break;
+            case V::VolumetricFlowRate: title = "Volumetric flow rate (mm³/s)"; break;
+            case V::ActualVolumetricFlowRate: title = "Actual volumetric flow rate (mm³/s)"; break;
+            case V::LayerTimeLinear: title = "Layer Time"; decimals = 1; break; // Orca passes true: one decimal
+            case V::LayerTimeLogarithmic: title = "Layer Time (log)"; decimals = 1; break;
+            default: break;
             }
+            if (*title)
+                rows.push_back(std::string("\x01") + title + '\t');
+            const libvgcode::ColorRange &range = g_viewer->get_color_range(type);
+            const std::vector<float> values = range.get_values();
+            const auto &palette = range.get_palette();
+            auto item = [&](size_t i, float v) {
+                char buf[32];
+                std::snprintf(buf, sizeof(buf), "%.*f", int(decimals), v);
+                rows.push_back(std::string(buf) + '\t' + hex(palette[i]) + '\t');
+            };
+            if (values.size() == 1)
+                item(0, values.front());
+            else if (values.size() == 2) {
+                item(palette.size() - 1, values.back());
+                item(0, values.front());
+            } else
+                for (size_t i = std::min(palette.size(), values.size()); i-- > 0;)
+                    item(i, values[i]);
         }
     }
     if (lock.owns_lock())
