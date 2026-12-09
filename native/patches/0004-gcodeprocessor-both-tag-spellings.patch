@@ -1,0 +1,47 @@
+diff --git a/src/libslic3r/GCode/GCodeProcessor.cpp b/src/libslic3r/GCode/GCodeProcessor.cpp
+index decc4443..125e47c9 100644
+--- a/src/libslic3r/GCode/GCodeProcessor.cpp
++++ b/src/libslic3r/GCode/GCodeProcessor.cpp
+@@ -4427,9 +4427,21 @@ void GCodeProcessor::process_tags(const std::string_view comment, bool producers
+     if (producers_enabled && process_producers_tags(comment))
+         return;
+ 
++    // OrcaDroid: the length of the role, height or width tag [comment] starts with, in either spelling, else 0. The Type 1
++    // prime tower (WipeTower) writes the BBL spelling (" FEATURE: ") for every printer, while the rest of a non-BBL
++    // printer's G-code, and this reader, use the other ("TYPE:"): its moves took the previous role, height and width.
++    auto any_reserved_tag = [&comment](ETags tag) -> size_t {
++        for (const auto *tags : {&Reserved_Tags, &Reserved_Tags_compatible}) {
++            const std::string &t = (*tags)[static_cast<unsigned char>(tag)];
++            if (boost::starts_with(comment, t))
++                return t.size();
++        }
++        return 0;
++    };
++
+     // extrusion role tag
+-    if (boost::starts_with(comment, reserved_tag(ETags::Role))) {
+-        set_extrusion_role(ExtrusionEntity::string_to_role(comment.substr(reserved_tag(ETags::Role).length())));
++    if (const size_t n = any_reserved_tag(ETags::Role)) {
++        set_extrusion_role(ExtrusionEntity::string_to_role(comment.substr(n)));
+         if (m_extrusion_role == erExternalPerimeter)
+             m_seams_detector.activate(true);
+         m_processing_start_custom_gcode = (m_extrusion_role == erCustom && m_g1_line_id == 0);
+@@ -4579,14 +4591,14 @@ void GCodeProcessor::process_tags(const std::string_view comment, bool producers
+ 
+     if (!producers_enabled || m_producer == EProducer::OrcaSlicer) {
+         // height tag
+-        if (boost::starts_with(comment, reserved_tag(ETags::Height))) {
+-            if (!parse_number(comment.substr(reserved_tag(ETags::Height).size()), m_forced_height))
++        if (const size_t n = any_reserved_tag(ETags::Height)) {
++            if (!parse_number(comment.substr(n), m_forced_height))
+                 BOOST_LOG_TRIVIAL(error) << "GCodeProcessor encountered an invalid value for Height (" << comment << ").";
+             return;
+         }
+         // width tag
+-        if (boost::starts_with(comment, reserved_tag(ETags::Width))) {
+-            if (!parse_number(comment.substr(reserved_tag(ETags::Width).size()), m_forced_width))
++        if (const size_t n = any_reserved_tag(ETags::Width)) {
++            if (!parse_number(comment.substr(n), m_forced_width))
+                 BOOST_LOG_TRIVIAL(error) << "GCodeProcessor encountered an invalid value for Width (" << comment << ").";
+             return;
+         }
