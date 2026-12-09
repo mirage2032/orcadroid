@@ -153,7 +153,21 @@ fun SettingsPanel(context: Context, type: Int, mode: Int, revision: Int, onChang
         }.filter { it.groups.isNotEmpty() }
     }
     var pageIndex by remember { mutableIntStateOf(0) }
-    val page = pages.getOrNull(pageIndex.coerceAtMost(pages.lastIndex)) ?: return
+    // Orca's settings search (OptionsSearcher, within the mode's options): while there is a query, every page's matching
+    // options, under "page › group", replace the page tabs. Matched on the option's label, its line's label or its key.
+    var query by remember { mutableStateOf("") }
+    val q = query.trim()
+    val page = if (q.isEmpty()) pages.getOrNull(pageIndex.coerceAtMost(pages.lastIndex)) ?: return
+    else SettingsPage("Search", pages.flatMap { p ->
+        p.groups.mapNotNull { g ->
+            val lines = g.lines.mapNotNull { l ->
+                l.copy(keys = l.keys.filter { k ->
+                    l.label.contains(q, true) || SettingsLayout.def(k)?.label?.contains(q, true) == true || k.contains(q.replace(' ', '_'), true)
+                }).takeIf { it.keys.isNotEmpty() }
+            }
+            if (lines.isEmpty()) null else g.copy(title = "${p.title} › ${g.title}", lines = lines)
+        }
+    })
     var localRevision by remember { mutableIntStateOf(0) }
     val keys = page.groups.flatMap { g -> g.lines.flatMap { it.keys } }
     // Rules first: like Orca, they may fix dependent values before the page shows them.
@@ -169,9 +183,12 @@ fun SettingsPanel(context: Context, type: Int, mode: Int, revision: Int, onChang
     val revert: (String) -> Unit = { key -> Native.revertOption(type, key); localRevision++; onChanged() }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        PrimaryScrollableTabRow(selectedTabIndex = pages.indexOf(page), edgePadding = 0.dp) {
+        androidx.compose.material3.OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
+            placeholder = { Text("Search settings") },
+            trailingIcon = { if (query.isNotEmpty()) androidx.compose.material3.TextButton(onClick = { query = "" }) { Text("✕") } })
+        if (q.isEmpty()) PrimaryScrollableTabRow(selectedTabIndex = pages.indexOf(page), edgePadding = 0.dp) {
             pages.forEachIndexed { i, p -> Tab(selected = p == page, onClick = { pageIndex = i }, text = { Text(p.title) }) }
-        }
+        } else if (page.groups.isEmpty()) Text("No settings match \"$q\".", style = MaterialTheme.typography.bodyMedium)
         for (group in page.groups) {
             // Orca's toggle_line hides the whole line holding a key.
             val lines = group.lines.filter { l -> l.keys.none { toggles[it]?.line == false } && l.keys.any { values[it] != null } }
