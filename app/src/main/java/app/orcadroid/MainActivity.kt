@@ -1130,7 +1130,7 @@ class MainActivity : ComponentActivity() {
     private fun StatusBubble(modifier: Modifier) {
         if (progress == null && status.isEmpty()) return
         // Results fade after a while; failures and the first-run hints (no model yet) stay until tapped.
-        androidx.compose.runtime.LaunchedEffect(status, progress == null) {
+        androidx.compose.runtime.LaunchedEffect(status, progress == null, scene.objectCount > 0) { // a hint goes once a model is added
             if (progress == null && scene.objectCount > 0 && !status.contains("fail", ignoreCase = true)) { delay(6000); status = "" }
         }
         Surface(modifier.clickable(enabled = progress == null) { status = "" }, shape = MaterialTheme.shapes.medium,
