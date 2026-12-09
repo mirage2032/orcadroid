@@ -50,7 +50,7 @@ class AppPreferences(private val prefs: SharedPreferences) {
         set(v) = prefs.edit().putBoolean("auto_arrange", v).apply()
     var keepPainting: Boolean
         get() = prefs.getBoolean("keep_painting", false)
-        set(v) = prefs.edit().putBoolean("keep_painting", v).apply()
+        set(v) { prefs.edit().putBoolean("keep_painting", v).apply(); Native.setKeepPainting(v) }
     /** "drc_bits": 0 lossless, else 8 to 30. */
     var drcBits: Int
         get() = prefs.getInt("drc_bits", 0)

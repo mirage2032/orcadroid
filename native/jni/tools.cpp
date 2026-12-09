@@ -68,7 +68,14 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_simplifyApply(JNIEnv *env, jcla
     ModelObject &mo = *g_model.objects[obj];
     push_undo();
     ModelVolume *mv = mo.volumes[g_simplified->vol];
+    // apply_simplify: painting remapped with keep_painting, else the object's painting cleared (clear_before_change_mesh),
+    // since facet indices of the old mesh mean nothing on the new one.
+    const auto saved = g_keep_painting ? mv->save_painting() : std::nullopt;
+    if (!g_keep_painting)
+        for (ModelVolume *v : mo.volumes)
+            v->reset_extra_facets();
     mv->set_mesh(std::move(g_simplified->its));
+    mv->restore_painting(saved);
     g_simplified.reset();
     mv->calculate_convex_hull();
     mv->invalidate_convex_hull_2d();
@@ -80,6 +87,7 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_simplifyApply(JNIEnv *env, jcla
 // ---- Mesh boolean (Orca's GLGizmoMeshBoolean): two volumes of one object through mcut; op 0 union, 1 difference
 // (source minus tool), 2 intersection. The result replaces the source volume; the tool is deleted when deleteTool
 // (always for union, as in Orca).
+// shortcut: the result is unpainted; Orca remaps both inputs' painting onto it with keep_painting.
 JNIEXPORT void JNICALL Java_app_orcadroid_Native_meshBoolean(JNIEnv *env, jclass, jint obj, jint src, jint tool, jint op, jboolean deleteTool)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -384,7 +392,8 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_cutObject(JNIEnv *env, jclass, 
                                               only_if(flags & 8, A::PlaceOnCutUpper) | only_if(flags & 16, A::PlaceOnCutLower) |
                                               only_if(flags & 32, A::FlipUpper) | only_if(flags & 64, A::FlipLower) |
                                               only_if(dowels > 0, A::CreateDowels) |
-                                              only_if(!has_connectors && !with_groove && mo->cut_id.id().invalid(), A::InvalidateCutInfo);
+                                              only_if(!has_connectors && !with_groove && mo->cut_id.id().invalid(), A::InvalidateCutInfo) |
+                                              only_if(g_keep_painting, A::KeepPaint);
         update_object_cut_id(mo->cut_id, attributes, dowels);
         const Transform3d m = Geometry::translation_transform(Vec3d(cx, cy, cz) - offset) * rotation;
         Cut cut(mo, 0, m, attributes);
@@ -1303,6 +1312,8 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_updateText(JNIEnv *env, jclass,
         return throw_java(env, error.c_str());
     if (snapshot)
         push_undo();
+    else
+        touch_model(); // later keystrokes: no undo step, but the view (GLVolumes) and autosave must see the change
     ModelObject &mo = *g_model.objects[obj];
     ModelVolume &v = *mo.volumes[vol];
     v.set_mesh(std::move(mesh));
@@ -1435,6 +1446,8 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_updateSvg(JNIEnv *env, jclass, 
         return throw_java(env, error.empty() ? "The SVG gave an empty shape" : error.c_str());
     if (snapshot)
         push_undo();
+    else
+        touch_model(); // later keystrokes: no undo step, but the view (GLVolumes) and autosave must see the change
     v.set_mesh(std::move(mesh));
     v.set_new_unique_id();
     v.calculate_convex_hull();

@@ -1,15 +1,24 @@
 package app.orcadroid
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Switch
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -85,90 +94,86 @@ fun CalibrationDialog(onDismiss: () -> Unit, onFlow: (type: Int, pattern: Int) -
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Calibration") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-                androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Calibration.entries.forEach { t -> FilterChip(selected = test == t, onClick = { test = t }, label = { Text(t.title) }) }
+        // Wider than the platform's dialog, so the values beside their labels are not cut short.
+        modifier = Modifier.fillMaxWidth(0.94f).widthIn(max = 560.dp),
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        // The title is the test picker (Orca's Calibration menu), under a small "Calibration" label.
+        title = {
+            var open by remember { mutableStateOf(false) }
+            Column {
+                Text("Calibration", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Box {
+                    Row(Modifier.clickable { open = true }, verticalAlignment = Alignment.CenterVertically) {
+                        Text(test.title)
+                        Text(" ▾", color = MaterialTheme.colorScheme.primary)
+                    }
+                    DropdownMenu(open, onDismissRequest = { open = false }) {
+                        Calibration.entries.forEach { t -> DropdownMenuItem(text = { Text(t.title) }, onClick = { open = false; test = t }) }
+                    }
                 }
+            }
+        },
+        text = {
+            // Laid out like the settings lists: a label on the left, its value on the right, one test at a time.
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (test == Calibration.FLOW_RATE) {
-                    Chips(listOf("Pass 1 (Coarse)", "Pass 2 (Fine)", "YOLO (Recommended)", "YOLO (Perfectionist)"), flowType) { flowType = it }
-                    Text("Top surface pattern", style = MaterialTheme.typography.labelLarge)
-                    Chips(listOf("Archimedean Chords", "Monotonic"), flowPattern) { flowPattern = it }
+                    Choice("Type", listOf("Pass 1 (Coarse)", "Pass 2 (Fine)", "YOLO (Recommended)", "YOLO (Perfectionist)"), flowType) { flowType = it }
+                    Choice("Top surface pattern", listOf("Archimedean Chords", "Monotonic"), flowPattern) { flowPattern = it }
                 }
                 if (test == Calibration.PRESSURE_ADVANCE) {
-                    Chips(listOf("PA Tower", "PA Line", "PA Pattern"), paMethod) { paMethod = it; resetPa() }
-                    Chips(listOf("DDE", "Bowden"), if (bowden) 1 else 0) { bowden = it == 1; resetPa() }
+                    Choice("Method", listOf("PA Tower", "PA Line", "PA Pattern"), paMethod) { paMethod = it; resetPa() }
+                    Choice("Extruder type", listOf("DDE", "Bowden"), if (bowden) 1 else 0) { bowden = it == 1; resetPa() }
                 }
-                if (test == Calibration.TEMPERATURE) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    tempPresets.forEach { (name, range) ->
-                        FilterChip(selected = start == range.first.toDouble().toString() && end == range.second.toDouble().toString(),
-                            onClick = { start = range.first.toDouble().toString(); end = range.second.toDouble().toString() }, label = { Text(name) })
+                if (test == Calibration.TEMPERATURE) {
+                    val preset = tempPresets.indexOfFirst { (_, r) -> start == r.first.toDouble().toString() && end == r.second.toDouble().toString() }
+                    Choice("Filament type", tempPresets.map { it.first }, preset) { i ->
+                        start = tempPresets[i].second.first.toDouble().toString(); end = tempPresets[i].second.second.toDouble().toString()
                     }
                 }
                 if (test.motion) {
-                    Text("Test model", style = MaterialTheme.typography.labelLarge)
-                    Chips(listOf("Ringing Tower", "Fast Tower") + if (test == Calibration.CORNERING) listOf("SCV-V2") else emptyList(), model) { model = it }
-                    if (test != Calibration.CORNERING && shapers.isNotEmpty()) {
-                        Text("Input shaper type", style = MaterialTheme.typography.labelLarge)
-                        Chips(shapers, shaper.coerceIn(0, shapers.size - 1)) { shaper = it }
-                    }
+                    Choice("Test model", listOf("Ringing Tower", "Fast Tower") + if (test == Calibration.CORNERING) listOf("SCV-V2") else emptyList(), model) { model = it }
+                    if (test != Calibration.CORNERING && shapers.isNotEmpty())
+                        Choice("Input shaper type", shapers, shaper.coerceIn(0, shapers.size - 1)) { shaper = it }
                     when (test) {
                         Calibration.INPUT_SHAPING_FREQ -> {
-                            Text(if (rrf) "Frequency (Start / End), Hz" else "X Start / End, Hz", style = MaterialTheme.typography.labelMedium)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                NumText("Start", fx0, Modifier.weight(1f)) { fx0 = it }; NumText("End", fx1, Modifier.weight(1f)) { fx1 = it }
-                            }
+                            Num(if (rrf) "Frequency start" else "X start", fx0, "Hz") { fx0 = it }
+                            Num(if (rrf) "Frequency end" else "X end", fx1, "Hz") { fx1 = it }
                             if (!rrf) {
-                                Text("Y Start / End, Hz", style = MaterialTheme.typography.labelMedium)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    NumText("Start", fy0, Modifier.weight(1f)) { fy0 = it }; NumText("End", fy1, Modifier.weight(1f)) { fy1 = it }
-                                }
+                                Num("Y start", fy0, "Hz") { fy0 = it }
+                                Num("Y end", fy1, "Hz") { fy1 = it }
                             }
-                            NumText("Damp", mStart, Modifier.fillMaxWidth()) { mStart = it }
-                            Text("Recommended: Set Damp to 0.\nThis will use the printer's default or saved value.", style = MaterialTheme.typography.bodySmall)
+                            Num("Damp", mStart) { mStart = it }
+                            Note("Recommended: Set Damp to 0.\nThis will use the printer's default or saved value.")
                         }
                         Calibration.INPUT_SHAPING_DAMP -> {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                NumText(if (rrf) "Frequency, Hz" else "Freq X, Hz", fx0, Modifier.weight(1f)) { fx0 = it }
-                                if (!rrf) NumText("Freq Y, Hz", fy0, Modifier.weight(1f)) { fy0 = it }
-                            }
-                            Text("Damping factor (Start / End)", style = MaterialTheme.typography.labelMedium)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                NumText("Start", mStart, Modifier.weight(1f)) { mStart = it }; NumText("End", mEnd, Modifier.weight(1f)) { mEnd = it }
-                            }
+                            Num(if (rrf) "Frequency" else "Freq X", fx0, "Hz") { fx0 = it }
+                            if (!rrf) Num("Freq Y", fy0, "Hz") { fy0 = it }
+                            Num("Damping start", mStart) { mStart = it }
+                            Num("Damping end", mEnd) { mEnd = it }
                         }
                         else -> {
-                            Text(if (jd) "Junction deviation, mm" else "Jerk, mm/s", style = MaterialTheme.typography.labelMedium)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                NumText("Start", mStart, Modifier.weight(1f)) { mStart = it }; NumText("End", mEnd, Modifier.weight(1f)) { mEnd = it }
-                            }
-                            Text("Note: Lower values = sharper corners but slower speeds." + if (jd)
-                                "\nMarlin 2 Junction Deviation detected:\nTo test Classic Jerk, set 'Maximum Junction Deviation' in Motion ability to 0." else "",
-                                style = MaterialTheme.typography.bodySmall)
+                            val unit = if (jd) "mm" else "mm/s"
+                            Num(if (jd) "Junction deviation start" else "Jerk start", mStart, unit) { mStart = it }
+                            Num(if (jd) "Junction deviation end" else "Jerk end", mEnd, unit) { mEnd = it }
+                            Note("Note: Lower values = sharper corners but slower speeds." + if (jd)
+                                "\nMarlin 2 Junction Deviation detected:\nTo test Classic Jerk, set 'Maximum Junction Deviation' in Motion ability to 0." else "")
                         }
                     }
                 }
-                if (test.unit.isNotEmpty()) Text("Values in ${test.unit}", style = MaterialTheme.typography.labelMedium)
-                if (test != Calibration.FLOW_RATE && !test.motion) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    NumText("Start", start, Modifier.weight(1f)) { start = it }
-                    NumText("End", end, Modifier.weight(1f)) { end = it }
-                    if (test.step != null) NumText("Step", step, Modifier.weight(1f)) { step = it }
+                if (test != Calibration.FLOW_RATE && !test.motion) {
+                    Num("Start", start, test.unit) { start = it }
+                    Num("End", end, test.unit) { end = it }
+                    if (test.step != null) Num("Step", step, test.unit) { step = it }
                 }
                 if (test == Calibration.PRESSURE_ADVANCE && paMethod == 2) {
                     // m_tiBMAccels / m_tiBMSpeeds: optional lists; one test per pair (batch mode).
-                    OutlinedTextField(accels, { accels = it }, Modifier.fillMaxWidth(), singleLine = true,
-                        label = { Text("Accelerations, mm/s²") }, placeholder = { Text("optional, e.g. 1000,3000") })
-                    OutlinedTextField(speeds, { speeds = it }, Modifier.fillMaxWidth(), singleLine = true,
-                        label = { Text("Speeds, mm/s") }, placeholder = { Text("optional, e.g. 50,100") })
+                    Num("Accelerations", accels, "mm/s²", "optional", numeric = false) { accels = it }
+                    Num("Speeds", speeds, "mm/s", "optional", numeric = false) { speeds = it }
+                    Note("Optional lists, e.g. 1000,3000: one test per pair.")
                 }
-                if (test.resize || (test == Calibration.PRESSURE_ADVANCE && paLine)) Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(resize, { resize = it })
-                    Text(if (test.resize) "Auto-scale for nozzle" else "Print numbers")
-                }
-                Text("This replaces the plate with the test model and changes the selected presets for it, as Orca does.",
-                    style = MaterialTheme.typography.bodySmall)
+                if (test.resize || (test == Calibration.PRESSURE_ADVANCE && paLine))
+                    Toggle(if (test.resize) "Auto-scale for nozzle" else "Print numbers", resize) { resize = it }
+                Note("This starts a new project with the test model and changes the selected presets for it, as Orca does.")
             }
         },
         confirmButton = {
@@ -195,18 +200,47 @@ fun CalibrationDialog(onDismiss: () -> Unit, onFlow: (type: Int, pattern: Int) -
     )
 }
 
+/** A settings-list row: the label on the left, its control on the right. */
 @Composable
-private fun Chips(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        labels.forEachIndexed { i, l -> FilterChip(selected = selected == i, onClick = { onSelect(i) }, label = { Text(l) }) }
+private fun LabelRow(label: String, control: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Spacer(Modifier.width(8.dp))
+        control()
+    }
+}
+
+/** A choice as a drop-down, like the settings' option menus; [selected] -1 shows "Custom". */
+@Composable
+private fun Choice(label: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit) = LabelRow(label) {
+    var open by remember { mutableStateOf(false) }
+    Box(Modifier.width(CONTROL)) { // starts where the number fields' values start
+        TextButton(onClick = { open = true }) {
+            Text(options.getOrNull(selected) ?: "Custom", Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(" ▾")
+        }
+        DropdownMenu(open, onDismissRequest = { open = false }) {
+            options.forEachIndexed { i, o -> DropdownMenuItem(text = { Text(o) }, onClick = { open = false; onSelect(i) }) }
+        }
     }
 }
 
 @Composable
-private fun NumText(label: String, value: String, modifier: Modifier, onChange: (String) -> Unit) {
-    androidx.compose.material3.OutlinedTextField(value, onChange, modifier, label = { Text(label) }, singleLine = true,
-        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal))
-}
+private fun Num(label: String, value: String, unit: String = "", placeholder: String = "", numeric: Boolean = true, onChange: (String) -> Unit) =
+    LabelRow(label) {
+        OutlinedTextField(value, onChange, Modifier.width(CONTROL), singleLine = true, textStyle = MaterialTheme.typography.bodyMedium,
+            suffix = if (unit.isNotEmpty()) ({ Text(unit, maxLines = 1) }) else null,
+            placeholder = if (placeholder.isNotEmpty()) ({ Text(placeholder) }) else null,
+            keyboardOptions = KeyboardOptions(keyboardType = if (numeric) KeyboardType.Decimal else KeyboardType.Text))
+    }
+
+@Composable
+private fun Toggle(label: String, on: Boolean, onChange: (Boolean) -> Unit) = LabelRow(label) { Switch(on, onChange) }
+
+@Composable
+private fun Note(text: String) = Text(text, style = MaterialTheme.typography.bodySmall)
+
+private val CONTROL = 190.dp
 
 private fun parseValues(text: String): DoubleArray =
     text.split(',', ' ').mapNotNull { it.trim().toIntOrNull() }.filter { it > 0 }.map { it.toDouble() }.toDoubleArray()

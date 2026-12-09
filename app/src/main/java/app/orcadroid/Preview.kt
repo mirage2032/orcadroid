@@ -157,7 +157,7 @@ fun PreviewOverlay(stale: Boolean, onTicksChanged: () -> Unit, onCardHeight: (In
         }
     }
     var boxH by remember { mutableStateOf(0) }
-    Box(Modifier.fillMaxSize().onSizeChanged { boxH = it.height }) {
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().onSizeChanged { boxH = it.height }) {
         // Bottom: the moves of the top layer, then the card (kept while the plate slices again, so it stays open).
         val setLayers = { lo: Int, hi: Int -> state = state.copy(low = lo, high = hi); onGl { Native.previewSetLayers(lo, hi) } }
         var bottomH by remember { mutableStateOf(0) }
@@ -180,10 +180,12 @@ fun PreviewOverlay(stale: Boolean, onTicksChanged: () -> Unit, onCardHeight: (In
                     else -> "Loading preview…"
                 }, Modifier.padding(16.dp))
             }
-            return@Box
+            return@BoxWithConstraints
         }
         // Colour scheme, total time and legend (top left): one compact row; the legend opens under it.
-        Column(Modifier.align(Alignment.TopStart).padding(8.dp).widthIn(max = 280.dp)
+        Column(Modifier.align(Alignment.TopStart).padding(8.dp)
+            // Up to the layer slider (64 dp on the right), so the whole row fits on most phones; it scrolls when not.
+            .widthIn(max = (maxWidth - 80.dp).coerceAtLeast(280.dp))
             .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 2.dp)) {
             // One line, scrolling sideways when a long scheme name ("Pressure Advance") would wrap the buttons.
             Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {

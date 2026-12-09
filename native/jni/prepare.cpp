@@ -205,7 +205,8 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_prepareSurfaceCreated(JNIEnv*, 
 
 // GLCanvas3D::_render_bed: the printer's bed model and the axes, before the plate (grid, logo) goes over them: a bed
 // model's top can stand above z = 0 (Qidi's 0.35 mm). From [view] and [projection] (column-major).
-JNIEXPORT void JNICALL Java_app_orcadroid_Native_prepareBed(JNIEnv* env, jclass, jfloatArray view, jfloatArray projection, jboolean dark)
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_prepareBed(JNIEnv* env, jclass, jfloatArray view, jfloatArray projection, jboolean dark,
+                                                              jboolean bottom)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     load_shaders();
@@ -217,7 +218,8 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_prepareBed(JNIEnv* env, jclass,
     const BuildVolume build_volume(plate.shape, GUI::gl_printer_config().opt_float("printable_height"), {}, {});
     glsafe(::glEnable(GL_DEPTH_TEST));
     render_axes(build_volume, vm, pm);
-    render_bed_model(build_volume, vm, pm, dark);
+    if (!bottom) // Bed3D::render_system: from below the bed (!is_looking_downward) the model is not drawn
+        render_bed_model(build_volume, vm, pm, dark);
 }
 
 // Draws the objects from [view] and [projection] (column-major). [states]: each object's instance 0 matrix as the

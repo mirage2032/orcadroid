@@ -131,7 +131,9 @@ object SettingsLayout {
         return result
     }
 
-    fun def(key: String) = defs[key]
+    /** Looked up on its own when the tabs are not loaded yet: the plate dialog's choices were empty until Settings opened. */
+    fun def(key: String) = if (key in defs) defs[key]
+        else Native.optionDefs(arrayOf(key)).firstOrNull()?.takeIf { it.isNotEmpty() }?.let { OptionDef(it.split('\u001e')) }.also { defs[key] = it }
 }
 
 /**

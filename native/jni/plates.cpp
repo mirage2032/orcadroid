@@ -301,18 +301,97 @@ bool has_wipe_tower(const DynamicPrintConfig &config)
     return g_bundle && g_bundle->filament_presets.size() > 1 && config.has("enable_prime_tower") && config.opt_bool("enable_prime_tower");
 }
 
-// The current plate's prime tower in world mm: x, y (front-left corner), width, depth, height; empty when none.
-JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_wipeTower(JNIEnv *env, jclass)
+// PartPlate::get_extruders(true): the filaments plate p prints with (parts and their paint, layer ranges, feature
+// and support filaments, tool changes), each id past the last slot printed with filament 1.
+static std::set<int> plate_filaments(const DynamicPrintConfig &config, const BoundingBoxf &bed, int p)
+{
+    const auto *colours = config.option<ConfigOptionStrings>("filament_colour");
+    const int count = colours ? int(colours->values.size()) : 1;
+    auto printed = [count](int id) { return id <= count ? id : 1; };
+    static const char *features[] = {"outer_wall_filament_id", "inner_wall_filament_id", "sparse_infill_filament_id",
+                                     "internal_solid_filament_id", "top_surface_filament_id", "bottom_surface_filament_id"};
+    auto opt_int = [](const ModelConfig &c, const char *k) { const ConfigOption *o = c.option(k); return o ? o->getInt() : 0; };
+    std::set<int> used;
+    for (const ModelObject *mo : g_model.objects) {
+        bool on = false;
+        for (size_t i = 0; i < mo->instances.size() && !on; ++i)
+            on = plate_of(bed, *mo, i) == p;
+        if (!on)
+            continue;
+        for (const ModelVolume *mv : mo->volumes) {
+            for (int e : mv->get_extruders())
+                used.insert(e == mv->extruder_id() ? printed(e) : e);
+            if (mv->is_model_part() || mv->is_modifier())
+                for (const char *k : features)
+                    if (int e = opt_int(mv->config, k); e > 0) used.insert(printed(e));
+        }
+        for (const auto &[range, rc] : mo->layer_config_ranges) {
+            if (int e = opt_int(rc, "extruder"); e > 0) used.insert(printed(e));
+            for (const char *k : features)
+                if (int e = opt_int(rc, k); e > 0) used.insert(printed(e));
+        }
+        // The object's own choice, else the print's (Orca's walls fall back to each other).
+        auto pick = [&](const char *k, const char *alt) {
+            int e = opt_int(mo->config, k);
+            if (e == 0 && alt) e = opt_int(mo->config, alt);
+            if (e != 0) return printed(e);
+            e = config.has(k) ? config.opt_int(k) : 0;
+            if (e == 0 && alt && config.has(alt)) e = config.opt_int(alt);
+            return e <= count ? e : 1;
+        };
+        const ConfigOption *sup = mo->config.option("enable_support"), *raft = mo->config.option("raft_layers");
+        const bool support = sup || raft ? (sup && sup->getBool()) || (raft && raft->getInt() > 0)
+                                         : config.opt_bool("enable_support") || config.opt_int("raft_layers") > 0;
+        if (support)
+            for (const char *k : {"support_interface_filament", "support_filament"})
+                if (int e = pick(k, nullptr); e > 0) used.insert(e);
+        for (int f = 0; f < 6; ++f)
+            if (int e = pick(features[f], f == 0 ? features[1] : f == 1 ? features[0] : nullptr); e > 0) used.insert(e);
+    }
+    if (auto it = g_model.plates_custom_gcodes.find(p); it != g_model.plates_custom_gcodes.end())
+        for (const CustomGCode::Item &item : it->second.gcodes)
+            if (item.type == CustomGCode::ToolChange && item.extruder <= count)
+                used.insert(item.extruder);
+    return used;
+}
+
+// Whether plate p prints a prime tower, as reload_scene shows one: libslic3r's rule for the filaments it uses and,
+// printed by object, its printable instances. shortcut: mixed filaments are not counted.
+bool plate_prints_tower(const DynamicPrintConfig &config, const BoundingBoxf &bed, int p)
+{
+    int printable = 0;
+    bool any = false;
+    for (const ModelObject *mo : g_model.objects)
+        for (size_t i = 0; i < mo->instances.size(); ++i)
+            if (plate_of(bed, *mo, i) == p) {
+                any = true;
+                printable += mo->printable && mo->instances[i]->printable;
+            }
+    if (!any)
+        return false;
+    const auto *seq = config.option<ConfigOptionEnum<PrintSequence>>("print_sequence");
+    return prime_tower_is_printed(config, seq ? seq->value : PrintSequence::ByLayer, int(plate_filaments(config, bed, p).size()), printable, false);
+}
+
+// The prime towers in world mm, as GLCanvas3D::reload_scene shows them: one per plate holding objects, each
+// plate index, x, y (front-left corner), width, depth, height; empty when the settings print none.
+JNIEXPORT jfloatArray JNICALL Java_app_orcadroid_Native_wipeTowers(JNIEnv *env, jclass)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     std::vector<float> out;
     if (g_bundle) {
-        DynamicPrintConfig config = current_config();
-        config.apply(g_plates[g_current_plate].config);
-        if (has_wipe_tower(config)) {
-            const TowerBox b = wipe_tower_box(config, g_current_plate);
-            const Vec2d o = plate_origin(bed_box(), g_current_plate);
-            out = {float(b.x + o.x()), float(b.y + o.y()), float(b.w), float(b.d), float(std::max(b.h, 1.))};
+        const BoundingBoxf bed = bed_box();
+        const DynamicPrintConfig base = current_config();
+        for (int p = 0; p < plate_count(); ++p) {
+            DynamicPrintConfig config = base;
+            config.apply(g_plates[p].config);
+            if (!has_wipe_tower(config))
+                continue;
+            if (!plate_prints_tower(config, bed, p))
+                continue;
+            const TowerBox b = wipe_tower_box(config, p);
+            const Vec2d o = plate_origin(bed, p);
+            out.insert(out.end(), {float(p), float(b.x + o.x()), float(b.y + o.y()), float(b.w), float(b.d), float(std::max(b.h, 1.))});
         }
     }
     jfloatArray arr = env->NewFloatArray(jsize(out.size()));

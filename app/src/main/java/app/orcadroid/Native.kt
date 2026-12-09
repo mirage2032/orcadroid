@@ -78,7 +78,7 @@ object Native {
     @JvmStatic external fun prepareSurfaceCreated()
 
     /** Draws the printer's bed model and the axes (Orca's _render_bed), before the plate grid and logo. GL thread. */
-    @JvmStatic external fun prepareBed(view: FloatArray, projection: FloatArray, dark: Boolean)
+    @JvmStatic external fun prepareBed(view: FloatArray, projection: FloatArray, dark: Boolean, bottom: Boolean)
 
     /**
      * Draws the objects as Orca's GLVolumes. [states]: each object's instance 0 matrix as shown (16 floats each);
@@ -484,8 +484,9 @@ object Native {
      * Orca's Import Configs: user presets from .json / .zip / .orca_* files, loading the makers their parents come from.
      * One line per preset: "1\tname" imported, "0\tname\treason" skipped; a last "2\tcount" for settings substituted.
      */
-    /** The current plate's prime tower: x, y (front-left corner), width, depth, height in world mm; empty when none. */
-    @JvmStatic external fun wipeTower(): FloatArray
+    /** The prime towers of the plates holding objects: plate, x, y (front-left corner), width, depth, height in world
+     *  mm each; empty when none. */
+    @JvmStatic external fun wipeTowers(): FloatArray
 
     /** Orca's prime tower drag: the current plate's tower to world (x, y), its front-left corner, kept on the bed. */
     @JvmStatic external fun setWipeTower(x: Float, y: Float)
@@ -496,6 +497,8 @@ object Native {
     @JvmStatic external fun importConflicts(paths: Array<String>): Array<String>
 
     /** Orca's Replace with 3D file: volume [vol] of object [obj] takes the mesh of the model file at [path]. Throws on failure. */
+    /** Orca's "Keep painted feature after mesh change" for split, cut and simplify. */
+    @JvmStatic external fun setKeepPainting(on: Boolean)
     @JvmStatic external fun replaceVolume(obj: Int, vol: Int, path: String, keepPainting: Boolean)
     /** Orca's Export Configs: the selected non-system presets as .json files in [dir]; returns their paths. */
     @JvmStatic external fun exportPresets(dir: String): Array<String>

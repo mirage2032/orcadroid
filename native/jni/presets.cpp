@@ -1,6 +1,8 @@
 // Presets: makers and user presets, the selected printer, filaments and process, import/export, the settings editor
 // (PresetBundle, Tab.cpp, PresetComboBoxes.cpp).
 #include "orcajni.hpp"
+#include <cmath>
+#include <limits>
 
 extern "C" {
 
@@ -9,6 +11,10 @@ extern "C" {
 // maker's system preset would then miss its parent and be skipped, so the makers user presets depend on are loaded too.
 static std::string g_vendor;                 // the maker picked in the printer picker
 static std::set<std::string> g_extra_vendors; // makers loaded only because user presets inherit from them
+// The process before a maker was loaded (loadVendor replaces the profiles), for the next printer's process choice
+// as Orca's update_compatible makes it from the process still selected.
+static std::string g_prev_print_alias;
+static double g_prev_layer_height = 0;
 
 // System preset name -> its maker, from every maker's index (resources/profiles/<maker>.json), read once.
 static const std::map<std::string, std::string> &preset_vendors()
@@ -177,6 +183,11 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_loadVendor(JNIEnv *env,
             if (p.is_system && p.vendor != nullptr && p.vendor->id == vendor)
                 names.push_back(p.name);
         std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_bundle) {
+            const Preset &old = g_bundle->prints.get_edited_preset();
+            g_prev_print_alias = old.alias;
+            g_prev_layer_height = old.config.opt_float("layer_height");
+        }
         g_bundle = std::move(bundle);
         g_vendor = vendor;
         g_extra_vendors = std::move(extra);
@@ -268,7 +279,27 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_selectPreset(JNIEnv *env, j
                         break;
                     }
         };
-        pick(g_bundle->prints, pc.opt_string("default_print_profile"));
+        const std::string want_print = pc.opt_string("default_print_profile");
+        const Preset *def_print = g_bundle->prints.find_preset(want_print, false);
+        if (g_prev_layer_height > 0 && (def_print == nullptr || !def_print->is_compatible)) {
+            // 71 printer profiles name a process that does not exist: Orca's PreferedPrintProfileMatch on the process
+            // the previous maker had (same alias first, then the same layer height), not the first one listed.
+            const std::string alias = g_prev_print_alias;
+            const double lh = g_prev_layer_height;
+            const Preset &best = g_bundle->prints.first_compatible([&](const Preset &p) {
+                if (p.is_default || p.is_external)
+                    return 0;
+                if (!alias.empty() && p.alias == alias)
+                    return std::numeric_limits<int>::max();
+                int q = (p.name == want_print) + 1 + (p.is_visible ? 1 : 0);
+                return std::abs(p.config.opt_float("layer_height") - lh) < 0.0005 ? q * 10 : q;
+            });
+            if (!best.is_default)
+                g_bundle->prints.select_preset_by_name(best.name, true);
+        } else
+            pick(g_bundle->prints, want_print);
+        g_prev_print_alias.clear();
+        g_prev_layer_height = 0;
         const auto *fil = pc.option<ConfigOptionStrings>("default_filament_profile");
         pick(g_bundle->filaments, fil != nullptr && !fil->values.empty() ? fil->values.front() : std::string());
         g_bundle->update_compatible(PresetSelectCompatibleType::Always); // filaments can depend on the process

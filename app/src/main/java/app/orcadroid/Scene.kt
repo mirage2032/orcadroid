@@ -542,6 +542,9 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     /** A one-off message for the status bubble (MainActivity shows it, then clears it). */
     var notice by mutableStateOf("")
     private var lastPoseEdit = 0L
+
+    /** A pose gesture is under way: its later edits take no snapshot, so they don't change the model generation. */
+    val posing get() = android.os.SystemClock.uptimeMillis() - lastPoseEdit <= 500
     private var lastPoseObject = -1
 
     fun changed() {
@@ -560,9 +563,12 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
         if (g.isNotEmpty() && g.all { it < objectCount }) selectGroup(g, primary)
     }
 
-    /** Re-reads the current plate's prime tower (several filaments) for the 3D view. */
+    /** Re-reads the prime towers (several filaments) for the 3D view: the current plate's can be dragged. */
     fun refreshWipeTower() {
-        renderer.wipeTower = Native.wipeTower().takeIf { it.size >= 5 }
+        val all = Native.wipeTowers().toList().chunked(6)
+        val current = currentPlate
+        renderer.wipeTower = all.firstOrNull { it[0].toInt() == current }?.drop(1)?.toFloatArray()
+        renderer.otherWipeTowers = all.filter { it[0].toInt() != current }.map { it.drop(1).toFloatArray() }
         redraw()
     }
 

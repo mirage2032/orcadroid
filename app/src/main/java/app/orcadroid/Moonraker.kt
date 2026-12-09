@@ -8,6 +8,8 @@ import java.util.UUID
 
 /** Klipper's Moonraker API: https://moonraker.readthedocs.io/en/latest/web_api/. Blocking; call off the main thread. */
 class Moonraker(baseUrl: String, private val apiKey: String) {
+    private companion object { const val STALL_MS = 60_000L }
+
     private val base = baseUrl.trim().trimEnd('/').let { if ("://" in it) it else "http://$it" }
 
     /** Klippy state and hostname, e.g. "ready (voron)". Throws on failure. */
@@ -52,7 +54,24 @@ class Moonraker(baseUrl: String, private val apiKey: String) {
                 c.doOutput = true
                 c.setChunkedStreamingMode(64 * 1024) // stream large G-code instead of buffering it
                 c.setRequestProperty("Content-Type", contentType)
-                c.outputStream.use(body)
+                // Writes have no timeout: a printer that drops off Wi-Fi mid-upload would block here for many minutes
+                // with no way to cancel. Disconnecting unblocks the write; STALL_MS without progress counts as a drop.
+                // shortcut: Orca's upload dialog has a Cancel button instead.
+                val last = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
+                val stalled = java.util.concurrent.atomic.AtomicBoolean(false)
+                val watchdog = java.util.Timer(true)
+                watchdog.schedule(object : java.util.TimerTask() {
+                    override fun run() { if (System.currentTimeMillis() - last.get() > STALL_MS) { stalled.set(true); c.disconnect() } }
+                }, 1000, 1000)
+                try {
+                    object : java.io.FilterOutputStream(c.outputStream) {
+                        override fun write(b: ByteArray, off: Int, len: Int) { out.write(b, off, len); last.set(System.currentTimeMillis()) }
+                    }.use(body)
+                } catch (e: java.io.IOException) {
+                    throw if (stalled.get()) RuntimeException("the printer stopped receiving data for ${STALL_MS / 1000} s") else e
+                } finally {
+                    watchdog.cancel()
+                }
             }
             val code = c.responseCode
             val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()

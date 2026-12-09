@@ -36,9 +36,11 @@ class RecentProjects(private val context: Context, private val prefs: SharedPref
     /** Keeps a project document to reopen later: Android's lasting permission, then first in the list (Orca's "Maximum recent files"). */
     fun remember(uri: Uri, write: Boolean = false) {
         val resolver = context.contentResolver
-        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0) else null
-        } ?: return
+        val name = runCatching { // throws when the permission is gone (a recent project after a reinstall)
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0) else null
+            }
+        }.getOrNull() ?: return
         if (!name.endsWith(".3mf", true)) return
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or (if (write) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
         if (runCatching { resolver.takePersistableUriPermission(uri, flags) }.isFailure) return

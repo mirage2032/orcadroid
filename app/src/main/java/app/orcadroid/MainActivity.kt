@@ -223,6 +223,7 @@ class MainActivity : ComponentActivity() {
         sidebarOpen = prefs.getBoolean("sidebar_open", true)
         if (appPrefs.defaultPage == 1) tab = TAB_PREPARE
         Native.init(filesDir.absolutePath, cacheDir.absolutePath, File(filesDir, "resources").absolutePath)
+        Native.setKeepPainting(appPrefs.keepPainting)
         val renderer = ModelRenderer().apply { meshSource = { Native.getMesh(it) }; overlaySource = { Native.getVolumeOverlay(it) } }
         scene = Scene(renderer) { if (::view.isInitialized) view.requestRender() }
         scene.density = resources.displayMetrics.density
@@ -295,7 +296,7 @@ class MainActivity : ComponentActivity() {
      * keeps the last one (the plate is empty at startup, before a restore); New project drops it.
      */
     private fun backup() {
-        if (!appPrefs.backup || busy || restoreQuestion || !::startup.isInitialized || !startup.isCompleted || scene.objectCount == 0) return
+        if (!appPrefs.backup || busy || restoreQuestion || !::startup.isInitialized || !startup.isCompleted || scene.objectCount == 0 || scene.posing) return // after the gesture: its last pose
         val state = backupState()
         if (state == backedUp) return
         backedUp = state
@@ -816,11 +817,14 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Starts an Orca calibration test: a new project with its model and Orca's settings for it. */
-    private fun calibrate(test: Calibration, run: () -> Int) {
+    private fun calibrate(test: Calibration, run: () -> Int) = confirmClose { // Orca's new_project asks to save first
         busy = true
         status = "Preparing ${test.title}…"
         lifecycleScope.launch {
             startup.join()
+            // Orca's calib_* start with new_project: one plate. Without it the test went on the current plate, among
+            // the other plates' emptied tabs, and the PA line (drawn in bed coordinates) came out shifted off the bed.
+            newProject()
             status = withContext(Dispatchers.Default) {
                 runCatching {
                     run()
@@ -1126,7 +1130,7 @@ class MainActivity : ComponentActivity() {
     private fun StatusBubble(modifier: Modifier) {
         if (progress == null && status.isEmpty()) return
         // Results fade after a while; failures and the first-run hints (no model yet) stay until tapped.
-        androidx.compose.runtime.LaunchedEffect(status, progress == null) {
+        androidx.compose.runtime.LaunchedEffect(status, progress == null, scene.objectCount > 0) { // a hint goes once a model is added
             if (progress == null && scene.objectCount > 0 && !status.contains("fail", ignoreCase = true)) { delay(6000); status = "" }
         }
         Surface(modifier.clickable(enabled = progress == null) { status = "" }, shape = MaterialTheme.shapes.medium,
