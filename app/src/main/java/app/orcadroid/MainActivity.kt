@@ -925,26 +925,58 @@ class MainActivity : ComponentActivity() {
     private var plateSettingsOpen by mutableStateOf(false)
     private var plateSettingsRev by mutableIntStateOf(0)
 
-    /** Orca's PlateSettingsDialog for the current plate: name, bed type, print sequence, spiral vase; "Same as global" unsets. */
+    /**
+     * Orca's PlateSettingsDialog for the current plate: name, bed type, print sequence, spiral vase ("Same as global"
+     * unsets), and the first and other layers' filament sequences (Auto unsets).
+     */
     @Composable
     private fun PlateSettingsDialog() {
         val plate = scene.currentPlate
         val v = remember(plate) { Native.plateSettings(plate).toMutableList().let { androidx.compose.runtime.mutableStateListOf(*it.toTypedArray()) } }
+        val count = filaments.size.coerceAtLeast(1)
+        var firstSeq by remember(plate) { mutableStateOf(v[4].takeIf { it.isNotBlank() }?.let { t -> filamentOrder(t.split(',').mapNotNull { it.trim().toIntOrNull() }, count) }) }
+        var otherSeq by remember(plate) { mutableStateOf(parseOtherLayers(v[5], v[6], count).takeIf { it.isNotEmpty() }) }
+        val seqError = otherSeq?.let(::otherLayersError)
         androidx.compose.material3.AlertDialog(onDismissRequest = { plateSettingsOpen = false },
             title = { Text("Plate settings") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     androidx.compose.material3.OutlinedTextField(v[0], { v[0] = it }, label = { Text("Plate name") }, singleLine = true)
                     PlateChoice("Bed type", "curr_bed_type", "Same as Global Plate Type", v[1]) { v[1] = it }
                     PlateChoice("Print sequence", "print_sequence", "Same as Global Print Sequence", v[2]) { v[2] = it }
                     PlateChoice("Spiral vase", "spiral_mode", "Same as Global", v[3]) { v[3] = it }
+                    SeqChoice("First layer filament sequence", firstSeq != null) { firstSeq = if (it) filamentOrder(emptyList(), count) else null }
+                    firstSeq?.let { o -> FilamentOrderList(o, filaments) { firstSeq = it } }
+                    SeqChoice("Other layers filament sequence", otherSeq != null) {
+                        otherSeq = if (it) listOf(LayerSeq(SEQ_MIN_LAYER, SEQ_END_LAYER, filamentOrder(emptyList(), count))) else null
+                    }
+                    otherSeq?.let { s -> OtherLayersList(s, filaments) { otherSeq = it } }
+                    seqError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 }
             },
-            confirmButton = { TextButton(onClick = {
+            confirmButton = { TextButton(enabled = seqError == null, onClick = {
+                v[4] = firstSeq?.joinToString(",").orEmpty()
+                otherSeq.let { s -> if (s == null) { v[5] = ""; v[6] = "" } else serializeOtherLayers(s).let { (a, n) -> v[5] = a; v[6] = n } }
                 status = runCatching { Native.setPlateSettings(plate, v.toTypedArray()); scene.changed() }.exceptionOrNull()?.message ?: status
                 plateSettingsRev++; plateSettingsOpen = false
             }) { Text("OK") } },
             dismissButton = { TextButton(onClick = { plateSettingsOpen = false }) { Text("Cancel") } })
+    }
+
+    /** Orca's Auto / Customize choice for a filament sequence. */
+    @Composable
+    private fun SeqChoice(label: String, custom: Boolean, onPick: (Boolean) -> Unit) {
+        var open by remember { mutableStateOf(false) }
+        Column {
+            Text(label, style = MaterialTheme.typography.labelLarge)
+            Box {
+                TextButton(onClick = { open = true }) { Text((if (custom) "Customize" else "Auto") + " ▾") }
+                DropdownMenu(open, onDismissRequest = { open = false }) {
+                    DropdownMenuItem(text = { Text("Auto") }, onClick = { open = false; onPick(false) })
+                    DropdownMenuItem(text = { Text("Customize") }, onClick = { open = false; onPick(true) })
+                }
+            }
+        }
     }
 
     /** One of the dialog's choices: "same as global" ("") or one of the option's values (Enable/Disable for spiral vase). */
