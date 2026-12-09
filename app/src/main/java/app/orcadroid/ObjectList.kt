@@ -196,7 +196,7 @@ private fun FilamentChoice(filaments: List<Filament>, extruder: Int, part: Boole
         DropdownMenu(open, onDismissRequest = { open = false }) {
             if (part) DropdownMenuItem(text = { Text("Default (the object's)") }, onClick = { open = false; onPick(0) })
             filaments.forEachIndexed { k, f ->
-                DropdownMenuItem(leadingIcon = { FilamentSwatch(k, f.colour, 24) }, text = { Text(f.preset, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                DropdownMenuItem(leadingIcon = { FilamentSwatch(k, f.colour, 24) }, text = { Text(Native.presetLabel(Native.FILAMENT, f.preset), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     onClick = { open = false; onPick(k + 1) })
             }
         }

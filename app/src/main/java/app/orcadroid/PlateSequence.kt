@@ -52,7 +52,7 @@ fun FilamentOrderList(order: List<Int>, filaments: List<Filament>, onChange: (Li
         order.forEachIndexed { i, f ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 FilamentSwatch(f - 1, filaments.getOrNull(f - 1)?.colour.orEmpty(), 24)
-                Text(filaments.getOrNull(f - 1)?.preset ?: "Filament $f", Modifier.weight(1f).padding(start = 8.dp),
+                Text(filaments.getOrNull(f - 1)?.let { Native.presetLabel(Native.FILAMENT, it.preset) } ?: "Filament $f", Modifier.weight(1f).padding(start = 8.dp),
                     style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 fun move(to: Int) = onChange(order.toMutableList().apply { add(to, removeAt(i)) })
                 TextButton(onClick = { move(i - 1) }, enabled = i > 0) { Text("↑") }
