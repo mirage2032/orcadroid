@@ -55,8 +55,9 @@ fun FilamentOrderList(order: List<Int>, filaments: List<Filament>, onChange: (Li
                 Text(filaments.getOrNull(f - 1)?.let { Native.presetLabel(Native.FILAMENT, it.preset) } ?: "Filament $f", Modifier.weight(1f).padding(start = 8.dp),
                     style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 fun move(to: Int) = onChange(order.toMutableList().apply { add(to, removeAt(i)) })
-                TextButton(onClick = { move(i - 1) }, enabled = i > 0) { Text("↑") }
-                TextButton(onClick = { move(i + 1) }, enabled = i < order.size - 1) { Text("↓") }
+                // Side by side and narrow, so the name keeps the width.
+                androidx.compose.material3.IconButton(onClick = { move(i - 1) }, enabled = i > 0) { Text("↑") }
+                androidx.compose.material3.IconButton(onClick = { move(i + 1) }, enabled = i < order.size - 1) { Text("↓") }
             }
         }
     }
