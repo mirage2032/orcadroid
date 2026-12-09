@@ -31,11 +31,13 @@ import androidx.compose.ui.window.Dialog
 /**
  * A list to choose from; [onPick] and [onCancel] run on the main thread after the dialog closes.
  * Favourites: [favourites] are listed first at the top level; with [star], each choice has a star that toggles it
- * ([isFavourite] tells which are starred).
+ * ([isFavourite] tells which are starred). [search]: more choices that only a search lists (the makers' printer models
+ * in the maker list); [start]: the level to open at.
  */
 class Picker(val title: String, val rows: List<PickRow>, val onCancel: () -> Unit = {},
              val favourites: () -> List<PickRow> = { emptyList() }, val isFavourite: (String) -> Boolean = { false },
-             val star: ((String) -> Unit)? = null, val userRows: List<PickRow>? = null, val onPick: (String) -> Unit)
+             val star: ((String) -> Unit)? = null, val userRows: List<PickRow>? = null,
+             val search: () -> List<PickRow> = { emptyList() }, val start: List<String> = emptyList(), val onPick: (String) -> Unit)
 
 /** One choice: drill-down labels (last one shown at the deepest level) and the value it picks; [locked]: a maker's profile. */
 data class PickRow(val path: List<String>, val value: String, val locked: Boolean = false)
@@ -65,7 +67,7 @@ fun LockMark(modifier: Modifier = Modifier) {
 @Composable
 fun PickerDialog(p: Picker, onClose: () -> Unit) {
     var query by remember(p) { mutableStateOf("") }
-    var chosen by remember(p) { mutableStateOf(listOf<String>()) }
+    var chosen by remember(p) { mutableStateOf(p.start) }
     var stars by remember(p) { mutableStateOf(0) } // bumped by a star toggle, to redraw
     val dismiss = { onClose(); p.onCancel() }
     val depth = p.rows.maxOfOrNull { it.path.size } ?: 1
@@ -90,8 +92,10 @@ fun PickerDialog(p: Picker, onClose: () -> Unit) {
                 @Suppress("UNUSED_EXPRESSION") stars
                 val favs = if (q.isEmpty() && chosen.isEmpty()) p.favourites().map { it.path.last() to it } else emptyList()
                 val entries: List<Pair<String, PickRow?>> = if (q.isNotEmpty())
-                    p.rows.filter { it.value.contains(q, true) || it.path.any { l -> l.contains(q, true) } }
-                        .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.value }).map { it.value to it }
+                    (p.rows + p.userRows.orEmpty() + p.search()).filter { it.value.contains(q, true) || it.path.any { l -> l.contains(q, true) } }
+                        // Values marked with a control character (user printers, models) show their last label.
+                        .map { (if (it.value.first() < ' ') it.path.last() else it.value) to it }
+                        .distinctBy { it.second.value }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.first })
                 else options(path).map { label ->
                     label to if (path.size == depth - 1) browse.first { it.path == path + label } else null
                 }

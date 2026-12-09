@@ -241,6 +241,7 @@ class MainActivity : ComponentActivity() {
                 runCatching { unpackProfiles(this@MainActivity); scene.renderer.resourcesReady = true; presets.restore() }
                     .onFailure { status = "Profiles failed: ${it.message}" }.isSuccess
             }
+            if (ok) launch(Dispatchers.Default) { printerModels } // the printer search's model list, ready before it is needed
             refreshPresets()
             moveAppConnection()
             // The process outlived the screen (Back, rotation…): show the plate the native side still holds.
@@ -509,14 +510,29 @@ class MainActivity : ComponentActivity() {
             .map { (name, vendor) -> PickRow(listOf(name), "\u0001" + presets.printerFavourite(vendor, name)) }
         val ownValues = own.map { it.value }.toSet()
         val favs = { presets.favourites(Native.PRINTER).sorted().map { PickRow(listOf(it.substringAfter('\t')), "\u0001$it", locked = "\u0001$it" !in ownValues) } }
-        picker = Picker("Printer maker", flatRows(Native.listVendors()), favourites = favs, userRows = own) { v ->
+        picker = Picker("Printer maker", flatRows(Native.listVendors()), favourites = favs, userRows = own, search = { printerModels }) { v ->
             if (v.startsWith('\u0001')) v.drop(1).split('\t', limit = 2).let { (vendor, printer) -> loadPrinters(vendor, printer) }
+            else if (v.startsWith('\u0002')) v.drop(1).split('\t', limit = 2).let { (vendor, model) -> loadPrinters(vendor, null, model) }
             else loadPrinters(v, null)
         }
     }
 
-    /** Loads a maker's profiles, then selects [printer] or, when null or gone, lets the user pick one. */
-    private fun loadPrinters(vendor: String, printer: String?) {
+    /**
+     * Every maker's printer models (machine_model_list in profiles/<maker>.json, what Orca's printer wizard lists), so the
+     * maker list's search finds a printer by model; read once, off the main thread at startup.
+     */
+    private val printerModels: List<PickRow> by lazy {
+        File(filesDir, "resources/profiles").listFiles { f -> f.extension == "json" }.orEmpty().flatMap { f ->
+            runCatching {
+                val models = org.json.JSONObject(f.readText()).optJSONArray("machine_model_list") ?: return@runCatching emptyList()
+                (0 until models.length()).map { models.getJSONObject(it).getString("name") }
+                    .map { PickRow(listOf(it), "\u0002${f.nameWithoutExtension}\t$it", locked = true) }
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    /** Loads a maker's profiles, then selects [printer] or, when null or gone, lets the user pick one ([model]: opened at it). */
+    private fun loadPrinters(vendor: String, printer: String?, model: String? = null) {
         busy = true
         status = "Loading $vendor profiles…"
         lifecycleScope.launch {
@@ -534,7 +550,7 @@ class MainActivity : ComponentActivity() {
                 // A user printer is not among the maker's printer names, but is loaded with them.
                 if (printer != null && (printer in names || Native.presetExists(Native.PRINTER, printer))) return@onSuccess use(printer)
                 val rows = presetRows(Native.PRINTER)
-                picker = Picker(vendor, rows, onCancel = ::restoreAfterCancel,
+                picker = Picker(vendor, rows, onCancel = ::restoreAfterCancel, start = listOfNotNull(model?.takeIf { m -> rows.any { it.path[0] == m } }),
                     favourites = { rows.filter { presets.printerFavourite(vendor, it.value) in presets.favourites(Native.PRINTER) } },
                     isFavourite = { presets.printerFavourite(vendor, it) in presets.favourites(Native.PRINTER) },
                     star = { toggleFavourite(Native.PRINTER, presets.printerFavourite(vendor, it)) }, onPick = ::use)
