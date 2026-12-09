@@ -1,0 +1,125 @@
+Backport of upstream OrcaSlicer 3bda65344 (#17199, after 2.5.3): the Type 1 prime tower writes the
+printer's tag spelling, so the G-code processor sees "Prime tower" (role, height, width) on non-Bambu printers.
+
+diff --git a/src/libslic3r/GCode.cpp b/src/libslic3r/GCode.cpp
+index f819b13e..8d594769 100644
+--- a/src/libslic3r/GCode.cpp
++++ b/src/libslic3r/GCode.cpp
+@@ -1069,27 +1069,6 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
+         return gcode;
+     }
+ 
+-    // A folded tower layer is thicker than the object layer it sits on, so the height process_layer
+-    // emitted is not the tower's. Both writers declare one, but each hardcodes a tag dialect - Type 1
+-    // forces s_IsBBLPrinter and writes "; LAYER_HEIGHT:", Type 2 writes ";HEIGHT:" - and the processor
+-    // reads only its printer's, so a Type 1 tower on a non-BBL printer loses it and the merged layer
+-    // is drawn and costed as a thin one. Declare it here, where the printer is known, unless the tower
+-    // already wrote the right tag. _extrude puts the object's height back on the next object path,
+-    // since process_layer forces the role to erWipeTower on any layer with a tower.
+-    std::string WipeTowerIntegration::tower_height_tag(GCode &gcodegen, const WipeTower::ToolChangeResult &tcr,
+-                                                       const std::string &tcr_gcode) const
+-    {
+-        const std::string tag = ";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Height);
+-        if (! m_sparse_layers_combined || std::abs(gcodegen.m_last_height - tcr.layer_height) <= EPSILON ||
+-            tcr_gcode.find(tag) != std::string::npos)
+-            return {};
+-        // Keep m_last_height what the G-code last declared, so a second visit does not repeat it.
+-        gcodegen.m_last_height = tcr.layer_height;
+-        char buf[64];
+-        sprintf(buf, "%s%g\n", tag.c_str(), tcr.layer_height);
+-        return buf;
+-    }
+-
+     // FanMover consumes these markers (and drops them) to avoid splitting a G1 inside custom gcode.
+     // Only written when FanMover runs, the same gate as its construction in GCode::process_layers.
+     static std::string wrap_custom_gcode_for_fan_mover(const FullPrintConfig &config, const std::string &gcode)
+@@ -1645,7 +1624,6 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
+         config.set_key_value("filament_start_gcode", new ConfigOptionString(start_filament_gcode_str));
+         std::string tcr_gcode, tcr_escaped_gcode = gcodegen.placeholder_parser_process("tcr_rotated_gcode", tcr_rotated_gcode, new_filament_id, &config);
+         unescape_string_cstyle(tcr_escaped_gcode, tcr_gcode);
+-        gcode += tower_height_tag(gcodegen, tcr, tcr_gcode);
+         gcode += tcr_gcode;
+         // Count the toolchange only when the emitted block really changed the tool —
+         // tower visits without a filament change must not advance the ordinal.
+@@ -1965,7 +1943,6 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
+         std::string tcr_gcode,
+             tcr_escaped_gcode = gcodegen.placeholder_parser_process("tcr_rotated_gcode", tcr_rotated_gcode, new_extruder_id, &config);
+         unescape_string_cstyle(tcr_escaped_gcode, tcr_gcode);
+-        gcode += tower_height_tag(gcodegen, tcr, tcr_gcode);
+         gcode += tcr_gcode;
+         check_add_eol(toolchange_gcode_str);
+ 
+diff --git a/src/libslic3r/GCode.hpp b/src/libslic3r/GCode.hpp
+index 6bfdfd31..accad93e 100644
+--- a/src/libslic3r/GCode.hpp
++++ b/src/libslic3r/GCode.hpp
+@@ -127,8 +127,7 @@ public:
+         m_is_first_print(true),
+         m_print_config(&print_config),
+         m_last_wipe_tower_print_z(print_config.z_offset.value),
+-        m_sparse_layers_skipped(wipe_tower_sparse_layers_skipped(print_config)),
+-        m_sparse_layers_combined(wipe_tower_sparse_layers_combined(print_config))
++        m_sparse_layers_skipped(wipe_tower_sparse_layers_skipped(print_config))
+     {
+         // Precomputed rather than accumulated while emitting, so that the clearance validator and
+         // the emitter cannot disagree about where the compacted tower sits on any given layer.
+@@ -161,7 +160,6 @@ public:
+ private:
+     WipeTowerIntegration& operator=(const WipeTowerIntegration&);
+     std::string append_tcr(GCode &gcodegen, const WipeTower::ToolChangeResult &tcr, int new_extruder_id, double z = -1.) const;
+-    std::string tower_height_tag(GCode &gcodegen, const WipeTower::ToolChangeResult &tcr, const std::string &tcr_gcode) const;
+     Polyline generate_path_to_wipe_tower(const Point &start_pos, const Point &end_pos, const BoundingBox &avoid_polygon, const Polygons &bed_polygons) const;
+     std::string append_tcr2(GCode &gcodegen, const WipeTower::ToolChangeResult &tcr, int new_extruder_id, double z = -1.) const;
+     std::string travel_to_tower_gap(GCode &gcodegen, const Point &route_start, const Point &start_wipe_pos) const;
+@@ -202,9 +200,6 @@ private:
+     // wipe_tower_no_sparse_layers, as answered by the shared compaction rule rather than by the raw
+     // option: smooth timelapse and wrapping detection keep a tower on every layer regardless.
+     const bool                                                   m_sparse_layers_skipped;
+-    // Combined tower layers are thicker than the object layer they sit on, the only case where the
+-    // tower's height is not the one process_layer already declared.
+-    const bool                                                   m_sparse_layers_combined;
+     // Print z of the compacted tower per planned layer. Empty when the tower is not compacted.
+     std::vector<float>                                           m_compacted_tower_z;
+ };
+diff --git a/src/libslic3r/GCode/WipeTower.cpp b/src/libslic3r/GCode/WipeTower.cpp
+index 23bbbae5..184ecf8c 100644
+--- a/src/libslic3r/GCode/WipeTower.cpp
++++ b/src/libslic3r/GCode/WipeTower.cpp
+@@ -746,9 +746,6 @@ public:
+         m_enable_arc_fitting(enable_arc_fitting),
+         m_filpar(filament_parameters)
+         {
+-            // ORCA: This class is only used by BBL printers, so set the parameter appropriately.
+-            // This fixes an issue where the wipe tower was using BBL tags resulting in statistics for purging in the purge tower not being displayed.
+-            GCodeProcessor::s_IsBBLPrinter = true;
+             // adds tag for analyzer:
+             std::ostringstream str;
+             str << ";" << GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Height) << Slic3r::float_to_string_decimal_point(m_layer_height, 6) << "\n"; // don't rely on GCodeAnalyzer knowing the layer height - it knows nothing at priming
+diff --git a/src/libslic3r/GCode/WipeTower2.cpp b/src/libslic3r/GCode/WipeTower2.cpp
+index 6d863e09..ccd3d78e 100644
+--- a/src/libslic3r/GCode/WipeTower2.cpp
++++ b/src/libslic3r/GCode/WipeTower2.cpp
+@@ -353,9 +353,6 @@ public:
+         m_gcode_flavor(flavor), m_filpar(filament_parameters)
+         //m_enable_arc_fitting(enable_arc_fitting)
+     {
+-            // ORCA: This class is only used by non BBL printers, so set the parameter appropriately.
+-            // This fixes an issue where the wipe tower was using BBL tags resulting in statistics for purging in the purge tower not being displayed.
+-            GCodeProcessor::s_IsBBLPrinter = false;
+             // adds tag for analyzer:
+             std::ostringstream str;
+             str << ";" << GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Height) << m_layer_height << "\n"; // don't rely on GCodeAnalyzer knowing the layer height - it knows nothing at priming
+diff --git a/src/libslic3r/Print.cpp b/src/libslic3r/Print.cpp
+index c3d4b99d..a6ba8ccd 100644
+--- a/src/libslic3r/Print.cpp
++++ b/src/libslic3r/Print.cpp
+@@ -5316,6 +5316,9 @@ bool Print::enable_timelapse_print() const
+ 
+ void Print::_make_wipe_tower()
+ {
++    // Use the printer's G-code tag format so the processor can classify wipe tower filament usage.
++    GCodeProcessor::s_IsBBLPrinter = is_BBL_printer();
++
+     m_wipe_tower_data.clear();
+ 
+     // BBS
