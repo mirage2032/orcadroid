@@ -27,7 +27,7 @@ void touch_model() { g_generation = ++g_last_generation; }
 void push_undo()
 {
     if (g_batch)
-        return;
+        return touch_model(); // one undo step for the batch, but each edit still changes the model
     g_undo.push_back({g_model, plate_states(), g_generation});
     touch_model();
     if (g_undo.size() > UNDO_LIMIT)

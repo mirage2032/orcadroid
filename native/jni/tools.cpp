@@ -1303,6 +1303,8 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_updateText(JNIEnv *env, jclass,
         return throw_java(env, error.c_str());
     if (snapshot)
         push_undo();
+    else
+        touch_model(); // later keystrokes: no undo step, but the view (GLVolumes) and autosave must see the change
     ModelObject &mo = *g_model.objects[obj];
     ModelVolume &v = *mo.volumes[vol];
     v.set_mesh(std::move(mesh));
@@ -1435,6 +1437,8 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_updateSvg(JNIEnv *env, jclass, 
         return throw_java(env, error.empty() ? "The SVG gave an empty shape" : error.c_str());
     if (snapshot)
         push_undo();
+    else
+        touch_model(); // later keystrokes: no undo step, but the view (GLVolumes) and autosave must see the change
     v.set_mesh(std::move(mesh));
     v.set_new_unique_id();
     v.calculate_convex_hull();
