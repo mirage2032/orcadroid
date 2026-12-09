@@ -542,6 +542,9 @@ class Scene(val renderer: ModelRenderer, private val redraw: () -> Unit) {
     /** A one-off message for the status bubble (MainActivity shows it, then clears it). */
     var notice by mutableStateOf("")
     private var lastPoseEdit = 0L
+
+    /** A pose gesture is under way: its later edits take no snapshot, so they don't change the model generation. */
+    val posing get() = android.os.SystemClock.uptimeMillis() - lastPoseEdit <= 500
     private var lastPoseObject = -1
 
     fun changed() {

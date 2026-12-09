@@ -295,7 +295,7 @@ class MainActivity : ComponentActivity() {
      * keeps the last one (the plate is empty at startup, before a restore); New project drops it.
      */
     private fun backup() {
-        if (!appPrefs.backup || busy || restoreQuestion || !::startup.isInitialized || !startup.isCompleted || scene.objectCount == 0) return
+        if (!appPrefs.backup || busy || restoreQuestion || !::startup.isInitialized || !startup.isCompleted || scene.objectCount == 0 || scene.posing) return // after the gesture: its last pose
         val state = backupState()
         if (state == backedUp) return
         backedUp = state
