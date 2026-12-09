@@ -3,6 +3,7 @@ package app.orcadroid
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
@@ -11,7 +12,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Switch
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -97,12 +97,25 @@ fun CalibrationDialog(onDismiss: () -> Unit, onFlow: (type: Int, pattern: Int) -
         // Wider than the platform's dialog, so the values beside their labels are not cut short.
         modifier = Modifier.fillMaxWidth(0.94f).widthIn(max = 560.dp),
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
-        title = { Text("Calibration") },
+        // The title is the test picker (Orca's Calibration menu), under a small "Calibration" label.
+        title = {
+            var open by remember { mutableStateOf(false) }
+            Column {
+                Text("Calibration", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Box {
+                    Row(Modifier.clickable { open = true }, verticalAlignment = Alignment.CenterVertically) {
+                        Text(test.title)
+                        Text(" ▾", color = MaterialTheme.colorScheme.primary)
+                    }
+                    DropdownMenu(open, onDismissRequest = { open = false }) {
+                        Calibration.entries.forEach { t -> DropdownMenuItem(text = { Text(t.title) }, onClick = { open = false; test = t }) }
+                    }
+                }
+            }
+        },
         text = {
             // Laid out like the settings lists: a label on the left, its value on the right, one test at a time.
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Choice("Test", Calibration.entries.map { it.title }, test.ordinal) { test = Calibration.entries[it] }
-                HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 if (test == Calibration.FLOW_RATE) {
                     Choice("Type", listOf("Pass 1 (Coarse)", "Pass 2 (Fine)", "YOLO (Recommended)", "YOLO (Perfectionist)"), flowType) { flowType = it }
                     Choice("Top surface pattern", listOf("Archimedean Chords", "Monotonic"), flowPattern) { flowPattern = it }
