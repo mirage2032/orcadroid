@@ -816,11 +816,14 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Starts an Orca calibration test: a new project with its model and Orca's settings for it. */
-    private fun calibrate(test: Calibration, run: () -> Int) {
+    private fun calibrate(test: Calibration, run: () -> Int) = confirmClose { // Orca's new_project asks to save first
         busy = true
         status = "Preparing ${test.title}…"
         lifecycleScope.launch {
             startup.join()
+            // Orca's calib_* start with new_project: one plate. Without it the test went on the current plate, among
+            // the other plates' emptied tabs, and the PA line (drawn in bed coordinates) came out shifted off the bed.
+            newProject()
             status = withContext(Dispatchers.Default) {
                 runCatching {
                     run()

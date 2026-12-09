@@ -168,7 +168,7 @@ fun CalibrationDialog(onDismiss: () -> Unit, onFlow: (type: Int, pattern: Int) -
                     Checkbox(resize, { resize = it })
                     Text(if (test.resize) "Auto-scale for nozzle" else "Print numbers")
                 }
-                Text("This replaces the plate with the test model and changes the selected presets for it, as Orca does.",
+                Text("This starts a new project with the test model and changes the selected presets for it, as Orca does.",
                     style = MaterialTheme.typography.bodySmall)
             }
         },
