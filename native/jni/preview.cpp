@@ -8,6 +8,8 @@
 
 #include <jni.h>
 #include <GLES3/gl3.h>
+#include <algorithm>
+#include <cmath>
 #include <boost/log/trivial.hpp>
 
 #include <cstdio>
@@ -92,9 +94,14 @@ void ensure_loaded()
     }
     if (g_pending && g_result) {
         g_pending = false;
-        // A slice again of the same print (after adding a pause...) keeps the layers shown, as Orca's slider does.
+        // Preview::update_layers_slider: a slice again with the same top height (after adding a pause...) keeps the layers
+        // shown, each end found by its height; an end at the bottom or the top stays there. Any other print shows them all.
         const size_t old_count = g_loaded ? g_viewer->get_layers_count() : 0;
-        const auto old_range = g_loaded ? g_viewer->get_layers_view_range() : libvgcode::Interval{0, 0};
+        const auto old_range = old_count > 0 ? g_viewer->get_layers_view_range() : libvgcode::Interval{0, 0};
+        const float old_top = old_count > 0 ? g_viewer->get_layer_z(old_count - 1) : 0.f;
+        const float z_low = old_count > 0 ? g_viewer->get_layer_z(old_range[0]) : 0.f;
+        const float z_high = old_count > 0 ? g_viewer->get_layer_z(old_range[1]) : 0.f;
+        const bool snap_low = old_range[0] == 0, snap_high = old_count == 0 || old_range[1] + 1 >= old_count;
         g_viewer->reset();
         libvgcode::GCodeInputData input = libvgcode::convert(*g_result, g_colors, g_colors, *g_viewer);
         repaint_filament_changes(input.vertices);
@@ -106,10 +113,18 @@ void ensure_loaded()
         std::lock_guard<std::mutex> cache(g_cache_mutex);
         g_layer_z = std::move(zs);
         // Orca opens the preview on the whole print with every move of the top layer shown.
-        if (old_count > 0 && old_count == g_viewer->get_layers_count())
-            g_viewer->set_layers_view_range(old_range[0], old_range[1]);
-        else
-            g_viewer->set_layers_view_range(0, uint32_t(g_viewer->get_layers_count() - 1));
+        uint32_t low = 0, high = uint32_t(g_layer_z.size() - 1);
+        if (old_count > 0 && !g_layer_z.empty() && std::abs(g_layer_z.back() - old_top) <= 1e-6f) {
+            // find_close_layer_idx: the layer at that height, if one is (float heights: libvgcode keeps them as floats)
+            auto at = [](const std::vector<float> &zs, float z) {
+                const auto it = std::min_element(zs.begin(), zs.end(), [z](float a, float b) { return std::abs(a - z) < std::abs(b - z); });
+                return std::abs(*it - z) <= 1e-6f ? int(it - zs.begin()) : -1;
+            };
+            if (!snap_low) if (int i = at(g_layer_z, z_low); i >= 0) low = uint32_t(i);
+            if (!snap_high) if (int i = at(g_layer_z, z_high); i >= 0) high = uint32_t(i);
+        }
+        if (!g_layer_z.empty())
+            g_viewer->set_layers_view_range(low, std::max(low, high));
     }
 }
 
