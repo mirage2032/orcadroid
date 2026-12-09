@@ -539,9 +539,21 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_presetRows(JNIEnv *env,
             a = first(p.config, "filament_vendor");
             b = first(p.config, "filament_type");
         }
-        out.push_back(p.name + "\t" + (a.empty() ? "Other" : a) + "\t" + (b.empty() ? "Other" : b) + "\t" + (p.is_system ? "1" : "0"));
+        out.push_back(p.name + "\t" + (a.empty() ? "Other" : a) + "\t" + (b.empty() ? "Other" : b) + "\t" + (p.is_system ? "1" : "0") +
+                      "\t" + p.label(false));
     }
     return to_java(env, out);
+}
+
+// What Orca's sidebar combos show for a preset (PlaterPresetComboBox::get_preset_name, Preset::label): its alias, which
+// for a maker's filament is the name before " @" ("Generic PLA"); else the name.
+JNIEXPORT jstring JNICALL Java_app_orcadroid_Native_presetLabel(JNIEnv *env, jclass, jint type, jstring name)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    PresetCollection *c = collection(type);
+    const std::string n = to_string(env, name);
+    const Preset *p = c == nullptr ? nullptr : c->find_preset(n, false);
+    return env->NewStringUTF(p != nullptr && !p->alias.empty() ? p->alias.c_str() : n.c_str());
 }
 
 // Whether the preset of [type] named [name] is a maker's profile (locked: edits go to a user copy).

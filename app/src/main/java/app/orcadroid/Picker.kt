@@ -45,13 +45,19 @@ data class PickRow(val path: List<String>, val value: String, val locked: Boolea
 fun flatRows(values: Array<String>) = values.map { PickRow(listOf(it), it) }
 
 /** Printers: model, then nozzle. Filaments: brand, material, profile. Processes: one list. */
-fun presetRows(type: Int) = Native.presetRows(type).map { row ->
-    val (name, group, sub, system) = row.split('\t')
-    val locked = system == "1"
-    when (type) {
-        Native.PRINTER -> PickRow(listOf(group, sub), name, locked)
-        Native.FILAMENT -> PickRow(listOf(group, sub, name), name, locked)
-        else -> PickRow(listOf(name), name, locked)
+fun presetRows(type: Int): List<PickRow> {
+    val rows = Native.presetRows(type).map { it.split('\t') }
+    // Listed by Orca's label (a maker's filament without its " @printer"), searched by both; by name where two presets
+    // of a group share a label (Orca shows one of them only, the others are not visible).
+    val shared = rows.groupingBy { (_, group, sub, _, label) -> listOf(group, sub, label) }.eachCount().filterValues { it > 1 }.keys
+    return rows.map { (name, group, sub, system, label) ->
+        val locked = system == "1"
+        val shown = if (listOf(group, sub, label) in shared) name else label
+        when (type) {
+            Native.PRINTER -> PickRow(listOf(group, sub), name, locked)
+            Native.FILAMENT -> PickRow(listOf(group, sub, shown), name, locked)
+            else -> PickRow(listOf(shown), name, locked)
+        }
     }
 }
 

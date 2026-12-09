@@ -1994,7 +1994,8 @@ class MainActivity : ComponentActivity() {
                     else picker = presetPicker(Native.FILAMENT, "Filament ${i + 1}") { n -> Native.setFilament(i, n); filamentsChanged() }
                 }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (Native.isSystemPreset(Native.FILAMENT, name)) LockMark(Modifier.padding(end = 6.dp))
-                    Text(name, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.primary)
+                    Text(Native.presetLabel(Native.FILAMENT, name), Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.primary)
                     if (edited && dirty[Native.FILAMENT] > 0) Text(" (modified)", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 }
                 TextButton(enabled = !busy, onClick = {
