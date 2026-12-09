@@ -1625,7 +1625,8 @@ class MainActivity : ComponentActivity() {
             }
             validPlates = valid; keptPlates = kept
         }
-        // Objects in their filament's colour (shortcut: a part on another filament is drawn in its object's colour).
+        // The objects' filament colours for the project thumbnails (the 3D view colours each part itself, in Orca's GLVolumes;
+        // shortcut: in the thumbnails a part on another filament is drawn in its object's colour).
         // The prime tower follows the objects (its height), the filaments, the plate and the settings.
         androidx.compose.runtime.LaunchedEffect(scene.revision, filaments, settingsRevision, scene.currentPlate) { scene.refreshWipeTower() }
         androidx.compose.runtime.LaunchedEffect(scene.revision, filaments) {
