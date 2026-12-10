@@ -384,12 +384,14 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Orca's load_files for one file: a project 3MF opens (asking project or geometry, after offering to save the
-     * current one), any other model is added to the plate.
+     * A downloaded file joins what is on the plate, so several downloads make one print: added as Orca's Add (geometry
+     * only, each object in a free spot). On an empty plate a project 3MF opens with its settings, as Orca's load_files.
+     * shortcut: unlike Orca, whose load_files opens a project 3MF (asking project or geometry) even over a full plate.
      */
     private suspend fun openDownloaded(file: File) {
         tab = TAB_PREPARE
-        if (withContext(Dispatchers.IO) { projectPrinter(file) } != null) confirmClose { load { file } } else addFiles(listOf { file })
+        if (scene.objectCount == 0 && withContext(Dispatchers.IO) { projectPrinter(file) } != null) load { file }
+        else addFiles(listOf { file })
     }
 
     /** The picked models of a downloaded ZIP: one opens as a downloaded file; several are all added to the plate. */
