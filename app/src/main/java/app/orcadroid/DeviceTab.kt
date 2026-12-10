@@ -51,7 +51,19 @@ fun DeviceTab(url: String?, onSetup: () -> Unit, modifier: Modifier = Modifier) 
                     layoutParams = FILL
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    // Camera streams play as in a desktop browser: a video that is not muted (a WebRTC or HLS camera) starts
+                    // by itself instead of waiting on a tap behind a grey play button, and an http camera on an https
+                    // dashboard loads as Chrome's mixed-content upgrade lets it.
+                    settings.mediaPlaybackRequiresUserGesture = false
+                    settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                     webViewClient = WebViewClient() // stay inside the tab instead of opening a browser
+                    // The dashboard's console in logcat (tag DeviceWeb): why a camera stays blank on a given printer.
+                    webChromeClient = object : android.webkit.WebChromeClient() {
+                        override fun onConsoleMessage(m: android.webkit.ConsoleMessage): Boolean {
+                            android.util.Log.i("DeviceWeb", "${m.messageLevel()} ${m.message()} (${m.sourceId()}:${m.lineNumber()})")
+                            return true
+                        }
+                    }
                     loadUrl(url)
                 }
             }, update = { if (it.url?.startsWith(url) != true) it.loadUrl(url) }, modifier = Modifier.fillMaxSize())

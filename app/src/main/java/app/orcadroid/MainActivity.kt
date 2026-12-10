@@ -181,6 +181,7 @@ class MainActivity : ComponentActivity() {
     /** Orca's Preferences (File > Preferences…). */
     val appPrefs by lazy { AppPreferences(prefs) }
     private var preferencesDialog by mutableStateOf(false)
+    private var graphics by mutableStateOf(Graphics())
     private var tab by mutableIntStateOf(TAB_HOME) // Orca's "Default page": Home, or Prepare (set in onCreate)
     // Orca's Collapse sidebar (Shift+Tab, or the button at the sidebar's edge): the 3D view takes the whole width.
     // Kept across runs, as Orca's app config keeps the collapsed sidebar.
@@ -224,13 +225,25 @@ class MainActivity : ComponentActivity() {
         if (appPrefs.defaultPage == 1) tab = TAB_PREPARE
         Native.init(filesDir.absolutePath, cacheDir.absolutePath, File(filesDir, "resources").absolutePath)
         Native.setKeepPainting(appPrefs.keepPainting)
-        val renderer = ModelRenderer().apply { meshSource = { Native.getMesh(it) }; overlaySource = { Native.getVolumeOverlay(it) } }
+        appPrefs.graphics.nativeKeys().forEach { (k, v) -> Native.appConfigSet(k, v) }
+        Native.appConfigSet("preview_last_view_type", appPrefs.lastViewType)
+        val renderer = ModelRenderer().apply {
+            meshSource = { Native.getMesh(it) }; overlaySource = { Native.getVolumeOverlay(it) }; graphics = appPrefs.graphics
+        }
+        graphics = renderer.graphics
         scene = Scene(renderer) { if (::view.isInitialized) view.requestRender() }
         scene.density = resources.displayMetrics.density
         renderer.markerPx = 10 * resources.displayMetrics.density
         renderer.dp = resources.displayMetrics.density
         view = ModelView(this, scene)
         view.onEmptyLongPress = { x, y -> if (tab == TAB_PREPARE && !busy) emptyMenuAt = androidx.compose.ui.geometry.Offset(x, y) }
+        view.onObjectLongPress = { obj, x, y ->
+            if (tab == TAB_PREPARE && !busy) {
+                // After the menu's Select multiple, the next long press adds its object to the selected one.
+                if (selectMultiple && scene.selected >= 0 && obj != scene.selected) { selectMultiple = false; scene.toggleInGroup(obj) }
+                else { selectMultiple = false; scene.select(obj); objectMenuAt = androidx.compose.ui.geometry.Offset(x, y) }
+            }
+        }
         renderer.onFrame = { runOnUiThread { scene.frame++ } }
         mode = prefs.getInt("mode", 0)
         setContent { OrcaTheme { Surface(Modifier.fillMaxSize()) { AppShell() } } }
@@ -862,9 +875,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Orca's menu on empty space (MenuFactory::create_default_menu): Add Models, Add Primitive, Add Handy models. */
+    /**
+     * Orca's menu on empty space (MenuFactory::create_default_menu): Add Models, Add Primitive, Add Handy models. With
+     * [plate], a long press on the plate: Orca's plate menu (create_plate_menu) first, for the objects of the current plate.
+     */
     @Composable
-    private fun AddMenu(open: Boolean, offset: androidx.compose.ui.unit.DpOffset = androidx.compose.ui.unit.DpOffset.Zero, onClose: () -> Unit) {
+    private fun AddMenu(open: Boolean, offset: androidx.compose.ui.unit.DpOffset = androidx.compose.ui.unit.DpOffset.Zero, plate: Boolean = false,
+                        onClose: () -> Unit) {
         var level by remember(open) { mutableStateOf(0) } // 0: the menu, 1: primitives, 2: handy models
         DropdownMenu(open, onDismissRequest = onClose, offset = offset) {
             val ink = MaterialTheme.colorScheme.onSurface
@@ -874,6 +891,17 @@ class MainActivity : ComponentActivity() {
             }
             when (level) {
                 0 -> {
+                    if (plate) {
+                        val onPlate = (0 until scene.objectCount).filter { Native.objectPlate(it) == scene.currentPlate }.toSet()
+                        DropdownMenuItem(text = { Text("Select All") }, enabled = onPlate.isNotEmpty(), onClick = { onClose(); scene.selectGroup(onPlate) })
+                        DropdownMenuItem(text = { Text("Delete All") }, enabled = onPlate.isNotEmpty(), onClick = {
+                            onClose(); scene.selectGroup(onPlate); scene.deleteGroup()
+                        })
+                        DropdownMenuItem(text = { Text("Arrange") }, enabled = onPlate.isNotEmpty(), onClick = { onClose(); arrange() })
+                        // shortcut: Arrange and Auto Rotate act on every plate, as the toolbar's; Orca's plate menu keeps to its plate.
+                        DropdownMenuItem(text = { Text("Auto Rotate") }, enabled = onPlate.isNotEmpty(), onClick = { onClose(); scene.select(-1); orient() })
+                        androidx.compose.material3.HorizontalDivider()
+                    }
                     DropdownMenuItem(text = { Text("Add Models…") }, leadingIcon = { icon("menu_add_part") }, onClick = { onClose(); addFile() })
                     DropdownMenuItem(text = { Text("Add Primitive") }, leadingIcon = { icon("menu_add_part") }, trailingIcon = { Text("›") },
                         onClick = { level = 1 })
@@ -886,6 +914,87 @@ class MainActivity : ComponentActivity() {
                 else -> for ((label, files, arrange) in handyModels())
                     DropdownMenuItem(text = { Text(label) }, onClick = { onClose(); addHandyModel(label, files, arrange) })
             }
+        }
+    }
+
+    /** Where a long press on an object opened its menu (view pixels), or null. */
+    private var objectMenuAt by mutableStateOf<androidx.compose.ui.geometry.Offset?>(null)
+    /** The object menu's Select multiple was picked: the next long press on another object adds it to the selection. */
+    private var selectMultiple = false
+    /** The object menu's open dialog: "clone", "instances" or "". */
+    private var objectDialog by mutableStateOf("")
+
+    /**
+     * Orca's right-click object menu (MenuFactory::create_extra_object_menu), for the selected object: Clone, Instances,
+     * Center, Drop to bed, Auto orient, Transform, Modify, Delete, Printable, Export; and Select multiple: the next long
+     * press on another object selects both, and further ones add or remove objects.
+     */
+    @Composable
+    private fun ObjectMenu(onClose: () -> Unit) {
+        var level by remember { mutableStateOf("") }
+        val sel = scene.selected
+        val info = remember(sel, scene.revision) { readObjectList().getOrNull(sel) }
+        val instances = info?.instances ?: 1
+        DropdownMenu(true, onDismissRequest = onClose) {
+            @Composable fun item(label: String, enabled: Boolean = true, action: () -> Unit) =
+                DropdownMenuItem(text = { Text(label) }, enabled = enabled, onClick = { onClose(); action() })
+            @Composable fun sub(label: String, to: String) =
+                DropdownMenuItem(text = { Text(label) }, trailingIcon = { Text("›") }, onClick = { level = to })
+            when (level) {
+                "" -> {
+                    item("Clone…") { objectDialog = "clone" }
+                    item("Fill bed with copies") { fillBed(false) }
+                    sub("Instances", "instances")
+                    androidx.compose.material3.HorizontalDivider()
+                    item("Center") { scene.centerSelected() }
+                    scene.pose?.takeIf { it.z < -0.001f }?.let { p -> item("Drop to bed") { scene.applyPose(p.copy(z = 0f)) } }
+                    item("Auto orient") { orient() }
+                    sub("Transform", "transform")
+                    sub("Modify", "modify")
+                    androidx.compose.material3.HorizontalDivider()
+                    item("Delete") { scene.deleteSelected() }
+                    androidx.compose.material3.HorizontalDivider()
+                    val printable = info?.printable ?: true
+                    DropdownMenuItem(text = { Text("Printable") }, onClick = { onClose(); scene.setPrintable(!printable) },
+                        trailingIcon = { androidx.compose.material3.Checkbox(printable, onCheckedChange = null) })
+                    sub("Export", "export")
+                    item("Select multiple") { selectMultiple = true; status = "Hold another object to add it to the selection" }
+                }
+                "instances" -> {
+                    item("Add instance") { scene.changeInstances(add = true) }
+                    item("Remove instance", enabled = instances > 1) { scene.changeInstances(add = false) }
+                    item("Set number of instances…") { objectDialog = "instances" }
+                    item("Fill bed with instances…") { fillBed(true) }
+                    item("Set as Individual Objects", enabled = instances > 1) { Native.instancesToObjects(sel); scene.reload(select = sel) }
+                }
+                "transform" -> {
+                    listOf("X", "Y", "Z").forEachIndexed { axis, name -> item("Mirror along $name axis") { scene.mirrorSelected(axis) } }
+                    item("Scale to build volume") { scene.scaleToFit() }
+                    item("Convert from inch") { scene.convertSelected(fromMeter = false) }
+                    item("Convert from meter") { scene.convertSelected(fromMeter = true) }
+                }
+                "modify" -> {
+                    item("Split to objects") { scene.splitSelected(toParts = false)?.let { status = it } }
+                    item("Split to parts") { scene.splitSelected(toParts = true)?.let { status = it } }
+                    item("Mesh boolean") { scene.showGizmo(GIZMO_BOOLEAN); toolCardOpen = true; toolTab = true }
+                    item("Simplify model") { scene.showGizmo(GIZMO_SIMPLIFY); toolCardOpen = true; toolTab = true }
+                }
+                else -> {
+                    item("Export as one STL…") { exportStlFile(sel, false) }
+                    item("Export as one DRC…") { exportStlFile(sel, true) }
+                }
+            }
+        }
+    }
+
+    /** The object menu's Clone and Set number of instances dialogs (ObjectActions has the same two). */
+    @Composable
+    private fun ObjectMenuDialog() {
+        when (objectDialog) {
+            "clone" -> CountDialog("Clone", "Number of copies:", 1, "Auto arrange plate after cloning", { objectDialog = "" },
+                checkedAtStart = remember { appPrefs.autoArrange }) { n, arr -> objectDialog = ""; scene.cloneSelected(n); if (arr) arrange() }
+            "instances" -> CountDialog("Copies of the selected object", "Number of copies:", readObjectList().getOrNull(scene.selected)?.instances ?: 1,
+                null, { objectDialog = "" }) { n, _ -> objectDialog = ""; scene.setInstances(n) }
         }
     }
 
@@ -1734,7 +1843,10 @@ class MainActivity : ComponentActivity() {
                     }) { Text("Yes") }
                 } })
         }
-        if (preferencesDialog) PreferencesDialog(appPrefs) { preferencesDialog = false }
+        if (preferencesDialog) PreferencesDialog(appPrefs, viewTypes(this), onGraphics = { g ->
+            g.nativeKeys().forEach { (k, v) -> Native.appConfigSet(k, v) }
+            scene.renderer.graphics = g; graphics = g; view.requestRender()
+        }) { preferencesDialog = false }
         if (restoreQuestion) androidx.compose.material3.AlertDialog(onDismissRequest = {}, title = { Text("Restore") },
             text = { Text("Previously unsaved items have been detected. Do you want to restore them?") },
             confirmButton = { TextButton(onClick = {
@@ -1826,6 +1938,8 @@ class MainActivity : ComponentActivity() {
             }
             Box(Modifier.fillMaxSize()) {
                 viewport()
+                if (graphics.fpsOverlay || graphics.timings)
+                    FrameStats(scene.renderer, graphics, Modifier.align(Alignment.TopStart).padding(top = 64.dp, start = 8.dp)) // Orca: top right, where the rail is here
                 if (tab == TAB_PREVIEW) PreviewOverlay(!previewing, onTicksChanged = {
                     scene.changed()
                     if (shown) { keptPlates = keptPlates + scene.currentPlate; keptState = editState() }
@@ -1836,9 +1950,16 @@ class MainActivity : ComponentActivity() {
                 if (tab == TAB_PREPARE && (scene.objectCount > 0 || scene.undoSteps.first > 0)) PlateBar()
                 emptyMenuAt?.let { at ->
                     Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(at.x.toInt(), at.y.toInt()) }.size(1.dp)) {
-                        AddMenu(true) { emptyMenuAt = null }
+                        AddMenu(true, plate = true) { emptyMenuAt = null }
                     }
                 }
+                objectMenuAt?.let { at ->
+                    if (scene.selected < 0) objectMenuAt = null
+                    else Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(at.x.toInt(), at.y.toInt()) }.size(1.dp)) {
+                        ObjectMenu { objectMenuAt = null }
+                    }
+                }
+                ObjectMenuDialog()
                 if (tab == TAB_PREPARE && scene.selected >= 0 && scene.gizmo == GIZMO_MEASURE) MeasureLabels(scene)
                 if (tab == TAB_PREPARE && scene.selected >= 0 && scene.gizmo == GIZMO_CUT) CutLabel(scene)
                 if (tab == TAB_PREPARE) ToolRail(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 6.dp, bottom = 8.dp)
@@ -2274,3 +2395,24 @@ private const val SHEET_NONE = 0
 private const val SHEET_SETTINGS = 1
 private const val SHEET_OBJECTS = 2
 private const val SHEET_PRINTER = 3
+
+/** GLCanvas3D's FPS overlay and render timings, top left of the 3D view, updated twice a second. */
+@Composable
+private fun FrameStats(renderer: ModelRenderer, g: Graphics, modifier: Modifier) {
+    var text by remember { mutableStateOf("") }
+    androidx.compose.runtime.LaunchedEffect(g) {
+        var frames = renderer.frames
+        while (true) {
+            kotlinx.coroutines.delay(500)
+            val now = renderer.frames
+            text = listOfNotNull(
+                // The app redraws the 3D scene in every frame it presents: both counts are the same.
+                if (g.fpsOverlay) "FPS: ${(now - frames) * 2}\n3D: ${(now - frames) * 2}" else null,
+                if (g.timings) String.format(java.util.Locale.US, "CPU %.1f ms\nGPU %.1f ms", renderer.cpuMs, renderer.gpuMs) else null,
+            ).joinToString("\n")
+            frames = now
+        }
+    }
+    Text(text, modifier.background(Color.Black.copy(alpha = 0.5f), androidx.compose.foundation.shape.RoundedCornerShape(4.dp)).padding(6.dp),
+        color = Color.White, style = MaterialTheme.typography.labelSmall)
+}

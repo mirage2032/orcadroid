@@ -5,8 +5,11 @@
 // texture, the prime tower, gizmos and mesh previews (ModelRenderer.kt).
 #include "orcajni.hpp"
 #include "gl_shim.hpp"
+#include "realistic.hpp"
 
 #include <android/log.h>
+#include <cfloat>
+#include <optional>
 #include <glad/gles2.h>
 
 #include "3DScene.hpp"
@@ -14,6 +17,7 @@
 #include "GLModel.hpp"
 #include "GLShadersManager.hpp"
 #include "GUI_App.hpp"
+#include "libslic3r/AppConfig.hpp"
 #include "libslic3r/BuildVolume.hpp"
 #include "libslic3r/PresetBundle.hpp"
 
@@ -201,6 +205,20 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_prepareSurfaceCreated(JNIEnv*, 
     GUI::gl_shaders().shutdown();
     g_shaders_loaded = false;
     g_loaded_generation = -1;
+    GUI::reset_shadow_map();
+}
+
+// Sets one of Orca's app config keys that its GL code reads (realistic view, smooth normals, the preview's options).
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_appConfigSet(JNIEnv* env, jclass, jstring key, jstring value)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const std::string k = to_string(env, key), v = to_string(env, value);
+    if (GUI::gl_app_config().get(k) == v)
+        return;
+    GUI::gl_app_config().set(k, v);
+    // GLModel::init_from reads it as the volumes load: "Requires manual scene reload" in Orca, here at the next frame.
+    if (k == SETTING_OPENGL_PHONG_SMOOTH_NORMALS)
+        g_loaded_generation = -1;
 }
 
 // GLCanvas3D::_render_bed: the printer's bed model and the axes, before the plate (grid, logo) goes over them: a bed
@@ -231,7 +249,12 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_prepareRender(JNIEnv* env, 
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     load_shaders();
-    GLShaderProgram* shader = GUI::gl_shaders().get_shader("gouraud");
+    // GLCanvas3D::_render_objects: Orca's phong shader in realistic view with Phong shading on, else gouraud.
+    const AppConfig& cfg = GUI::gl_app_config();
+    const bool realistic = GUI::realistic_view(false);
+    GLShaderProgram* shader = realistic && cfg.get_bool(SETTING_OPENGL_REALISTIC_PHONG) ? GUI::gl_shaders().get_shader("phong") : nullptr;
+    if (shader == nullptr)
+        shader = GUI::gl_shaders().get_shader("gouraud");
     if (shader == nullptr)
         return false;
 
@@ -277,14 +300,51 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_prepareRender(JNIEnv* env, 
     g_volumes.set_show_sinking_contours(true);
     g_volumes.check_outside_state(build_volume, nullptr, nullptr);
 
-    glsafe(::glEnable(GL_DEPTH_TEST));
-    shader->start_using();
-    shader->set_uniform("shadow_intensity", 0.0f);
-    shader->set_uniform("use_static_light", false);
-    shader->set_uniform("translucent_gloss", false);
-    const GUI::Size size;
     const Transform3d& vm = camera.view;
     const Transform3d& pm = camera.projection;
+    // GLCanvas3D::_render_shadows: the printable objects cast onto the plate, each other and themselves.
+    bool shadows = false;
+    if (realistic) {
+        BoundingBoxf3 casters;
+        for (const GLVolume* volume : g_volumes.volumes)
+            if (volume->is_active && volume->printable && !volume->is_modifier && !volume->is_wipe_tower)
+                casters.merge(volume->transformed_bounding_box());
+        GLShaderProgram* flat_clip = GUI::gl_shaders().get_shader("flat_clip");
+        shadows = flat_clip != nullptr && GUI::build_shadow_map(casters, build_volume.bounding_volume(), vm, GUI::shadow_mode(),
+            [&](const Transform3d& light_view, const Transform3d& light_proj, const Vec3d&) {
+                flat_clip->start_using();
+                flat_clip->set_uniform("projection_matrix", light_proj);
+                flat_clip->set_uniform("clipping_plane", std::array<double, 4>{ 0.0, 0.0, 1.0, DBL_MAX });
+                flat_clip->set_uniform("z_range", std::array<float, 2>{ -FLT_MAX, FLT_MAX });
+                for (GLVolume* volume : g_volumes.volumes) {
+                    if (!volume->is_active || !volume->printable || volume->is_modifier || volume->is_wipe_tower)
+                        continue;
+                    const Transform3d world = volume->world_matrix();
+                    flat_clip->set_uniform("volume_world_matrix", world);
+                    flat_clip->set_uniform("view_model_matrix", light_view * world);
+                    volume->model.render(flat_clip);
+                }
+                flat_clip->stop_using();
+            });
+        if (shadows)
+            GUI::render_plate_shadow(build_volume, vm, pm);
+    }
+
+    glsafe(::glEnable(GL_DEPTH_TEST));
+    shader->start_using();
+    shader->set_uniform("enable_ssao", cfg.get_bool(SETTING_OPENGL_PHONG_SSAO));
+    shader->set_uniform("lighting_model", 0);
+    shader->set_uniform("translucent_gloss", realistic);
+    if (shadows)
+        GUI::bind_shadow_map(true);
+    GUI::set_shadow_uniforms(*shader, shadows);
+    const std::optional<Vec3d> static_light = GUI::static_light_dir_eye(vm, false);
+    shader->set_uniform("use_static_light", static_light.has_value());
+    if (static_light)
+        shader->set_uniform("static_light_dir", *static_light);
+    shader->set_uniform("z_far", 10000.0f); // shortcut: phong's outline depth only (no outline on ES): any far plane
+    shader->set_uniform("z_near", 1.0f);
+    const GUI::Size size;
     const bool cutting = c.size() >= 4;
     auto clipped = [cutting](const GLVolume& volume) { return cutting && volume.selected; };
     g_volumes.render(GLVolumeCollection::ERenderType::Opaque, true, vm, pm, size,
@@ -299,6 +359,8 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_prepareRender(JNIEnv* env, 
     }
     g_volumes.render(GLVolumeCollection::ERenderType::Transparent, false, vm, pm, size);
     shader->stop_using();
+    if (shadows)
+        GUI::bind_shadow_map(false);
     // The app's own drawing expects no culling, blending or bound buffers.
     glsafe(::glDisable(GL_CULL_FACE));
     glsafe(::glDisable(GL_BLEND));

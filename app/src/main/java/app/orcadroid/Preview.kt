@@ -90,7 +90,7 @@ private fun MenuIcon(name: String?) {
  * reads from GCodeViewer.cpp. Summary (0) is Orca's statistics panel, not a colouring.
  */
 private var viewTypes: List<Pair<Int, String>>? = null
-private fun viewTypes(context: android.content.Context) = viewTypes ?: run {
+internal fun viewTypes(context: android.content.Context) = viewTypes ?: run {
     val a = org.json.JSONObject(context.assets.open("tabs.json").bufferedReader().use { it.readText() }).getJSONArray("view_types")
     (0 until a.length()).map { a.getJSONArray(it).let { t -> t.getInt(0) to t.getString(1) } }.filter { it.first != 0 }
 }.also { viewTypes = it }
@@ -133,8 +133,10 @@ fun PreviewOverlay(stale: Boolean, onTicksChanged: () -> Unit, onCardHeight: (In
             layer to (colour ?: tickColour)
         }
     }
-    val viewTypes = viewTypes(androidx.compose.ui.platform.LocalContext.current)
+    val appContext = androidx.compose.ui.platform.LocalContext.current
+    val viewTypes = viewTypes(appContext)
     var legend by remember { mutableStateOf(emptyList<List<String>>()) }
+    val tableScroll = androidx.compose.foundation.rememberScrollState()
     var menu by remember { mutableStateOf(false) }
     var optionsMenu by remember { mutableStateOf(false) }
     var options by remember { mutableStateOf("") }
@@ -197,7 +199,10 @@ fun PreviewOverlay(stale: Boolean, onTicksChanged: () -> Unit, onCardHeight: (In
                     DropdownMenu(menu, onDismissRequest = { menu = false }) {
                         viewTypes.forEach { (t, name) ->
                             DropdownMenuItem(text = { Text(name) }, leadingIcon = { MenuIcon(VIEW_ICONS[t]) },
-                                onClick = { menu = false; onGl { Native.previewSetViewType(t) } })
+                                onClick = {
+                                    menu = false; onGl { Native.previewSetViewType(t) }
+                                    VIEW_TYPE_NAMES.getOrNull(t)?.let { AppPreferences(appContext.getSharedPreferences("presets", 0)).lastViewType = it }
+                                })
                         }
                     }
                 }
@@ -222,13 +227,29 @@ fun PreviewOverlay(stale: Boolean, onTicksChanged: () -> Unit, onCardHeight: (In
             val small = MaterialTheme.typography.bodySmall
             val end = androidx.compose.ui.text.style.TextAlign.End
             // Orca's columns for feature types: Line Type, Time, %, Usage.
-            if (showLegend && legend.any { it.size > 6 }) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (showLegend && legend.any { it.size > 6 && !it[0].startsWith('\u0003') }) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Line Type", Modifier.weight(1f).padding(start = 18.dp), style = MaterialTheme.typography.labelMedium)
                 Text("Time", Modifier.widthIn(min = 44.dp), style = MaterialTheme.typography.labelMedium, textAlign = end)
                 Text("%", Modifier.widthIn(min = 30.dp), style = MaterialTheme.typography.labelMedium, textAlign = end)
                 Text("Usage", Modifier.widthIn(min = 52.dp), style = MaterialTheme.typography.labelMedium, textAlign = end)
             }
             if (showLegend) for (row in legend) {
+                // The Filament scheme's table (Orca's Filament, Model, Support, Flushed, Tower, Total): a cell is metres over grams.
+                // Its rows share one horizontal scroll: wider than a phone's card, they slide together.
+                if (row[0].startsWith('\u0002') || row[0].startsWith('\u0003')) {
+                    val head = row[0].startsWith('\u0002')
+                    val small = MaterialTheme.typography.labelSmall
+                    Row(Modifier.horizontalScroll(tableScroll), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val swatch = if (head) "" else row.getOrElse(1) { "" }
+                        Box(Modifier.size(12.dp).then(if (swatch.isNotEmpty()) Modifier.background(Color(android.graphics.Color.parseColor(swatch))) else Modifier))
+                        Text(row[0].drop(1), Modifier.width(48.dp), style = small, softWrap = false)
+                        for (c in (if (head) row.drop(1) else row.drop(2))) {
+                            val text = if (head) c else c.split('|').let { (m, g) -> String.format(Locale.US, "%.2f m\n%s", m.toFloat(), formatWeight(g.toFloat())) }
+                            Text(text, Modifier.width(50.dp), style = small, textAlign = end, softWrap = false) // fixed: the rows' columns line up
+                        }
+                    }
+                    continue
+                }
                 // The scheme's title (Orca's "Speed (mm/s)" over the range).
                 if (row[0].startsWith('\u0001')) { Text(row[0].drop(1), style = MaterialTheme.typography.labelMedium); continue }
                 // Feature types (and Travel, option "o0") hide and show on a tap, as a click in Orca's legend; hidden ones are dimmed.

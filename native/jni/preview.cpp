@@ -2,6 +2,13 @@
 // GL calls run on the app's GL thread (previewRender, previewSurfaceCreated); queries and settings may come from the
 // UI thread, so everything touching the viewer holds g_preview_mutex.
 #include "preview.hpp"
+#include "gl_shim.hpp"
+#include "orcajni.hpp"
+#include "realistic.hpp"
+
+#include "GUI_App.hpp"
+#include "libslic3r/AppConfig.hpp"
+#include "libslic3r/BuildVolume.hpp"
 
 #include "slic3r/GUI/3DScene.hpp"
 #include "slic3r/GUI/LibVGCode/LibVGCodeWrapper.hpp"
@@ -13,6 +20,8 @@
 #include <boost/log/trivial.hpp>
 
 #include <cstdio>
+#include <map>
+#include <optional>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -27,6 +36,18 @@ std::vector<Slic3r::CustomGCode::Item> g_ticks; // the plate's layer G-codes now
 bool g_pending = false;   // g_result not yet loaded into g_viewer
 bool g_loaded = false;    // g_viewer holds data
 int g_pending_move = -1;  // the moves slider's latest value, applied by the next frame (-1: none)
+
+// The preferences the preview follows (Orca's app config), read under g_mutex at each frame before g_preview_mutex is
+// taken (the slicing side takes g_mutex, then g_preview_mutex).
+struct Graphics {
+    bool realistic = false, gloss = false, ssao = false, dim = false, translucent = true;
+    int brightness = 40;
+    Slic3r::GUI::ShadowMode shadows = Slic3r::GUI::ShadowMode::Off;
+    std::string default_view, last_view;
+    std::optional<Slic3r::BuildVolume> bed;
+};
+Graphics g_graphics;
+std::string g_applied_view_key; // GCodeViewer::m_applied_default_view_type_key
 std::string g_error;      // last init/load failure, for the UI
 // The UI thread's queries never wait for the GL thread (which holds g_preview_mutex while it converts a slice or draws):
 // when it is busy they answer what they answered last time.
@@ -72,6 +93,64 @@ void repaint_filament_changes(std::vector<libvgcode::PathVertex> &vertices)
     }
 }
 
+// GCodeViewer::view_type_config_map: the names "preview_default_view_type" takes.
+const std::vector<std::pair<std::string, libvgcode::EViewType>> VIEW_TYPE_NAMES = {
+    { "summary", libvgcode::EViewType::Summary }, { "feature_type", libvgcode::EViewType::FeatureType },
+    { "color_print", libvgcode::EViewType::ColorPrint }, { "speed", libvgcode::EViewType::Speed },
+    { "actual_speed", libvgcode::EViewType::ActualSpeed }, { "acceleration", libvgcode::EViewType::Acceleration },
+    { "jerk", libvgcode::EViewType::Jerk }, { "height", libvgcode::EViewType::Height }, { "width", libvgcode::EViewType::Width },
+    { "volumetric_flow_rate", libvgcode::EViewType::VolumetricFlowRate },
+    { "actual_volumetric_flow_rate", libvgcode::EViewType::ActualVolumetricFlowRate },
+    { "layer_time_linear", libvgcode::EViewType::LayerTimeLinear },
+    { "layer_time_logarithmic", libvgcode::EViewType::LayerTimeLogarithmic },
+    { "fan_speed", libvgcode::EViewType::FanSpeed }, { "temperature", libvgcode::EViewType::Temperature },
+    { "pressure_advance", libvgcode::EViewType::PressureAdvance },
+};
+
+bool view_type_from_name(const std::string &name, libvgcode::EViewType &type)
+{
+    for (const auto &[n, t] : VIEW_TYPE_NAMES)
+        if (n == name) { type = t; return true; }
+    return false;
+}
+
+// GCodeViewer::apply_default_view_type: the scheme a slice opens with, only when the preference's choice changes, so one
+// picked by hand stays from one slice to the next.
+void apply_default_view_type()
+{
+    const std::string &preference = g_graphics.default_view;
+    std::string key = preference;
+    libvgcode::EViewType type = libvgcode::EViewType::FeatureType;
+    if (preference == "last") {
+        if (!view_type_from_name(g_graphics.last_view, type))
+            type = libvgcode::EViewType::FeatureType;
+    } else if (!view_type_from_name(preference, type)) {
+        const bool multi_material = g_viewer->get_used_extruders_count() > 1;
+        type = multi_material ? libvgcode::EViewType::ColorPrint : libvgcode::EViewType::FeatureType;
+        key = multi_material ? "auto_multi_material" : "auto_single_material";
+    }
+    if (g_applied_view_key == key)
+        return;
+    g_applied_view_key = key;
+    g_viewer->set_view_type(type);
+}
+
+libvgcode::Mat4x4 to_mat(const Slic3r::Transform3d &t)
+{
+    const Eigen::Matrix4f m = t.matrix().cast<float>();
+    libvgcode::Mat4x4 out;
+    std::copy(m.data(), m.data() + 16, out.begin());
+    return out;
+}
+
+Slic3r::Transform3d to_transform(const libvgcode::Mat4x4 &m)
+{
+    Slic3r::Transform3d t;
+    for (int k = 0; k < 16; ++k)
+        t.matrix()(k % 4, k / 4) = m[k];
+    return t;
+}
+
 // GL thread, g_preview_mutex held.
 void ensure_loaded()
 {
@@ -79,18 +158,10 @@ void ensure_loaded()
         g_viewer = std::make_unique<libvgcode::Viewer>();
         const char *version = reinterpret_cast<const char *>(glGetString(GL_VERSION));
         g_viewer->init(version != nullptr ? version : "OpenGL ES 3.0");
-        // By filament, in the filaments' own colours, also with one filament (OrcaDroid's choice: Orca's "auto" default
-        // shows one filament by line type); the scheme picked by hand stays from one slice to the next.
-        g_viewer->set_view_type(libvgcode::EViewType::ColorPrint);
         // Orca's AppConfig defaults: the moves slider scrubs the top layer only (seq_top_layer_only = 1),
         // lower layers stay fully shown and undimmed (preview_dim_previous_layers = 0).
         if (!g_viewer->is_top_layer_only_view_range())
             g_viewer->toggle_top_layer_only_view_range();
-        g_viewer->set_dim_previous_layers(false);
-        // GLCanvas3D::_render_gcode with realistic view off, Orca's default: no gloss (libvgcode starts with it on, which
-        // costs every pixel a dozen texture reads) and the saturation that brings the toolpaths up to the legend colours.
-        g_viewer->set_gloss(false);
-        g_viewer->set_tone(1.0f, 1.15f);
     }
     if (g_pending && g_result) {
         g_pending = false;
@@ -107,6 +178,7 @@ void ensure_loaded()
         repaint_filament_changes(input.vertices);
         g_viewer->load(std::move(input));
         g_loaded = true;
+        apply_default_view_type();
         std::vector<float> zs(g_viewer->get_layers_count());
         for (size_t i = 0; i < zs.size(); ++i)
             zs[i] = g_viewer->get_layer_z(i);
@@ -200,6 +272,26 @@ JNIEXPORT void JNICALL Java_app_orcadroid_Native_previewSurfaceCreated(JNIEnv *,
 JNIEXPORT jint JNICALL Java_app_orcadroid_Native_previewRender(JNIEnv *env, jclass, jfloatArray view, jfloatArray projection, jint stride)
 {
     jint shown = 0;
+    {
+        using namespace Slic3r;
+        std::lock_guard<std::mutex> lock(g_mutex);
+        const AppConfig &cfg = GUI::gl_app_config();
+        Graphics &g = g_graphics;
+        g.realistic = GUI::realistic_view(true);
+        g.gloss = cfg.get_bool(SETTING_OPENGL_REALISTIC_GLOSS);
+        g.ssao = cfg.get_bool(SETTING_OPENGL_PHONG_SSAO);
+        g.shadows = GUI::shadow_mode();
+        g.dim = cfg.get_bool("preview_dim_previous_layers");
+        g.brightness = std::clamp(std::atoi(cfg.get("preview_dim_previous_layers_brightness").c_str()), 0, 99);
+        g.translucent = cfg.get_bool("preview_translucent_filaments");
+        g.default_view = cfg.get("preview_default_view_type");
+        g.last_view = cfg.get("preview_last_view_type");
+        g.bed.reset();
+        if (g.realistic && g.shadows != GUI::ShadowMode::Off) {
+            GUI::PartPlate &plate = *GUI::wxGetApp().plater()->get_partplate_list().get_selected_plate();
+            g.bed.emplace(plate.shape, GUI::gl_printer_config().opt_float("printable_height"), std::vector<std::vector<Vec2d>>{}, std::vector<double>{});
+        }
+    }
     std::lock_guard<std::mutex> lock(g_preview_mutex);
     try {
         ensure_loaded();
@@ -211,10 +303,52 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_previewRender(JNIEnv *env, jcla
         }
         g_pending_move = -1;
         if (g_loaded) {
+            using namespace Slic3r;
+            const Graphics &g = g_graphics;
+            const libvgcode::Mat4x4 vm = to_mat(env, view), pm = to_mat(env, projection);
+            const Transform3d view_t = to_transform(vm), proj_t = to_transform(pm);
+            g_viewer->set_dim_previous_layers(g.dim);
+            g_viewer->set_dim_previous_layers_brightness(0.01f * float(g.brightness));
+            g_viewer->set_translucent_filaments(g.translucent);
+            // GLCanvas3D::_render_shadows with the toolpaths as casters, up to the highest layer shown.
+            bool shadows = false;
+            if (g.bed) {
+                const libvgcode::AABox box = g_viewer->get_extrusion_bounding_box();
+                BoundingBoxf3 casters;
+                if (box[0][0] <= box[1][0] && box[0][1] <= box[1][1] && box[0][2] <= box[1][2]) {
+                    casters.merge(Vec3d(box[0][0], box[0][1], box[0][2]));
+                    casters.merge(Vec3d(box[1][0], box[1][1], box[1][2]));
+                    const auto &range = g_viewer->get_layers_view_range();
+                    float max_z = 0.f;
+                    for (uint32_t i = range[0]; i <= range[1] && i < g_viewer->get_layers_count(); ++i)
+                        max_z = std::max(max_z, g_viewer->get_layer_z(i));
+                    casters.max.z() = std::max(casters.min.z(), std::min(casters.max.z(), double(max_z)));
+                }
+                shadows = GUI::build_shadow_map(casters, g.bed->bounding_volume(), view_t, g.shadows,
+                    [](const Transform3d &light_view, const Transform3d &light_proj, const Vec3d &eye) {
+                        g_viewer->render_shadow_casters(to_mat(light_view), to_mat(light_proj),
+                                                        { float(eye.x()), float(eye.y()), float(eye.z()) });
+                    });
+                if (shadows)
+                    GUI::render_plate_shadow(*g.bed, view_t, proj_t);
+            }
+            // GLCanvas3D::_render_gcode.
+            if (shadows) {
+                GUI::bind_shadow_map(true);
+                g_viewer->set_shadow_map(4, to_mat(GUI::shadow_light_vp()), 0.35f, 1.0f / 2048.0f);
+            } else
+                g_viewer->set_shadow_map(4, to_mat(Transform3d::Identity()), 0.0f, 0.0f);
+            const bool lossy_passes = g.realistic && (g.shadows != GUI::ShadowMode::Off || g.ssao);
+            g_viewer->set_tone(lossy_passes ? 1.1f : 1.0f, 1.15f);
+            const Vec3d light = GUI::static_light_dir_eye(view_t, true).value_or(Vec3d(-0.4574957, 0.4574957, 0.7624929));
+            g_viewer->set_light_top_dir({ float(light.x()), float(light.y()), float(light.z()) });
+            g_viewer->set_gloss(g.realistic && g.gloss);
             g_viewer->set_segment_stride(size_t(std::max(1, int(stride))));
-            g_viewer->render(to_mat(env, view), to_mat(env, projection));
+            g_viewer->render(vm, pm);
+            if (shadows)
+                GUI::bind_shadow_map(false);
             if (g_viewer->has_translucent_toolpaths())
-                g_viewer->render_translucent(to_mat(env, view), to_mat(env, projection));
+                g_viewer->render_translucent(vm, pm);
             shown = jint(g_viewer->get_enabled_segments_count());
         }
         g_error.clear();
@@ -373,10 +507,51 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_previewLegend(JNIEnv *e
                            (travel > 0.f ? std::to_string(int(travel)) : "") + "\to0\t" +
                            (g_viewer->is_option_visible(libvgcode::EOptionType::Travels) ? "1" : "0") + "\t\t" + percent(travel) + '\t' + usage);
         } else if (g_viewer->get_view_type() == libvgcode::EViewType::ColorPrint && g_result) {
+            // GCodeViewer::render_legend's Filament columns: Model, Support, Flushed, Tower (each shown when any filament
+            // uses it) and Total (when more than Model shows); a row per used filament, and a Total row for several.
+            // Header "\x02" + names; rows "\x03" + label, colour, then a "metres|grams" cell per column.
+            const auto &ps = g_result->print_statistics;
+            const std::map<size_t, double> *kinds[] = {&ps.model_volumes_per_extruder, &ps.support_volumes_per_extruder,
+                                                       &ps.flush_per_filament, &ps.wipe_tower_volumes_per_extruder};
+            const char *names[] = {"Model", "Support", "Flushed", "Tower"};
+            const auto &ids = g_viewer->get_used_extruders_ids();
+            std::vector<int> shown;
+            for (int k = 0; k < 4; ++k)
+                for (uint8_t e : ids)
+                    if (kinds[k]->count(e)) { shown.push_back(k); break; }
+            const bool total = shown.size() > 1 || (shown.size() == 1 && shown[0] != 0);
+            std::string header = "\x02" "Filament"; // split: "\x02F" would be one hex escape
+            for (int k : shown) header += std::string("\t") + names[k];
+            if (total) header += "\tTotal";
+            rows.push_back(header);
+            auto used = [&](double volume, size_t e) { // get_used_filament_from_volume: metres, grams
+                const double d = e < g_result->filament_diameters.size() ? g_result->filament_diameters[e] : 1.75;
+                const double rho = e < g_result->filament_densities.size() ? g_result->filament_densities[e] : 0.;
+                return std::pair<double, double>{0.001 * volume / (M_PI * 0.25 * d * d), volume * rho * 0.001};
+            };
+            auto cell = [](std::pair<double, double> v) { return '\t' + std::to_string(v.first) + '|' + std::to_string(v.second); };
+            std::vector<std::pair<double, double>> sums(shown.size() + 1);
             const auto &tools = g_viewer->get_tool_colors();
-            for (const auto &[e, volume] : g_result->print_statistics.total_volumes_per_extruder)
-                rows.push_back("Filament " + std::to_string(e + 1) + '\t' + (e < tools.size() ? hex(tools[e]) : hex(libvgcode::DUMMY_COLOR)) +
-                               "\t\t\t\t" + std::to_string(filament_grams(e)));
+            for (uint8_t e : ids) {
+                std::string row = "\x03" + std::to_string(e + 1) + '\t' + (e < tools.size() ? hex(tools[e]) : hex(libvgcode::DUMMY_COLOR));
+                std::pair<double, double> sum{0., 0.};
+                for (size_t c = 0; c < shown.size(); ++c) {
+                    const auto it = kinds[shown[c]]->find(e);
+                    const auto v = it == kinds[shown[c]]->end() ? std::pair<double, double>{0., 0.} : used(it->second, e);
+                    row += cell(v);
+                    sum.first += v.first; sum.second += v.second;
+                    sums[c].first += v.first; sums[c].second += v.second;
+                }
+                if (total) row += cell(sum);
+                sums.back().first += sum.first; sums.back().second += sum.second;
+                rows.push_back(row);
+            }
+            if (ids.size() > 1) {
+                std::string row = "\x03Total\t";
+                for (size_t c = 0; c < shown.size(); ++c) row += cell(sums[c]);
+                if (total) row += cell(sums.back());
+                rows.push_back(row);
+            }
         } else {
             // GCodeViewer::render_legend: the scheme's title (a row marked "\x01"), then the range from the top value down,
             // each with its palette colour and the scheme's decimals.

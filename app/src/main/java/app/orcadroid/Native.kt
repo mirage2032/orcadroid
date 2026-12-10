@@ -510,6 +510,8 @@ object Native {
     /** Orca's Replace with 3D file: volume [vol] of object [obj] takes the mesh of the model file at [path]. Throws on failure. */
     /** Orca's "Keep painted feature after mesh change" for split, cut and simplify. */
     @JvmStatic external fun setKeepPainting(on: Boolean)
+    /** Sets one of Orca's app config keys its GL code reads (Graphics.nativeKeys, "preview_last_view_type"). */
+    @JvmStatic external fun appConfigSet(key: String, value: String)
     @JvmStatic external fun replaceVolume(obj: Int, vol: Int, path: String, keepPainting: Boolean)
     /** Orca's Export Configs: the selected non-system presets as .json files in [dir]; returns their paths. */
     @JvmStatic external fun exportPresets(dir: String): Array<String>
