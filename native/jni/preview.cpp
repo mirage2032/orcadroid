@@ -13,6 +13,7 @@
 #include <boost/log/trivial.hpp>
 
 #include <cstdio>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -373,10 +374,51 @@ JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_previewLegend(JNIEnv *e
                            (travel > 0.f ? std::to_string(int(travel)) : "") + "\to0\t" +
                            (g_viewer->is_option_visible(libvgcode::EOptionType::Travels) ? "1" : "0") + "\t\t" + percent(travel) + '\t' + usage);
         } else if (g_viewer->get_view_type() == libvgcode::EViewType::ColorPrint && g_result) {
+            // GCodeViewer::render_legend's Filament columns: Model, Support, Flushed, Tower (each shown when any filament
+            // uses it) and Total (when more than Model shows); a row per used filament, and a Total row for several.
+            // Header "\x02" + names; rows "\x03" + label, colour, then a "metres|grams" cell per column.
+            const auto &ps = g_result->print_statistics;
+            const std::map<size_t, double> *kinds[] = {&ps.model_volumes_per_extruder, &ps.support_volumes_per_extruder,
+                                                       &ps.flush_per_filament, &ps.wipe_tower_volumes_per_extruder};
+            const char *names[] = {"Model", "Support", "Flushed", "Tower"};
+            const auto &ids = g_viewer->get_used_extruders_ids();
+            std::vector<int> shown;
+            for (int k = 0; k < 4; ++k)
+                for (uint8_t e : ids)
+                    if (kinds[k]->count(e)) { shown.push_back(k); break; }
+            const bool total = shown.size() > 1 || (shown.size() == 1 && shown[0] != 0);
+            std::string header = "\x02" "Filament"; // split: "\x02F" would be one hex escape
+            for (int k : shown) header += std::string("\t") + names[k];
+            if (total) header += "\tTotal";
+            rows.push_back(header);
+            auto used = [&](double volume, size_t e) { // get_used_filament_from_volume: metres, grams
+                const double d = e < g_result->filament_diameters.size() ? g_result->filament_diameters[e] : 1.75;
+                const double rho = e < g_result->filament_densities.size() ? g_result->filament_densities[e] : 0.;
+                return std::pair<double, double>{0.001 * volume / (M_PI * 0.25 * d * d), volume * rho * 0.001};
+            };
+            auto cell = [](std::pair<double, double> v) { return '\t' + std::to_string(v.first) + '|' + std::to_string(v.second); };
+            std::vector<std::pair<double, double>> sums(shown.size() + 1);
             const auto &tools = g_viewer->get_tool_colors();
-            for (const auto &[e, volume] : g_result->print_statistics.total_volumes_per_extruder)
-                rows.push_back("Filament " + std::to_string(e + 1) + '\t' + (e < tools.size() ? hex(tools[e]) : hex(libvgcode::DUMMY_COLOR)) +
-                               "\t\t\t\t" + std::to_string(filament_grams(e)));
+            for (uint8_t e : ids) {
+                std::string row = "\x03" + std::to_string(e + 1) + '\t' + (e < tools.size() ? hex(tools[e]) : hex(libvgcode::DUMMY_COLOR));
+                std::pair<double, double> sum{0., 0.};
+                for (size_t c = 0; c < shown.size(); ++c) {
+                    const auto it = kinds[shown[c]]->find(e);
+                    const auto v = it == kinds[shown[c]]->end() ? std::pair<double, double>{0., 0.} : used(it->second, e);
+                    row += cell(v);
+                    sum.first += v.first; sum.second += v.second;
+                    sums[c].first += v.first; sums[c].second += v.second;
+                }
+                if (total) row += cell(sum);
+                sums.back().first += sum.first; sums.back().second += sum.second;
+                rows.push_back(row);
+            }
+            if (ids.size() > 1) {
+                std::string row = "\x03Total\t";
+                for (size_t c = 0; c < shown.size(); ++c) row += cell(sums[c]);
+                if (total) row += cell(sums.back());
+                rows.push_back(row);
+            }
         } else {
             // GCodeViewer::render_legend: the scheme's title (a row marked "\x01"), then the range from the top value down,
             // each with its palette colour and the scheme's decimals.
