@@ -238,7 +238,7 @@ class MainActivity : ComponentActivity() {
             busy = true
             status = "Preparing printer profiles…"
             val ok = withContext(Dispatchers.Default) {
-                runCatching { unpackProfiles(this@MainActivity); scene.renderer.resourcesReady = true; presets.restore() }
+                runCatching { unpackProfiles(this@MainActivity); scene.renderer.resourcesReady = true; presets.restore(); selectTestPresets() }
                     .onFailure { status = "Profiles failed: ${it.message}" }.isSuccess
             }
             if (ok) launch(Dispatchers.Default) { printerModels } // the printer search's model list, ready before it is needed
@@ -595,6 +595,22 @@ class MainActivity : ComponentActivity() {
                     .map { PickRow(listOf(it), "\u0002${f.nameWithoutExtension}\t$it", locked = true) }
             }.getOrDefault(emptyList())
         }
+    }
+
+    /**
+     * Debug builds only: `am start --es printer <name> [--es process <name>] [--es filament <name>]` selects those system
+     * presets as picking them would, with that one filament (tools/parity.sh's STL cases: what a printer change sets up).
+     */
+    private fun selectTestPresets() {
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return
+        val printer = intent.getStringExtra("printer") ?: return
+        val vendor = Native.presetVendor(printer).ifEmpty { error("No maker has printer $printer") }
+        Native.loadVendor(vendor)
+        check(Native.selectPreset(Native.PRINTER, printer)) { "No printer $printer" }
+        intent.getStringExtra("process")?.let { check(Native.selectPreset(Native.PROCESS, it)) { "No process $it" } }
+        intent.getStringExtra("filament")?.let { check(Native.selectPreset(Native.FILAMENT, it)) { "No filament $it" } }
+        Native.setFilaments(emptyArray(), emptyArray())
+        presets.rememberPrinter(vendor, printer)
     }
 
     /** Loads a maker's profiles, then selects [printer] or, when null or gone, lets the user pick one ([model]: opened at it). */
