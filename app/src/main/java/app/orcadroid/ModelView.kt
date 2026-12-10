@@ -27,6 +27,8 @@ import kotlin.math.sin
 class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(context) {
     /** A long press on empty space, at view pixels: Orca's right-click menu there. */
     var onEmptyLongPress: ((Float, Float) -> Unit)? = null
+    /** A long press on object [obj] outside a multi-selection: Orca's right click on an object. */
+    var onObjectLongPress: ((obj: Int, x: Float, y: Float) -> Unit)? = null
     private val renderer = scene.renderer
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
 
@@ -95,7 +97,9 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
             }
             val hit = renderer.pick(e.x, e.y)
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            if (hit >= 0) scene.toggleInGroup(hit) else onEmptyLongPress?.invoke(e.x, e.y) // Orca's right click on empty space
+            // On an object: its menu, or while several are selected, add or remove it (the menu's "Select multiple" starts that).
+            if (hit >= 0) onObjectLongPress.takeIf { scene.group.isEmpty() }?.invoke(hit, e.x, e.y) ?: scene.toggleInGroup(hit)
+            else onEmptyLongPress?.invoke(e.x, e.y) // Orca's right click on empty space
         }
     })
 

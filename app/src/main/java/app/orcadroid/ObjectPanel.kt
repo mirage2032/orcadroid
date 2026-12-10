@@ -144,7 +144,7 @@ fun ObjectActions(scene: Scene, enabled: Boolean, onArrange: () -> Unit, onFillB
 
 /** A whole number from 1 to 1000, with an optional checkbox ([check] is its label). */
 @Composable
-private fun CountDialog(title: String, label: String, initial: Int, check: String?, onDismiss: () -> Unit, checkedAtStart: Boolean = false,
+internal fun CountDialog(title: String, label: String, initial: Int, check: String?, onDismiss: () -> Unit, checkedAtStart: Boolean = false,
                         onOk: (Int, Boolean) -> Unit) {
     // Selected, so typing replaces it.
     var text by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(initial.toString(),
