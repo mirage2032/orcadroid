@@ -9,7 +9,7 @@ plugins {
 /**
  * Orca's GLSL 1.40 shaders (resources/shaders/140), turned into GLSL ES 3.00 as resources/shaders/ES, where Orca's
  * GLShadersManager looks for them when built with SLIC3R_OPENGL_ES (Orca ships no ES set): the version line becomes
- * "300 es" with default precisions, and the desktop-only GL_ARB extensions go (their #ifdef fallbacks stay).
+ * "300 es" with default precisions (samplers too: a lowp default would read the shadow and SSAO depth maps coarsely), and the desktop-only GL_ARB extensions go (their #ifdef fallbacks stay).
  * shortcut: shaders with a geometry stage (dashed_thick_lines) cannot run on ES and are left out.
  */
 abstract class OrcaShaders : DefaultTask() {
@@ -22,7 +22,7 @@ abstract class OrcaShaders : DefaultTask() {
         val geometry = all.filter { it.extension == "gs" }.map { it.nameWithoutExtension }.toSet()
         all.filter { (it.extension == "vs" || it.extension == "fs") && it.nameWithoutExtension !in geometry }.forEach { f ->
             val es = f.readLines().filterNot { it.startsWith("#extension GL_ARB") }.joinToString("\n") {
-                if (it.startsWith("#version")) "#version 300 es\nprecision highp float;\nprecision highp int;" else it
+                if (it.startsWith("#version")) "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;" else it
             }
             out.resolve(f.name).writeText(es + "\n")
         }

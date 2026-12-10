@@ -90,7 +90,7 @@ private fun MenuIcon(name: String?) {
  * reads from GCodeViewer.cpp. Summary (0) is Orca's statistics panel, not a colouring.
  */
 private var viewTypes: List<Pair<Int, String>>? = null
-private fun viewTypes(context: android.content.Context) = viewTypes ?: run {
+internal fun viewTypes(context: android.content.Context) = viewTypes ?: run {
     val a = org.json.JSONObject(context.assets.open("tabs.json").bufferedReader().use { it.readText() }).getJSONArray("view_types")
     (0 until a.length()).map { a.getJSONArray(it).let { t -> t.getInt(0) to t.getString(1) } }.filter { it.first != 0 }
 }.also { viewTypes = it }
@@ -133,7 +133,8 @@ fun PreviewOverlay(stale: Boolean, onTicksChanged: () -> Unit, onCardHeight: (In
             layer to (colour ?: tickColour)
         }
     }
-    val viewTypes = viewTypes(androidx.compose.ui.platform.LocalContext.current)
+    val appContext = androidx.compose.ui.platform.LocalContext.current
+    val viewTypes = viewTypes(appContext)
     var legend by remember { mutableStateOf(emptyList<List<String>>()) }
     val tableScroll = androidx.compose.foundation.rememberScrollState()
     var menu by remember { mutableStateOf(false) }
@@ -198,7 +199,10 @@ fun PreviewOverlay(stale: Boolean, onTicksChanged: () -> Unit, onCardHeight: (In
                     DropdownMenu(menu, onDismissRequest = { menu = false }) {
                         viewTypes.forEach { (t, name) ->
                             DropdownMenuItem(text = { Text(name) }, leadingIcon = { MenuIcon(VIEW_ICONS[t]) },
-                                onClick = { menu = false; onGl { Native.previewSetViewType(t) } })
+                                onClick = {
+                                    menu = false; onGl { Native.previewSetViewType(t) }
+                                    VIEW_TYPE_NAMES.getOrNull(t)?.let { AppPreferences(appContext.getSharedPreferences("presets", 0)).lastViewType = it }
+                                })
                         }
                     }
                 }

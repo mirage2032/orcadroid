@@ -87,7 +87,7 @@ target_compile_options(orca_gl PRIVATE -fsigned-char)
 target_link_libraries(orca_gl PUBLIC libslic3r libvgcode)
 
 # The app's JNI library (System.loadLibrary("orcadroid")).
-add_library(orcadroid SHARED jni/orcajni.cpp jni/plates.cpp jni/arrange.cpp jni/presets.cpp jni/tools.cpp jni/calib.cpp jni/config_toggles.cpp jni/preview.cpp jni/prepare.cpp jni/gl_shim.cpp
+add_library(orcadroid SHARED jni/orcajni.cpp jni/plates.cpp jni/arrange.cpp jni/presets.cpp jni/tools.cpp jni/calib.cpp jni/config_toggles.cpp jni/preview.cpp jni/prepare.cpp jni/gl_shim.cpp jni/realistic.cpp
     OrcaSlicer/src/slic3r/GUI/LibVGCode/LibVGCodeWrapper.cpp
     OrcaSlicer/src/slic3r/Utils/ASCIIFolding.cpp) # fold_utf8_to_ascii for G-code names, as Plater
 target_include_directories(orcadroid PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated"

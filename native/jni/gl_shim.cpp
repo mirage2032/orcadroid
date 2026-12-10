@@ -7,6 +7,7 @@
 #include "Camera.hpp"
 #include "GLShadersManager.hpp"
 #include "GUI_App.hpp"
+#include "libslic3r/AppConfig.hpp"
 
 void* wxApp::GetInstance() { return &Slic3r::GUI::wxGetApp(); }
 
@@ -18,6 +19,8 @@ static PartPlateList g_plate_list;
 
 GLShadersManager& gl_shaders() { static GLShadersManager shaders; return shaders; }
 Camera& gl_camera() { static Camera camera; return camera; }
+// Orca's defaults (AppConfig::set_defaults) under the app's values, which it sets with Native.appConfigSet.
+AppConfig& gl_app_config() { static AppConfig config; return config; }
 std::vector<ColorRGBA>& gl_extruder_colors() { static std::vector<ColorRGBA> colors; return colors; }
 const DynamicPrintConfig& gl_printer_config() { return wxGetApp().preset_bundle->printers.get_edited_preset().config; }
 
@@ -25,6 +28,7 @@ GUI_App& wxGetApp()
 {
     // Orca always has a bundle (3DScene reads it unchecked); before a printer is chosen, its defaults (a 200 mm bed).
     static PresetBundle defaults;
+    g_app.app_config = &gl_app_config();
     g_app.preset_bundle = g_bundle ? g_bundle.get() : &defaults;
     return g_app;
 }

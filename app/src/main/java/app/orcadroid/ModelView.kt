@@ -105,7 +105,26 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
 
     init {
         setEGLContextClientVersion(3)
-        setEGLConfigChooser(8, 8, 8, 8, 24, 0) // 24-bit depth as Orca's canvas: 16 bits fight over the 0.45 mm between a bed model and the grid
+        // 24-bit depth as Orca's canvas: 16 bits fight over the 0.45 mm between a bed model and the grid. MSAA at the
+        // Graphics preference's samples (Orca's "opengl_antialiasing_samples", read at start as Orca does), fewer when the
+        // device has no such surface.
+        val msaa = renderer.graphics.msaa
+        setEGLConfigChooser { egl, display ->
+            fun choose(samples: Int): javax.microedition.khronos.egl.EGLConfig? {
+                val e = javax.microedition.khronos.egl.EGL10.EGL_NONE
+                val attrs = intArrayOf(0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3021, 8, 0x3025, 24, 0x3040, 0x40) + // RGBA, depth, ES 3
+                    (if (samples > 0) intArrayOf(0x3032, 1, 0x3031, samples) else intArrayOf()) + e // sample buffers, samples
+                val n = IntArray(1)
+                val configs = arrayOfNulls<javax.microedition.khronos.egl.EGLConfig>(64)
+                if (!egl.eglChooseConfig(display, attrs, configs, configs.size, n)) return null
+                // Exactly 8 bits per channel, as the size chooser GLSurfaceView had: EGL sorts deeper colours first.
+                val v = IntArray(1)
+                fun attr(c: javax.microedition.khronos.egl.EGLConfig, a: Int) = if (egl.eglGetConfigAttrib(display, c, a, v)) v[0] else -1
+                return configs.take(n[0]).filterNotNull().firstOrNull { c -> listOf(0x3024, 0x3023, 0x3022, 0x3021).all { attr(c, it) == 8 } }
+            }
+            generateSequence(msaa.takeIf { it >= 2 }) { (it / 2).takeIf { s -> s >= 2 } }.firstNotNullOfOrNull { choose(it) }
+                ?: choose(0) ?: error("No 8-bit RGBA surface with a 24-bit depth buffer")
+        }
         preserveEGLContextOnPause = true // keep meshes on the GPU across app switches where the driver allows
         setRenderer(renderer)
         renderMode = RENDERMODE_WHEN_DIRTY
@@ -185,8 +204,9 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
     override fun onGenericMotionEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_SCROLL -> {
-                val v = e.getAxisValue(MotionEvent.AXIS_VSCROLL)
-                renderer.distance = (renderer.distance * (1f - 0.1f * v)).coerceIn(10f, 5000f)
+                val g = renderer.graphics
+                val v = e.getAxisValue(MotionEvent.AXIS_VSCROLL) * if (g.reverseZoom) -1f else 1f
+                zoomTo(renderer.distance * (1f - 0.1f * v), e.x, e.y)
                 renderer.moving = true
                 removeCallbacks(settle); postDelayed(settle, SETTLE_MS) // the wheel has no "up": full quality once it rests
                 requestRender()
@@ -243,8 +263,9 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
         }
         when (mode) {
             Mode.ORBIT -> {
-                renderer.yaw -= (e.x - lastX) * 0.3f
-                renderer.pitch = (renderer.pitch + (e.y - lastY) * 0.3f).coerceIn(-89f, 89f)
+                val k = 0.3f * renderer.graphics.orbitMult // Orca's "camera_orbit_mult"
+                renderer.yaw -= (e.x - lastX) * k
+                renderer.pitch = (renderer.pitch + (e.y - lastY) * k).coerceIn(-89f, 89f)
             }
             Mode.PAN -> pan(e.x - lastX, e.y - lastY)
             Mode.DRAG_OBJECT -> {
@@ -366,15 +387,29 @@ class ModelView(context: Context, private val scene: Scene) : GLSurfaceView(cont
                 scene.applyPose(p.copy(sx = s[0], sy = s[1], sz = s[2], x = p.x + along * d[0], y = p.y + along * d[1], z = p.z + along * d[2]))
             }
             Mode.TWO_FINGER -> if (e.pointerCount >= 2) {
-                renderer.distance = (startDistance / (span(e) / startSpan)).coerceIn(10f, 5000f)
                 val cx = (e.getX(0) + e.getX(1)) / 2
                 val cy = (e.getY(0) + e.getY(1)) / 2
+                zoomTo(startDistance / (span(e) / startSpan), cx, cy)
                 pan(cx - lastCx, cy - lastCy)
                 lastCx = cx; lastCy = cy
             }
             Mode.NONE, Mode.AIM, Mode.PAINT -> {} // aiming and painting are handled in onTouchEvent
         }
         requestRender()
+    }
+
+    /**
+     * Zooms to [distance]; with Orca's "Zoom to mouse position" the point under ([x], [y]) (the pointer, or the pinch's
+     * centre) stays there, else the view's centre does.
+     */
+    private fun zoomTo(distance: Float, x: Float, y: Float) {
+        val old = renderer.distance
+        renderer.distance = distance.coerceIn(10f, 5000f)
+        if (!renderer.graphics.zoomToMouse) return
+        // At the new distance a pixel spans r times the millimetres: what sat o pixels from the centre now sits o / r.
+        val r = renderer.distance / old
+        val ox = x - width / 2f; val oy = y - height / 2f
+        pan(ox - ox / r, oy - oy / r)
     }
 
     /** Moves the orbit target in the camera's screen plane. */

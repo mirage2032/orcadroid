@@ -6,12 +6,15 @@
 #include "libslic3r/Color.hpp"
 
 namespace Slic3r {
+class AppConfig;
 class DynamicPrintConfig;
 class GLShadersManager;
 namespace GUI {
 class Camera;
 // Orca's shaders (resources/shaders/ES), as GUI_App's OpenGLManager holds them. GL thread.
 GLShadersManager& gl_shaders();
+// The preferences Orca's GL code reads (wxGetApp().app_config): the graphics ones the app sets. GL thread.
+AppConfig& gl_app_config();
 // The camera the GL layer reads, set from the app's each frame.
 Camera& gl_camera();
 // Filament colours (Plater::get_extruders_colors), set when the volumes are loaded.

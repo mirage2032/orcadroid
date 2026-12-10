@@ -32,6 +32,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
             1 -> glUniform1f(loc(name), v[0]); 2 -> glUniform2fv(loc(name), 1, v, 0)
             3 -> glUniform3fv(loc(name), 1, v, 0); else -> glUniform4fv(loc(name), 1, v, 0)
         }
+        fun mat(name: String, m: FloatArray) = glUniformMatrix4fv(loc(name), 1, false, m, 0)
         fun color(r: Float, g: Float, b: Float, a: Float = 1f) = glUniform4f(loc("uniform_color"), r, g, b, a)
         fun use(projection: FloatArray) { glUseProgram(id); glUniformMatrix4fv(loc("projection_matrix"), 1, false, projection, 0) }
         fun model(view: FloatArray, world: FloatArray) {
@@ -550,6 +551,8 @@ class ModelRenderer : GLSurfaceView.Renderer {
         program = buildProgram()
         shadersLoaded = false
         lowFbo = 0 // the old context's framebuffer went with it
+        postFbo = 0; ssaoShader = null; fxaaShader = null
+        samples = IntArray(1).also { glGetIntegerv(GL_SAMPLES, it, 0) }[0]
         synchronized(lock) {
             textureId = 0
             textureDirty = bedTexture.isNotEmpty()
@@ -712,7 +715,126 @@ class ModelRenderer : GLSurfaceView.Renderer {
     /** Called on the GL thread at each frame, for overlays that follow the camera (labels on the model). */
     @Volatile var onFrame: (() -> Unit)? = null
 
+    /** Orca's Graphics preferences (Preferences: Graphics); MSAA is the surface's, chosen by ModelView at start. */
+    @Volatile var graphics = Graphics()
+    /** Frames drawn, and the last frame's CPU and GPU milliseconds while render timings are shown: the FPS overlay's. */
+    @Volatile var frames = 0L
+    @Volatile var cpuMs = 0f
+    @Volatile var gpuMs = 0f
+    private var frameStart = 0L
+    private var samples = 0 // the surface's MSAA samples
+
     override fun onDrawFrame(gl: GL10?) {
+        val g = graphics
+        if (g.fpsCap > 0) { // the FPS cap: a frame asked for sooner waits for its turn
+            val wait = 1_000_000_000L / g.fpsCap - (System.nanoTime() - frameStart)
+            if (wait > 0) Thread.sleep(wait / 1_000_000, (wait % 1_000_000).toInt())
+        }
+        frameStart = System.nanoTime()
+        // GLCanvas3D::render: SSAO in realistic view, then FXAA, as screen-space passes over the frame drawn into textures.
+        val ssao = shadersLoaded && g.ssao && g.realisticIn(preview)
+        val post = shadersLoaded && (ssao || g.fxaa)
+        if (post) bindPostFramebuffer()
+        // The half-size moving preview is blitted to the screen: not into the passes' texture, nor a multisampled surface.
+        drawFrame(lowResAllowed = !post && samples == 0)
+        if (post) postProcess(ssao, g.fxaa)
+        if (g.timings) {
+            // shortcut: Orca times each part of the frame with GPU queries; this gives the frame's totals, the GPU's as the
+            // time until glFinish returns.
+            val cpu = System.nanoTime()
+            glFinish()
+            cpuMs = (cpu - frameStart) / 1e6f; gpuMs = (System.nanoTime() - frameStart) / 1e6f
+        }
+        frames++
+    }
+
+    private var postFbo = 0
+    private var postSize = 0 to 0
+    private val postIds = IntArray(5) // framebuffer A, its colour and depth textures; framebuffer B, its colour texture
+    private var ssaoShader: OrcaShader? = null
+    private var fxaaShader: OrcaShader? = null
+
+    /** Binds the full-size framebuffer the passes read (made or resized as needed). GL thread. */
+    private fun bindPostFramebuffer() {
+        val size = width to height
+        if (postFbo == 0 || postSize != size) {
+            if (postFbo != 0) { glDeleteFramebuffers(1, postIds, 0); glDeleteFramebuffers(1, postIds, 3); glDeleteTextures(2, postIds, 1); glDeleteTextures(1, postIds, 4) }
+            glGenFramebuffers(1, postIds, 0); glGenFramebuffers(1, postIds, 3); glGenTextures(2, postIds, 1); glGenTextures(1, postIds, 4)
+            fun texture(id: Int, internal: Int, format: Int, type: Int, filter: Int) {
+                glBindTexture(GL_TEXTURE_2D, id)
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter)
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+                glTexImage2D(GL_TEXTURE_2D, 0, internal, width, height, 0, format, type, null)
+            }
+            texture(postIds[1], GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, GL_LINEAR)
+            texture(postIds[2], GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, GL_NEAREST)
+            texture(postIds[4], GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, GL_LINEAR)
+            glBindTexture(GL_TEXTURE_2D, 0)
+            glBindFramebuffer(GL_FRAMEBUFFER, postIds[0])
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, postIds[1], 0)
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, postIds[2], 0)
+            glBindFramebuffer(GL_FRAMEBUFFER, postIds[3])
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, postIds[4], 0)
+            postFbo = postIds[0]; postSize = size
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, postFbo)
+        glViewport(0, 0, width, height)
+    }
+
+    /**
+     * GLCanvas3D::_render_ssao_pass and _render_fxaa_pass with Orca's shaders: the frame in [postFbo] to the screen,
+     * through B when both run. GL thread.
+     */
+    private fun postProcess(ssao: Boolean, fxaa: Boolean) {
+        val identity = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
+        val quad = ByteBuffer.allocateDirect(20 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+            .put(floatArrayOf(-1f, -1f, 0f, 0f, 0f, 1f, -1f, 0f, 1f, 0f, -1f, 1f, 0f, 0f, 1f, 1f, 1f, 0f, 1f, 1f)).position(0)
+        fun draw(sh: OrcaShader) {
+            glBindBuffer(GL_ARRAY_BUFFER, 0)
+            val pos = glGetAttribLocation(sh.id, "v_position"); val tex = glGetAttribLocation(sh.id, "v_tex_coord")
+            glEnableVertexAttribArray(pos); glVertexAttribPointer(pos, 3, GL_FLOAT, false, 20, quad)
+            glEnableVertexAttribArray(tex); glVertexAttribPointer(tex, 2, GL_FLOAT, false, 20, (quad.duplicate() as FloatBuffer).position(3))
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
+            glDisableVertexAttribArray(tex)
+        }
+        fun orca(name: String) = Native.shaderProgram(name).takeIf { it != 0 }?.let { OrcaShader(it) }
+        glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND)
+        var source = postIds[1]
+        if (ssao) {
+            val sh = ssaoShader ?: orca("ssao")?.also { ssaoShader = it }
+            glBindFramebuffer(GL_FRAMEBUFFER, if (fxaa) postIds[3] else 0)
+            if (sh != null) {
+                val (view, proj) = viewAndProj()
+                sh.use(identity); sh.model(identity, identity)
+                sh.set("color_texture", 0); sh.set("depth_texture", 1); sh.set("is_outline", false)
+                sh.set("inv_tex_size", 1f / width, 1f / height)
+                sh.set("z_far", distance * 10)
+                sh.mat("inv_projection_matrix", FloatArray(16).also { Matrix.invertM(it, 0, proj, 0) })
+                val up = floatArrayOf(view[8], view[9], view[10]).let { u -> val l = kotlin.math.sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]); FloatArray(3) { u[it] / l } }
+                sh.set("up_view", up[0], up[1], up[2])
+                glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, postIds[2])
+                glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, postIds[1])
+                draw(sh)
+                glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, 0); glActiveTexture(GL_TEXTURE0)
+            }
+            source = postIds[4]
+        }
+        if (fxaa) {
+            val sh = fxaaShader ?: orca("fxaa")?.also { fxaaShader = it }
+            glBindFramebuffer(GL_FRAMEBUFFER, 0)
+            if (sh != null) {
+                sh.use(identity); sh.model(identity, identity)
+                sh.set("uniform_texture", 0); sh.set("inv_tex_size", 1f / width, 1f / height)
+                glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, source)
+                draw(sh)
+            }
+        }
+        glBindTexture(GL_TEXTURE_2D, 0)
+        glBindFramebuffer(GL_FRAMEBUFFER, 0)
+        glEnable(GL_DEPTH_TEST)
+    }
+
+    private fun drawFrame(lowResAllowed: Boolean) {
         onFrame?.invoke()
         if (!shadersLoaded) {
             if (!resourcesReady) { glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT); return }
@@ -769,7 +891,7 @@ class ModelRenderer : GLSurfaceView.Renderer {
         // Moving the preview: everything below goes to the half-size framebuffer, stretched to the screen at the end.
         val timed = preview && moving
         if (timed) chooseQuality() else gestureFrames = 0
-        val low = if (timed && lowRes) bindLowFramebuffer() else null
+        val low = if (timed && lowRes && lowResAllowed) bindLowFramebuffer() else null
         if (dark) glClearColor(0.17f, 0.18f, 0.19f, 1f) else glClearColor(0.92f, 0.92f, 0.94f, 1f)
         glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
         val identity = FloatArray(16).also { Matrix.setIdentityM(it, 0) }

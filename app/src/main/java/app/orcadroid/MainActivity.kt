@@ -181,6 +181,7 @@ class MainActivity : ComponentActivity() {
     /** Orca's Preferences (File > Preferences…). */
     val appPrefs by lazy { AppPreferences(prefs) }
     private var preferencesDialog by mutableStateOf(false)
+    private var graphics by mutableStateOf(Graphics())
     private var tab by mutableIntStateOf(TAB_HOME) // Orca's "Default page": Home, or Prepare (set in onCreate)
     // Orca's Collapse sidebar (Shift+Tab, or the button at the sidebar's edge): the 3D view takes the whole width.
     // Kept across runs, as Orca's app config keeps the collapsed sidebar.
@@ -224,7 +225,12 @@ class MainActivity : ComponentActivity() {
         if (appPrefs.defaultPage == 1) tab = TAB_PREPARE
         Native.init(filesDir.absolutePath, cacheDir.absolutePath, File(filesDir, "resources").absolutePath)
         Native.setKeepPainting(appPrefs.keepPainting)
-        val renderer = ModelRenderer().apply { meshSource = { Native.getMesh(it) }; overlaySource = { Native.getVolumeOverlay(it) } }
+        appPrefs.graphics.nativeKeys().forEach { (k, v) -> Native.appConfigSet(k, v) }
+        Native.appConfigSet("preview_last_view_type", appPrefs.lastViewType)
+        val renderer = ModelRenderer().apply {
+            meshSource = { Native.getMesh(it) }; overlaySource = { Native.getVolumeOverlay(it) }; graphics = appPrefs.graphics
+        }
+        graphics = renderer.graphics
         scene = Scene(renderer) { if (::view.isInitialized) view.requestRender() }
         scene.density = resources.displayMetrics.density
         renderer.markerPx = 10 * resources.displayMetrics.density
@@ -1837,7 +1843,10 @@ class MainActivity : ComponentActivity() {
                     }) { Text("Yes") }
                 } })
         }
-        if (preferencesDialog) PreferencesDialog(appPrefs) { preferencesDialog = false }
+        if (preferencesDialog) PreferencesDialog(appPrefs, viewTypes(this), onGraphics = { g ->
+            g.nativeKeys().forEach { (k, v) -> Native.appConfigSet(k, v) }
+            scene.renderer.graphics = g; graphics = g; view.requestRender()
+        }) { preferencesDialog = false }
         if (restoreQuestion) androidx.compose.material3.AlertDialog(onDismissRequest = {}, title = { Text("Restore") },
             text = { Text("Previously unsaved items have been detected. Do you want to restore them?") },
             confirmButton = { TextButton(onClick = {
@@ -1929,6 +1938,8 @@ class MainActivity : ComponentActivity() {
             }
             Box(Modifier.fillMaxSize()) {
                 viewport()
+                if (graphics.fpsOverlay || graphics.timings)
+                    FrameStats(scene.renderer, graphics, Modifier.align(Alignment.TopStart).padding(top = 64.dp, start = 8.dp)) // Orca: top right, where the rail is here
                 if (tab == TAB_PREVIEW) PreviewOverlay(!previewing, onTicksChanged = {
                     scene.changed()
                     if (shown) { keptPlates = keptPlates + scene.currentPlate; keptState = editState() }
@@ -2384,3 +2395,24 @@ private const val SHEET_NONE = 0
 private const val SHEET_SETTINGS = 1
 private const val SHEET_OBJECTS = 2
 private const val SHEET_PRINTER = 3
+
+/** GLCanvas3D's FPS overlay and render timings, top left of the 3D view, updated twice a second. */
+@Composable
+private fun FrameStats(renderer: ModelRenderer, g: Graphics, modifier: Modifier) {
+    var text by remember { mutableStateOf("") }
+    androidx.compose.runtime.LaunchedEffect(g) {
+        var frames = renderer.frames
+        while (true) {
+            kotlinx.coroutines.delay(500)
+            val now = renderer.frames
+            text = listOfNotNull(
+                // The app redraws the 3D scene in every frame it presents: both counts are the same.
+                if (g.fpsOverlay) "FPS: ${(now - frames) * 2}\n3D: ${(now - frames) * 2}" else null,
+                if (g.timings) String.format(java.util.Locale.US, "CPU %.1f ms\nGPU %.1f ms", renderer.cpuMs, renderer.gpuMs) else null,
+            ).joinToString("\n")
+            frames = now
+        }
+    }
+    Text(text, modifier.background(Color.Black.copy(alpha = 0.5f), androidx.compose.foundation.shape.RoundedCornerShape(4.dp)).padding(6.dp),
+        color = Color.White, style = MaterialTheme.typography.labelSmall)
+}
