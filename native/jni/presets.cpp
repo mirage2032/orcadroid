@@ -266,6 +266,13 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_selectPreset(JNIEnv *env, j
     if (type == 0) {
         reset_wipe_towers(); // PartPlateList::set_default_wipe_tower_pos_for_plate on a printer change
         g_edit_filament = 0; // the recommended filament goes to filament 1
+        // Orca's plate type on a printer change (PresetBundle::load_selections, Sidebar::on_select_preset): the printer's
+        // default_bed_type, else High Temp Plate for all but a few Bambu models. Left at the option's default (Cool Plate),
+        // PLA sliced with 45 C instead of 60 C on most printers.
+        // shortcut: no global Plate type picker or per-printer memory for support_multi_bed_types printers; the plate's
+        // own Bed type setting overrides it.
+        g_bundle->project_config.set_key_value("curr_bed_type",
+            new ConfigOptionEnum<BedType>(g_bundle->printers.get_edited_preset().get_default_bed_type(g_bundle.get())));
         // Like Orca's setup wizard: a new printer gets the process and filament its profile recommends.
         const DynamicPrintConfig &pc = g_bundle->printers.get_selected_preset().config;
         auto pick = [](PresetCollection &col, const std::string &want) {
