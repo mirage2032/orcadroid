@@ -1179,12 +1179,22 @@ class ModelRenderer : GLSurfaceView.Renderer {
     /** lines()'s client-side vertices, kept between frames (grown as needed). GL thread. */
     private var lineBuffer: FloatBuffer = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder()).asFloatBuffer()
 
+    /** upload()'s staging buffer: 4 MB, reused. GL thread. */
+    private val staging: FloatBuffer = ByteBuffer.allocateDirect(4 shl 20).order(ByteOrder.nativeOrder()).asFloatBuffer()
+
+    /** A VBO of [data], copied in [staging]-sized pieces: a whole second copy of a multi-million-triangle mesh (200+ MB) does
+     *  not fit in the app's heap next to [data]. */
     private fun upload(data: FloatArray): Int {
-        val buf: FloatBuffer = ByteBuffer.allocateDirect(data.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().put(data)
-        buf.position(0)
         val id = IntArray(1).also { glGenBuffers(1, it, 0) }[0]
         glBindBuffer(GL_ARRAY_BUFFER, id)
-        glBufferData(GL_ARRAY_BUFFER, data.size * 4, buf, GL_STATIC_DRAW)
+        glBufferData(GL_ARRAY_BUFFER, data.size * 4, null, GL_STATIC_DRAW)
+        var at = 0
+        while (at < data.size) {
+            val n = minOf(staging.capacity(), data.size - at)
+            staging.clear(); staging.put(data, at, n); staging.position(0)
+            glBufferSubData(GL_ARRAY_BUFFER, at * 4, n * 4, staging)
+            at += n
+        }
         return id
     }
 
