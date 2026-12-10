@@ -674,9 +674,12 @@ class MainActivity : ComponentActivity() {
 
     // ---- model, slicing, output ----
 
-    /** Orca's ProjectDropDialog, waiting for an answer: true = open as project, false = geometry only, null = cancel. */
+    /** Orca's ProjectDropDialog's answers, and the app's own: the project with its settings moved onto the user's printer. */
+    private enum class OpenAs { PROJECT, GEOMETRY, MY_PRINTER }
+
+    /** Orca's ProjectDropDialog, waiting for an answer (null = cancel). */
     private class ProjectQuestion(val file: String, val printer: String, val current: String?,
-                                  val answer: kotlinx.coroutines.CompletableDeferred<Boolean?>)
+                                  val answer: kotlinx.coroutines.CompletableDeferred<OpenAs?>)
     private var projectQuestion by mutableStateOf<ProjectQuestion?>(null)
 
     /**
@@ -707,6 +710,7 @@ class MainActivity : ComponentActivity() {
             startup.join() // the printer's bed decides where the model lands
             busy = true
             var project = false
+            var moved = false
             status = withContext(Dispatchers.Default) {
                 runCatching {
                     val model = file()
@@ -714,13 +718,18 @@ class MainActivity : ComponentActivity() {
                     // shortcut: also asked when the project is for another printer, which Orca opens silently.
                     val printer = projectPrinter(model)
                     var geometryOnly = false
+                    var onMyPrinter = false
                     // Opened to be sliced right away (the "slice" intent extra, tools/parity.sh): no question, as a project.
                     // Orca's Open project and Recent projects load the project without asking (Plater::load_project).
                     if (printer != null && then == null && !asProject && (scene.objectCount > 0 || printer != presetNames[Native.PRINTER])) {
-                        val answer = kotlinx.coroutines.CompletableDeferred<Boolean?>()
+                        val answer = kotlinx.coroutines.CompletableDeferred<OpenAs?>()
                         projectQuestion = ProjectQuestion(model.name, printer, presetNames[Native.PRINTER], answer)
-                        geometryOnly = !(answer.await() ?: return@runCatching "Not opened")
+                        val how = answer.await() ?: return@runCatching "Not opened"
+                        geometryOnly = how == OpenAs.GEOMETRY
+                        onMyPrinter = how == OpenAs.MY_PRINTER
                     }
+                    val myVendor = presets.vendor
+                    val myPrinter = Native.restorableName(Native.PRINTER)
                     modelName = model.nameWithoutExtension.ifBlank { "plate" }
                     // A project for another maker's printer: that maker's profiles first, so its printer and filaments
                     // are system presets (Bambu printers' own G-code paths, the settings' "modified" markers...).
@@ -733,9 +742,15 @@ class MainActivity : ComponentActivity() {
                     if (n < 0 && vendor != null && vendor != presets.vendor)
                         Native.restorableName(Native.PRINTER).takeIf { it.isNotEmpty() }?.let { presets.rememberPrinter(vendor, it) }
                     project = n < 0
+                    if (project && onMyPrinter && myVendor != null && myPrinter.isNotEmpty()) {
+                        moveProjectTo(myVendor, myPrinter)
+                        moved = true
+                        return@runCatching "${model.name}: project with ${-n} object(s), its process and filament changes on $myPrinter"
+                    }
                     if (project) "${model.name}: project with ${-n} object(s) and its settings" else "${model.name}: $n object(s)"
                 }.getOrElse { "Failed: ${it.message}" }
             }
+            if (moved) for (t in listOf(Native.PROCESS, Native.FILAMENT)) copyIfSystem(t) // as after any Transfer
             if (project) refreshPresets()
             scene.reload()
             if (project) projectOpened()
@@ -743,6 +758,29 @@ class MainActivity : ComponentActivity() {
             busy = false
             then?.invoke()
         }
+    }
+
+    /**
+     * "Open with my printer", the app's shortcut for Orca's two steps: open the project, then change printer back with
+     * Transfer. The project's process and filament edits go on the presets [printer] gets (printer edits do not transfer,
+     * as in Orca); its filament count and colours stay, so the objects keep their filaments (worker thread).
+     * shortcut: filaments 2 and up take their preset of that name if [printer] has it, else filament 1's, without their
+     * edits, and the project's own project settings (prime tower places...) are reset as on a printer change.
+     */
+    private fun moveProjectTo(vendor: String, printer: String) {
+        for (t in listOf(Native.PROCESS, Native.FILAMENT))
+            Native.cacheTransfer(t, Native.dirtyOptions(t).map { it.substringBefore('\u001e') }.toTypedArray())
+        val filaments = Native.filaments().map { it.split('\t') }
+        try {
+            Native.loadVendor(vendor)
+            check(Native.selectPreset(Native.PRINTER, printer)) { "Your printer $printer is gone" }
+        } catch (e: RuntimeException) {
+            clearTransfer()
+            presets.restore()
+            throw e
+        }
+        Native.setFilaments(filaments.drop(1).map { it[0] }.toTypedArray(), filaments.map { it.getOrElse(1) { "" } }.toTypedArray())
+        presets.rememberPrinter(vendor, printer)
     }
 
     /** Orca's File > Import > Import Configs: user presets from .json or Orca's exported bundles. */
@@ -1905,7 +1943,8 @@ class MainActivity : ComponentActivity() {
                 onDiscard = { unsaved = null; u.select(false); refreshPresets() })
         }
         projectQuestion?.let { q ->
-            val done = { open: Boolean? -> projectQuestion = null; q.answer.complete(open) }
+            val done = { how: OpenAs? -> projectQuestion = null; q.answer.complete(how) }
+            val other = q.current != null && q.current != q.printer
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = { done(null) },
                 title = { Text("Open ${q.file}") },
@@ -1914,12 +1953,14 @@ class MainActivity : ComponentActivity() {
                         (if (q.current != null && q.current != q.printer) "; yours is \"${q.current}\"." else ".") +
                         "\n\nOpen as project: its objects with its settings" +
                         (if (q.current != q.printer) ", switching to its printer." else ".") +
-                        "\nImport geometry only: its objects with your current settings.")
+                        "\nImport geometry only: its objects with your current settings." +
+                        (if (other) "\nOpen with my printer: as a project, its process and filament changes moved onto your printer's presets." else ""))
                 },
                 confirmButton = {
                     Column(horizontalAlignment = Alignment.End) {
-                        TextButton(onClick = { done(false) }) { Text("Import geometry only") }
-                        TextButton(onClick = { done(true) }) { Text("Open as project") }
+                        TextButton(onClick = { done(OpenAs.GEOMETRY) }) { Text("Import geometry only") }
+                        TextButton(onClick = { done(OpenAs.PROJECT) }) { Text("Open as project") }
+                        if (other) TextButton(onClick = { done(OpenAs.MY_PRINTER) }) { Text("Open with my printer") }
                         TextButton(onClick = { done(null) }) { Text("Cancel") }
                     }
                 },
