@@ -1861,11 +1861,10 @@ class MainActivity : ComponentActivity() {
                 if (wide && (tab == TAB_PREPARE || tab == TAB_PREVIEW)) LineIconButton(if (sidebarOpen) LineIcons.ChevronLeft else LineIcons.ChevronRight,
                     if (sidebarOpen) "Collapse sidebar" else "Expand sidebar") { toggleSidebar() }
                 RoundIconButton("tab_home_active", "Home", selected = tab == TAB_HOME) { tab = TAB_HOME }
-                // Models (Printables, Thingiverse): icon only on phones, where four labels do not fit.
-                PillTabs(listOf("Prepare", "Preview", "Device", if (wide) "Models" else ""), if (tab == TAB_HOME) -1 else tab,
-                    if (wide) Modifier else Modifier.weight(1f), fill = !wide,
+                // Icons only (Prepare, Preview, Device, Models), on every screen.
+                PillTabs(List(4) { "" }, if (tab == TAB_HOME) -1 else tab,
                     icons = listOf("tab_3d_active", "tab_preview_active", "tab_monitor_active", "tab_design_active")) { tab = it }
-                if (wide) Spacer(Modifier.weight(1f))
+                Spacer(Modifier.weight(1f))
                 FileMenu()
                 if (wide && tab != TAB_HOME && tab != TAB_PRINTABLES) OutputActions(save, wide = true) // tablets: no bottom strip, the sidebar has settings and objects
             }
