@@ -1,8 +1,11 @@
 package app.orcadroid
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
@@ -114,25 +117,53 @@ fun SavePresetDialog(initialName: String, onDismiss: () -> Unit, title: String =
 class PendingSwitch(val type: Int, val name: String, val changes: Int, val canTransfer: Boolean, val select: (transfer: Boolean) -> Unit)
 
 /**
- * Orca's UnsavedChangesDialog: the selected preset has edits the switch would drop. Save them as a preset, transfer them
- * to the new one (not for printers, nor across filament types), or discard them.
+ * Orca's UnsavedChangesDialog: the edits the switch would drop, listed with their saved and edited values. Save them as a
+ * preset, transfer the ticked ones to the new preset, or discard them. A printer switch lists the printer, process and
+ * filament edits; only the process and filament ones transfer (Tab::select_preset's no_transfer for printers).
+ * [onTransfer] gets the ticked keys by preset type.
  */
 @Composable
-fun UnsavedChangesDialog(u: PendingSwitch, current: String, onDismiss: () -> Unit, onSave: () -> Unit, onTransfer: () -> Unit,
-                         onDiscard: () -> Unit) {
-    val what = if (u.type == Native.PRINTER) "The current printer, process and filament presets have"
-        else "Preset \"$current\" has"
-    androidx.compose.material3.AlertDialog(
+fun UnsavedChangesDialog(u: PendingSwitch, current: String, onDismiss: () -> Unit, onSave: () -> Unit,
+                         onTransfer: (Map<Int, List<String>>) -> Unit, onDiscard: () -> Unit) {
+    val printerSwitch = u.type == Native.PRINTER
+    val changes = remember(u) {
+        (if (printerSwitch) listOf(Native.PRINTER, Native.PROCESS, Native.FILAMENT) else listOf(u.type))
+            .associateWith { t -> Native.dirtyOptions(t).map { it.split('\u001e') }.filter { it.size == 4 } }
+            .filterValues { it.isNotEmpty() }
+    }
+    fun transfers(t: Int) = u.canTransfer && (!printerSwitch || t != Native.PRINTER)
+    val ticked = remember(u) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+    fun isTicked(t: Int, key: String) = ticked["$t:$key"] ?: true
+    AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Unsaved changes") },
         text = {
-            Text("$what ${u.changes} unsaved change(s). Switching to ${if (u.type == Native.PRINTER) u.name else "\"${u.name}\""} would lose them." +
-                if (u.canTransfer) "\n\nTransfer keeps the changed values on the new preset." else "")
+            Column(Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Switching to ${if (printerSwitch) u.name else "\"${u.name}\""} would lose these changes." +
+                    if (changes.keys.any(::transfers)) " Transfer keeps the ticked values on the new preset." else "")
+                for ((t, list) in changes) {
+                    Text((if (printerSwitch) listOf("Printer", "Filament", "Process")[t] + " settings" else "\"$current\"") +
+                        if (printerSwitch && t == Native.PRINTER && u.canTransfer) " (printer changes do not transfer)" else "",
+                        style = androidx.compose.material3.MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.padding(top = 8.dp))
+                    for ((key, label, saved, edited) in list) Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        if (transfers(t)) androidx.compose.material3.Checkbox(isTicked(t, key), onCheckedChange = { ticked["$t:$key"] = it })
+                        Column(Modifier.weight(1f)) {
+                            Text(label.ifEmpty { key }, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            Text("$saved → $edited", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
         },
         confirmButton = {
             Column(horizontalAlignment = androidx.compose.ui.Alignment.End) {
                 TextButton(onClick = onSave) { Text("Save…") }
-                if (u.canTransfer) TextButton(onClick = onTransfer) { Text("Transfer") }
+                if (changes.keys.any(::transfers)) TextButton(onClick = {
+                    onTransfer(changes.filterKeys(::transfers).mapValues { (t, list) -> list.map { it[0] }.filter { isTicked(t, it) } })
+                }) { Text("Transfer") }
                 TextButton(onClick = onDiscard) { Text("Discard") }
                 TextButton(onClick = onDismiss) { Text("Cancel") }
             }

@@ -540,11 +540,17 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
-    /** A new printer loads its maker's profiles, which drops every edit: ask before that (no transfer for printers). */
+    /**
+     * A new printer loads its maker's profiles, which drops every edit: ask before that. Process and filament edits can be
+     * transferred to the presets the new printer gets (Native.cacheTransfer); printer edits cannot, as in Orca.
+     */
     private fun pickPrinter() {
+        clearTransfer()
         if (dirty.sum() == 0) pickPrinterMaker()
-        else unsaved = PendingSwitch(Native.PRINTER, "another printer", dirty.sum(), false) { pickPrinterMaker() }
+        else unsaved = PendingSwitch(Native.PRINTER, "another printer", dirty.sum(), true) { pickPrinterMaker() }
     }
+
+    private fun clearTransfer() { for (t in listOf(Native.FILAMENT, Native.PROCESS)) Native.cacheTransfer(t, emptyArray()) }
 
     // ---- favourites (Presets); the revision redraws the stars ----
     private fun toggleFavourite(type: Int, value: String) { presets.toggleFavourite(type, value); favouritesRevision++ }
@@ -627,6 +633,8 @@ class MainActivity : ComponentActivity() {
                     Native.selectPreset(Native.PRINTER, name)
                     presets.restoreFilamentList() // that printer's filaments, as Orca's update_selections
                     presets.rememberPrinter(vendor, name)
+                    // Transferred edits (pickPrinter) make the new process and filament copies, as any edit of a system preset.
+                    for (t in listOf(Native.PROCESS, Native.FILAMENT)) copyIfSystem(t)
                     refreshPresets()
                 }
                 // A user printer is not among the maker's printer names, but is loaded with them.
@@ -642,6 +650,7 @@ class MainActivity : ComponentActivity() {
 
     /** Loading a vendor replaced the native profiles: put the saved selection back. */
     private fun restoreAfterCancel() {
+        clearTransfer()
         busy = true
         lifecycleScope.launch {
             withContext(Dispatchers.Default) { runCatching { presets.restore() } }
@@ -1878,7 +1887,21 @@ class MainActivity : ComponentActivity() {
                     }
                     saveNext(types)
                 },
-                onTransfer = { unsaved = null; u.select(true); copyIfSystem(u.type); refreshPresets() },
+                onTransfer = { keys ->
+                    unsaved = null
+                    if (u.type == Native.PRINTER) {
+                        for ((t, k) in keys) Native.cacheTransfer(t, k.toTypedArray())
+                        u.select(true)
+                    } else {
+                        // Unticked edits are dropped: back to the saved values, so the transfer moves only the ticked ones.
+                        val moved = keys[u.type].orEmpty().toSet()
+                        Native.dirtyOptions(u.type).map { it.substringBefore('\u001e') }.filter { it !in moved }
+                            .forEach { Native.revertOption(u.type, it) }
+                        u.select(true)
+                        copyIfSystem(u.type)
+                    }
+                    refreshPresets()
+                },
                 onDiscard = { unsaved = null; u.select(false); refreshPresets() })
         }
         projectQuestion?.let { q ->
