@@ -15,6 +15,7 @@ static std::set<std::string> g_extra_vendors; // makers loaded only because user
 // as Orca's update_compatible makes it from the process still selected.
 static std::string g_prev_print_alias;
 static double g_prev_layer_height = 0;
+static DynamicPrintConfig g_transfer[3]; // cacheTransfer: edits for the presets the next printer selection picks
 
 // System preset name -> its maker, from every maker's index (resources/profiles/<maker>.json), read once.
 static const std::map<std::string, std::string> &preset_vendors()
@@ -266,6 +267,13 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_selectPreset(JNIEnv *env, j
     if (type == 0) {
         reset_wipe_towers(); // PartPlateList::set_default_wipe_tower_pos_for_plate on a printer change
         g_edit_filament = 0; // the recommended filament goes to filament 1
+        // Orca's plate type on a printer change (PresetBundle::load_selections, Sidebar::on_select_preset): the printer's
+        // default_bed_type, else High Temp Plate for all but a few Bambu models. Left at the option's default (Cool Plate),
+        // PLA sliced with 45 C instead of 60 C on most printers.
+        // shortcut: no global Plate type picker or per-printer memory for support_multi_bed_types printers; the plate's
+        // own Bed type setting overrides it.
+        g_bundle->project_config.set_key_value("curr_bed_type",
+            new ConfigOptionEnum<BedType>(g_bundle->printers.get_edited_preset().get_default_bed_type(g_bundle.get())));
         // Like Orca's setup wizard: a new printer gets the process and filament its profile recommends.
         const DynamicPrintConfig &pc = g_bundle->printers.get_selected_preset().config;
         auto pick = [](PresetCollection &col, const std::string &want) {
@@ -303,6 +311,11 @@ JNIEXPORT jboolean JNICALL Java_app_orcadroid_Native_selectPreset(JNIEnv *env, j
         const auto *fil = pc.option<ConfigOptionStrings>("default_filament_profile");
         pick(g_bundle->filaments, fil != nullptr && !fil->values.empty() ? fil->values.front() : std::string());
         g_bundle->update_compatible(PresetSelectCompatibleType::Always); // filaments can depend on the process
+        for (int t : {2, 1}) // Transfer: the edits kept on the new process and filament 1
+            if (!g_transfer[t].empty()) {
+                collection(t)->get_edited_preset().config.apply(g_transfer[t]);
+                g_transfer[t].clear();
+            }
     }
     if (type != 1) {
         set_first_filament(g_bundle->filaments.get_selected_preset_name());
@@ -810,6 +823,36 @@ JNIEXPORT jint JNICALL Java_app_orcadroid_Native_dirtyCount(JNIEnv *, jclass, ji
     std::lock_guard<std::mutex> lock(g_mutex);
     PresetCollection *c = collection(type);
     return c == nullptr ? 0 : jint(c->current_dirty_options().size());
+}
+
+// UnsavedChangesDialog's list: each setting changed from the saved preset as key, label, saved value, edited value
+// (separated by \x1e; values on one line, as the editor's first field).
+JNIEXPORT jobjectArray JNICALL Java_app_orcadroid_Native_dirtyOptions(JNIEnv *env, jclass, jint type)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<std::string> out;
+    if (PresetCollection *c = collection(type))
+        for (const std::string &key : c->current_dirty_options())
+            // Only settings, as Orca's dialog lists its tabs' options: not the bookkeeping ones (print_settings_id...).
+            if (const ConfigOptionDef *d = print_config_def.get(key); d != nullptr && !(d->label.empty() && d->full_label.empty())) {
+                const char S = '\x1e';
+                out.push_back(key + S + one_line(d->full_label.empty() ? d->label : d->full_label) + S +
+                              one_line(option_text(c->get_selected_preset().config, *d, 0)) + S +
+                              one_line(option_text(c->get_edited_preset().config, *d, 0)));
+            }
+    return to_java(env, out);
+}
+
+// Tab::cache_config_diff: the edited values of [keys] (process 2 or filament 1), put on the presets the next printer
+// selection picks (Tab::apply_config_from_cache), as Orca's Transfer on a printer change. Empty keys clear it.
+JNIEXPORT void JNICALL Java_app_orcadroid_Native_cacheTransfer(JNIEnv *env, jclass, jint type, jobjectArray keys)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    PresetCollection *c = collection(type);
+    if (c == nullptr || type < 1 || type > 2)
+        return;
+    g_transfer[type].clear();
+    g_transfer[type].apply_only(c->get_edited_preset().config, from_java(env, keys));
 }
 
 // Saves the edited preset of type as a user preset named name (Orca's "Save as") and selects it.

@@ -1,0 +1,13 @@
+# A model without settings, sliced with system presets picked as in the app (tools/parity.sh): checks what a printer
+# change sets up, which the project cases never reach (their settings come with the file).
+model=native/OrcaSlicer/resources/handy_models/OrcaCube_v2.drc
+printer="Qidi X-Plus 4 0.4 nozzle"
+process="0.20mm Standard @Qidi XPlus4"
+filament="QIDI PLA Rapido @Qidi X-Plus 4 0.4 nozzle"
+# Settings desktop Orca's window sets up on a printer change and its command line does not (it keeps the options'
+# defaults), passed to the command line here; the app has to arrive at them alone.
+# - curr_bed_type: Preset::get_default_bed_type (this printer has no default_bed_type: High Temp Plate).
+# - flush_volumes_vector: two values per filament, as the window keeps it (OrcaSlicer.conf).
+# - wipe_tower_x/y: PartPlateList::set_default_wipe_tower_pos_for_plate, as the app's port of it computes them (not read
+#   from the window). Unused with one filament; pinned so a change shows.
+desk_extra=(--curr-bed-type "High Temp Plate" --flush-volumes-vector 140,140 --wipe-tower-x 165 --wipe-tower-y 250)

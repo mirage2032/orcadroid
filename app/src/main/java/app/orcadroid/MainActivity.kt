@@ -238,7 +238,7 @@ class MainActivity : ComponentActivity() {
             busy = true
             status = "Preparing printer profiles…"
             val ok = withContext(Dispatchers.Default) {
-                runCatching { unpackProfiles(this@MainActivity); scene.renderer.resourcesReady = true; presets.restore() }
+                runCatching { unpackProfiles(this@MainActivity); scene.renderer.resourcesReady = true; presets.restore(); selectTestPresets() }
                     .onFailure { status = "Profiles failed: ${it.message}" }.isSuccess
             }
             if (ok) launch(Dispatchers.Default) { printerModels } // the printer search's model list, ready before it is needed
@@ -268,6 +268,13 @@ class MainActivity : ComponentActivity() {
     /** "Open with OrcaDroid" from a file manager, browser download or chat app. */
     private fun handleViewIntent(intent: Intent?) {
         val uri = intent?.data?.takeIf { intent.action == Intent.ACTION_VIEW } ?: return
+        // A website's "Open in slicer" button in the browser (orcaslicer://open?file=…), as Orca's associate_url.
+        // shortcut: fetched without a browser user agent, files.printables.com currently answers 403 (seen 2026-12-10);
+        // the same file from the Printables tab downloads fine.
+        if (uri.scheme != "content" && uri.scheme != "file") {
+            slicerLinkFile(uri.toString())?.let { downloadModel(it, null) } ?: run { status = "Not a slicer link: ${uri.scheme}://" }
+            return
+        }
         // A G-code file opens in the preview, as Orca's load_files sends .gcode to load_gcode.
         val gcode = contentResolver.getType(uri).orEmpty().contains("gcode") || displayName(uri).orEmpty().endsWith(".gcode", ignoreCase = true)
         // Into Recent projects when the sending app lets the permission last (most file managers do not: then skipped).
@@ -333,6 +340,65 @@ class MainActivity : ComponentActivity() {
                 status = "$name: $it"
             }.onFailure { status = "Failed to load $name: ${it.message}" }
             busy = false
+        }
+    }
+
+    // ---- Printables tab: the site's "Open in slicer" links and downloads, loaded as Orca's Downloader does ----
+
+    private val printables by lazy { PrintablesBrowser(this) { url, agent -> downloadModel(url, agent) } }
+    private var download by mutableStateOf<Float?>(null) // null: none; 0..1, or -1 while the size is unknown
+    private var downloadName by mutableStateOf("")
+    @Volatile private var downloadCancelled = false
+    private var zipChoice by mutableStateOf<Pair<File, List<ZipModel>>?>(null)
+
+    /**
+     * Downloads a model and loads it as Orca's Downloader::on_complete (Plater::load_files): a model is added to the plate,
+     * a 3MF asks project or geometry, a ZIP offers its models, G-code opens in the preview.
+     * shortcut: one download at a time; a second link while one runs is refused.
+     */
+    private fun downloadModel(url: String, userAgent: String?) {
+        if (download != null) { status = "A download is already running"; return }
+        if (!downloadAllowed(url)) { status = "Not downloaded: only Printables files can be opened"; return }
+        downloadName = Uri.decode(url.substringBefore('?').substringAfterLast('/')).ifBlank { "Printables" }
+        download = -1f
+        downloadCancelled = false
+        lifecycleScope.launch {
+            startup.join() // a link that started the app: after the profiles, whose status would replace this one
+            status = "Downloading $downloadName…"
+            val dir = File(cacheDir, "downloads").apply { deleteRecursively() } // the last download's files: loaded already
+            val result = withContext(Dispatchers.IO) {
+                runCatching { downloadFile(url, dir, userAgent, { download = it }, { downloadCancelled }) }
+            }
+            download = null
+            val file = result.getOrElse { status = "Download failed: ${it.message}"; return@launch }
+            when {
+                file.name.endsWith(".zip", true) -> {
+                    val models = withContext(Dispatchers.IO) { runCatching { zipModels(file) }.getOrDefault(emptyList()) }
+                    if (models.isEmpty()) status = "${file.name}: no models inside"
+                    else if (models.size == 1) loadFromZip(file, models.map { it.path }) else zipChoice = file to models
+                }
+                file.name.endsWith(".gcode", true) -> loadGcodeFile(Uri.fromFile(file))
+                else -> openDownloaded(file)
+            }
+        }
+    }
+
+    /**
+     * Orca's load_files for one file: a project 3MF opens (asking project or geometry, after offering to save the
+     * current one), any other model is added to the plate.
+     */
+    private suspend fun openDownloaded(file: File) {
+        tab = TAB_PREPARE
+        if (withContext(Dispatchers.IO) { projectPrinter(file) } != null) confirmClose { load { file } } else addFiles(listOf { file })
+    }
+
+    /** The picked models of a downloaded ZIP: one opens as a downloaded file; several are all added to the plate. */
+    private fun loadFromZip(zip: File, entries: List<String>) {
+        lifecycleScope.launch {
+            val files = withContext(Dispatchers.IO) { runCatching { unzipModels(zip, entries, File(zip.parentFile, "unzipped")) } }
+                .getOrElse { status = "Failed to unzip ${zip.name}: ${it.message}"; return@launch }
+            // shortcut: several files are all added as geometry; Orca opens the first project 3MF among them as a project.
+            if (files.size == 1) openDownloaded(files[0]) else { tab = TAB_PREPARE; addFiles(files.map { f -> { f } }) }
         }
     }
 
@@ -474,11 +540,17 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
-    /** A new printer loads its maker's profiles, which drops every edit: ask before that (no transfer for printers). */
+    /**
+     * A new printer loads its maker's profiles, which drops every edit: ask before that. Process and filament edits can be
+     * transferred to the presets the new printer gets (Native.cacheTransfer); printer edits cannot, as in Orca.
+     */
     private fun pickPrinter() {
+        clearTransfer()
         if (dirty.sum() == 0) pickPrinterMaker()
-        else unsaved = PendingSwitch(Native.PRINTER, "another printer", dirty.sum(), false) { pickPrinterMaker() }
+        else unsaved = PendingSwitch(Native.PRINTER, "another printer", dirty.sum(), true) { pickPrinterMaker() }
     }
+
+    private fun clearTransfer() { for (t in listOf(Native.FILAMENT, Native.PROCESS)) Native.cacheTransfer(t, emptyArray()) }
 
     // ---- favourites (Presets); the revision redraws the stars ----
     private fun toggleFavourite(type: Int, value: String) { presets.toggleFavourite(type, value); favouritesRevision++ }
@@ -531,6 +603,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Debug builds only: `am start --es printer <name> [--es process <name>] [--es filament <name>]` selects those system
+     * presets as picking them would, with that one filament (tools/parity.sh's STL cases: what a printer change sets up).
+     */
+    private fun selectTestPresets() {
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return
+        val printer = intent.getStringExtra("printer") ?: return
+        val vendor = Native.presetVendor(printer).ifEmpty { error("No maker has printer $printer") }
+        Native.loadVendor(vendor)
+        check(Native.selectPreset(Native.PRINTER, printer)) { "No printer $printer" }
+        intent.getStringExtra("process")?.let { check(Native.selectPreset(Native.PROCESS, it)) { "No process $it" } }
+        intent.getStringExtra("filament")?.let { check(Native.selectPreset(Native.FILAMENT, it)) { "No filament $it" } }
+        Native.setFilaments(emptyArray(), emptyArray())
+        presets.rememberPrinter(vendor, printer)
+    }
+
     /** Loads a maker's profiles, then selects [printer] or, when null or gone, lets the user pick one ([model]: opened at it). */
     private fun loadPrinters(vendor: String, printer: String?, model: String? = null) {
         busy = true
@@ -545,6 +633,8 @@ class MainActivity : ComponentActivity() {
                     Native.selectPreset(Native.PRINTER, name)
                     presets.restoreFilamentList() // that printer's filaments, as Orca's update_selections
                     presets.rememberPrinter(vendor, name)
+                    // Transferred edits (pickPrinter) make the new process and filament copies, as any edit of a system preset.
+                    for (t in listOf(Native.PROCESS, Native.FILAMENT)) copyIfSystem(t)
                     refreshPresets()
                 }
                 // A user printer is not among the maker's printer names, but is loaded with them.
@@ -560,6 +650,7 @@ class MainActivity : ComponentActivity() {
 
     /** Loading a vendor replaced the native profiles: put the saved selection back. */
     private fun restoreAfterCancel() {
+        clearTransfer()
         busy = true
         lifecycleScope.launch {
             withContext(Dispatchers.Default) { runCatching { presets.restore() } }
@@ -583,9 +674,12 @@ class MainActivity : ComponentActivity() {
 
     // ---- model, slicing, output ----
 
-    /** Orca's ProjectDropDialog, waiting for an answer: true = open as project, false = geometry only, null = cancel. */
+    /** Orca's ProjectDropDialog's answers, and the app's own: the project with its settings moved onto the user's printer. */
+    private enum class OpenAs { PROJECT, GEOMETRY, MY_PRINTER }
+
+    /** Orca's ProjectDropDialog, waiting for an answer (null = cancel). */
     private class ProjectQuestion(val file: String, val printer: String, val current: String?,
-                                  val answer: kotlinx.coroutines.CompletableDeferred<Boolean?>)
+                                  val answer: kotlinx.coroutines.CompletableDeferred<OpenAs?>)
     private var projectQuestion by mutableStateOf<ProjectQuestion?>(null)
 
     /**
@@ -616,6 +710,7 @@ class MainActivity : ComponentActivity() {
             startup.join() // the printer's bed decides where the model lands
             busy = true
             var project = false
+            var moved = false
             status = withContext(Dispatchers.Default) {
                 runCatching {
                     val model = file()
@@ -623,13 +718,18 @@ class MainActivity : ComponentActivity() {
                     // shortcut: also asked when the project is for another printer, which Orca opens silently.
                     val printer = projectPrinter(model)
                     var geometryOnly = false
+                    var onMyPrinter = false
                     // Opened to be sliced right away (the "slice" intent extra, tools/parity.sh): no question, as a project.
                     // Orca's Open project and Recent projects load the project without asking (Plater::load_project).
                     if (printer != null && then == null && !asProject && (scene.objectCount > 0 || printer != presetNames[Native.PRINTER])) {
-                        val answer = kotlinx.coroutines.CompletableDeferred<Boolean?>()
+                        val answer = kotlinx.coroutines.CompletableDeferred<OpenAs?>()
                         projectQuestion = ProjectQuestion(model.name, printer, presetNames[Native.PRINTER], answer)
-                        geometryOnly = !(answer.await() ?: return@runCatching "Not opened")
+                        val how = answer.await() ?: return@runCatching "Not opened"
+                        geometryOnly = how == OpenAs.GEOMETRY
+                        onMyPrinter = how == OpenAs.MY_PRINTER
                     }
+                    val myVendor = presets.vendor
+                    val myPrinter = Native.restorableName(Native.PRINTER)
                     modelName = model.nameWithoutExtension.ifBlank { "plate" }
                     // A project for another maker's printer: that maker's profiles first, so its printer and filaments
                     // are system presets (Bambu printers' own G-code paths, the settings' "modified" markers...).
@@ -642,9 +742,15 @@ class MainActivity : ComponentActivity() {
                     if (n < 0 && vendor != null && vendor != presets.vendor)
                         Native.restorableName(Native.PRINTER).takeIf { it.isNotEmpty() }?.let { presets.rememberPrinter(vendor, it) }
                     project = n < 0
+                    if (project && onMyPrinter && myVendor != null && myPrinter.isNotEmpty()) {
+                        moveProjectTo(myVendor, myPrinter)
+                        moved = true
+                        return@runCatching "${model.name}: project with ${-n} object(s), its process and filament changes on $myPrinter"
+                    }
                     if (project) "${model.name}: project with ${-n} object(s) and its settings" else "${model.name}: $n object(s)"
                 }.getOrElse { "Failed: ${it.message}" }
             }
+            if (moved) for (t in listOf(Native.PROCESS, Native.FILAMENT)) copyIfSystem(t) // as after any Transfer
             if (project) refreshPresets()
             scene.reload()
             if (project) projectOpened()
@@ -652,6 +758,29 @@ class MainActivity : ComponentActivity() {
             busy = false
             then?.invoke()
         }
+    }
+
+    /**
+     * "Open with my printer", the app's shortcut for Orca's two steps: open the project, then change printer back with
+     * Transfer. The project's process and filament edits go on the presets [printer] gets (printer edits do not transfer,
+     * as in Orca); its filament count and colours stay, so the objects keep their filaments (worker thread).
+     * shortcut: filaments 2 and up take their preset of that name if [printer] has it, else filament 1's, without their
+     * edits, and the project's own project settings (prime tower places...) are reset as on a printer change.
+     */
+    private fun moveProjectTo(vendor: String, printer: String) {
+        for (t in listOf(Native.PROCESS, Native.FILAMENT))
+            Native.cacheTransfer(t, Native.dirtyOptions(t).map { it.substringBefore('\u001e') }.toTypedArray())
+        val filaments = Native.filaments().map { it.split('\t') }
+        try {
+            Native.loadVendor(vendor)
+            check(Native.selectPreset(Native.PRINTER, printer)) { "Your printer $printer is gone" }
+        } catch (e: RuntimeException) {
+            clearTransfer()
+            presets.restore()
+            throw e
+        }
+        Native.setFilaments(filaments.drop(1).map { it[0] }.toTypedArray(), filaments.map { it.getOrElse(1) { "" } }.toTypedArray())
+        presets.rememberPrinter(vendor, printer)
     }
 
     /** Orca's File > Import > Import Configs: user presets from .json or Orca's exported bundles. */
@@ -799,17 +928,23 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Orca's toolbar Add: the file's objects join the plate (File > Open replaces it). */
-    private fun addModel(uri: Uri) {
+    private fun addModel(uri: Uri) = addFiles(listOf { copyToCache(uri) })
+
+    /** Orca's Add: each file's objects appended to the plate, each in a free spot. */
+    private fun addFiles(files: List<() -> File>) {
         busy = true
         status = "Adding…"
         lifecycleScope.launch {
             startup.join()
+            val empty = scene.objectCount == 0
             status = withContext(Dispatchers.Default) {
-                runCatching {
-                    val model = copyToCache(uri)
-                    if (scene.objectCount == 0) modelName = model.nameWithoutExtension.ifBlank { "plate" }
-                    "${model.name}: ${Native.addModel(model.path)} object(s) added"
-                }.getOrElse { "Failed: ${it.message}" }
+                files.mapIndexed { i, file ->
+                    runCatching {
+                        val model = file()
+                        if (empty && i == 0) modelName = model.nameWithoutExtension.ifBlank { "plate" }
+                        "${model.name}: ${Native.addModel(model.path)} object(s) added"
+                    }.getOrElse { "Failed: ${it.message}" }
+                }.joinToString("\n")
             }
             scene.reload()
             busy = false
@@ -1090,7 +1225,7 @@ class MainActivity : ComponentActivity() {
     /** Save G-code and Send (Preview), then Slice: in the bottom strip on phones, the top bar on tablets. */
     @Composable
     private fun OutputActions(save: () -> Unit, wide: Boolean = false) {
-        if (tab == TAB_DEVICE) return
+        if (tab == TAB_DEVICE || tab == TAB_PRINTABLES) return
         if (tab == TAB_PREVIEW) {
             val pad = PaddingValues(horizontal = if (wide) 24.dp else 16.dp)
             OutlinedButton(enabled = canSend, onClick = save, modifier = Modifier.height(48.dp), contentPadding = pad) { Text(if (wide) "Save G-code" else "Save") }
@@ -1654,6 +1789,7 @@ class MainActivity : ComponentActivity() {
         }
         // Back leaves the tool first, like Esc: deselecting ends it (only then does Back leave the app).
         androidx.activity.compose.BackHandler(enabled = tab == TAB_PREPARE && scene.selected >= 0) { scene.select(-1) }
+        androidx.activity.compose.BackHandler(enabled = tab == TAB_PRINTABLES && printables.canGoBack) { printables.view.goBack() }
         // One GL view for both layouts: moved, not recreated, when the layout switches (rotation, fold).
         val viewport = remember { movableContentOf { AndroidView(factory = { view },
             // Clipped: Android 11's SurfaceView punches its hole with an unbounded drawColor(CLEAR), which without a clip
@@ -1716,14 +1852,16 @@ class MainActivity : ComponentActivity() {
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 // Tabs take the leftover width on phones; File keeps its one line.
-                if (wide && tab != TAB_DEVICE && tab != TAB_HOME) LineIconButton(if (sidebarOpen) LineIcons.ChevronLeft else LineIcons.ChevronRight,
+                if (wide && (tab == TAB_PREPARE || tab == TAB_PREVIEW)) LineIconButton(if (sidebarOpen) LineIcons.ChevronLeft else LineIcons.ChevronRight,
                     if (sidebarOpen) "Collapse sidebar" else "Expand sidebar") { toggleSidebar() }
                 RoundIconButton("tab_home_active", "Home", selected = tab == TAB_HOME) { tab = TAB_HOME }
-                PillTabs(listOf("Prepare", "Preview", "Device"), if (tab == TAB_HOME) -1 else tab, if (wide) Modifier else Modifier.weight(1f), fill = !wide,
-                    icons = listOf("tab_3d_active", "tab_preview_active", "tab_monitor_active")) { tab = it }
+                // Printables: icon only on phones, where four labels do not fit.
+                PillTabs(listOf("Prepare", "Preview", "Device", if (wide) "Printables" else ""), if (tab == TAB_HOME) -1 else tab,
+                    if (wide) Modifier else Modifier.weight(1f), fill = !wide,
+                    icons = listOf("tab_3d_active", "tab_preview_active", "tab_monitor_active", "tab_design_active")) { tab = it }
                 if (wide) Spacer(Modifier.weight(1f))
                 FileMenu()
-                if (wide && tab != TAB_HOME) OutputActions(save, wide = true) // tablets: no bottom strip, the sidebar has settings and objects
+                if (wide && tab != TAB_HOME && tab != TAB_PRINTABLES) OutputActions(save, wide = true) // tablets: no bottom strip, the sidebar has settings and objects
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (wide) Row(Modifier.fillMaxSize()) {
@@ -1738,11 +1876,15 @@ class MainActivity : ComponentActivity() {
                     Box(Modifier.weight(1f).fillMaxHeight()) { canvas() }
                 } else canvas()
                 if (tab == TAB_DEVICE) DeviceTab(printerWebUi.ifBlank { null }?.let(::deviceWebUi) ?: deviceUrl(moonrakerUrl), onSetup = { connectionDialog = true })
+                if (tab == TAB_PRINTABLES) PrintablesTab(printables, download, downloadName, onCancelDownload = { downloadCancelled = true })
                 if (tab == TAB_HOME) HomePage()
             }
-            if (tab != TAB_DEVICE && tab != TAB_HOME && !wide) BottomBar(save, wide)
+            if ((tab == TAB_PREPARE || tab == TAB_PREVIEW) && !wide) BottomBar(save, wide)
         }
 
+        zipChoice?.let { (zip, models) ->
+            ZipChooser(zip.name, models, onDismiss = { zipChoice = null }) { picked -> zipChoice = null; loadFromZip(zip, picked) }
+        }
         // Phones: settings and the object list only when asked for, as a sheet the model shows above.
         if (!wide && sheet != SHEET_NONE) ModalBottomSheet(onDismissRequest = { sheet = SHEET_NONE }) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 24.dp),
@@ -1783,11 +1925,26 @@ class MainActivity : ComponentActivity() {
                     }
                     saveNext(types)
                 },
-                onTransfer = { unsaved = null; u.select(true); copyIfSystem(u.type); refreshPresets() },
+                onTransfer = { keys ->
+                    unsaved = null
+                    if (u.type == Native.PRINTER) {
+                        for ((t, k) in keys) Native.cacheTransfer(t, k.toTypedArray())
+                        u.select(true)
+                    } else {
+                        // Unticked edits are dropped: back to the saved values, so the transfer moves only the ticked ones.
+                        val moved = keys[u.type].orEmpty().toSet()
+                        Native.dirtyOptions(u.type).map { it.substringBefore('\u001e') }.filter { it !in moved }
+                            .forEach { Native.revertOption(u.type, it) }
+                        u.select(true)
+                        copyIfSystem(u.type)
+                    }
+                    refreshPresets()
+                },
                 onDiscard = { unsaved = null; u.select(false); refreshPresets() })
         }
         projectQuestion?.let { q ->
-            val done = { open: Boolean? -> projectQuestion = null; q.answer.complete(open) }
+            val done = { how: OpenAs? -> projectQuestion = null; q.answer.complete(how) }
+            val other = q.current != null && q.current != q.printer
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = { done(null) },
                 title = { Text("Open ${q.file}") },
@@ -1796,12 +1953,14 @@ class MainActivity : ComponentActivity() {
                         (if (q.current != null && q.current != q.printer) "; yours is \"${q.current}\"." else ".") +
                         "\n\nOpen as project: its objects with its settings" +
                         (if (q.current != q.printer) ", switching to its printer." else ".") +
-                        "\nImport geometry only: its objects with your current settings.")
+                        "\nImport geometry only: its objects with your current settings." +
+                        (if (other) "\nOpen with my printer: as a project, its process and filament changes moved onto your printer's presets." else ""))
                 },
                 confirmButton = {
                     Column(horizontalAlignment = Alignment.End) {
-                        TextButton(onClick = { done(false) }) { Text("Import geometry only") }
-                        TextButton(onClick = { done(true) }) { Text("Open as project") }
+                        TextButton(onClick = { done(OpenAs.GEOMETRY) }) { Text("Import geometry only") }
+                        TextButton(onClick = { done(OpenAs.PROJECT) }) { Text("Open as project") }
+                        if (other) TextButton(onClick = { done(OpenAs.MY_PRINTER) }) { Text("Open with my printer") }
                         TextButton(onClick = { done(null) }) { Text("Cancel") }
                     }
                 },
@@ -2104,7 +2263,8 @@ class MainActivity : ComponentActivity() {
 private const val TAB_PREPARE = 0
 private const val TAB_PREVIEW = 1
 private const val TAB_DEVICE = 2
-private const val TAB_HOME = 3
+private const val TAB_PRINTABLES = 3 // after Device: the pill tabs' index is the tab
+private const val TAB_HOME = 4
 private const val SHEET_NONE = 0
 private const val SHEET_SETTINGS = 1
 private const val SHEET_OBJECTS = 2

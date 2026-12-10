@@ -60,6 +60,15 @@ object Native {
     /** Number of settings changed from the saved preset. */
     @JvmStatic external fun dirtyCount(type: Int): Int
 
+    /** Orca's UnsavedChangesDialog list: settings changed from the saved preset, each "key\u001elabel\u001esaved\u001eedited". */
+    @JvmStatic external fun dirtyOptions(type: Int): Array<String>
+
+    /**
+     * Orca's Transfer on a printer change: the edited values of [keys] (process or filament) go on the presets the next
+     * printer selection picks. Empty [keys] clears it.
+     */
+    @JvmStatic external fun cacheTransfer(type: Int, keys: Array<String>)
+
     /** Saves the edited preset as the user's own preset [name] (Orca's "Save as") and selects it; throws on a bad name. */
     @JvmStatic external fun savePreset(type: Int, name: String)
 

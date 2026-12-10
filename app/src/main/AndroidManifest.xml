@@ -43,6 +43,14 @@
                 <data android:mimeType="text/x-gcode" />
                 <data android:mimeType="application/octet-stream" />
             </intent-filter>
+            <!-- A website's "Open in slicer" button in the browser (Printables makes orcaslicer://open?file=… links). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="orcaslicer" />
+                <data android:scheme="prusaslicer" />
+            </intent-filter>
         </activity>
         <service
             android:name=".SliceService"
