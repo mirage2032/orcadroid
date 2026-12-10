@@ -269,6 +269,8 @@ class MainActivity : ComponentActivity() {
     private fun handleViewIntent(intent: Intent?) {
         val uri = intent?.data?.takeIf { intent.action == Intent.ACTION_VIEW } ?: return
         // A website's "Open in slicer" button in the browser (orcaslicer://open?file=…), as Orca's associate_url.
+        // shortcut: fetched without a browser user agent, files.printables.com currently answers 403 (seen 2026-12-10);
+        // the same file from the Printables tab downloads fine.
         if (uri.scheme != "content" && uri.scheme != "file") {
             slicerLinkFile(uri.toString())?.let { downloadModel(it, null) } ?: run { status = "Not a slicer link: ${uri.scheme}://" }
             return
@@ -360,8 +362,9 @@ class MainActivity : ComponentActivity() {
         downloadName = Uri.decode(url.substringBefore('?').substringAfterLast('/')).ifBlank { "Printables" }
         download = -1f
         downloadCancelled = false
-        status = "Downloading $downloadName…"
         lifecycleScope.launch {
+            startup.join() // a link that started the app: after the profiles, whose status would replace this one
+            status = "Downloading $downloadName…"
             val dir = File(cacheDir, "downloads").apply { deleteRecursively() } // the last download's files: loaded already
             val result = withContext(Dispatchers.IO) {
                 runCatching { downloadFile(url, dir, userAgent, { download = it }, { downloadCancelled }) }
@@ -375,21 +378,27 @@ class MainActivity : ComponentActivity() {
                     else if (models.size == 1) loadFromZip(file, models.map { it.path }) else zipChoice = file to models
                 }
                 file.name.endsWith(".gcode", true) -> loadGcodeFile(Uri.fromFile(file))
-                else -> { tab = TAB_PREPARE; load { file } }
+                else -> openDownloaded(file)
             }
         }
     }
 
-    /** The picked models of a downloaded ZIP: one loads as any file; several are added as geometry, one after another. */
+    /**
+     * Orca's load_files for one file: a project 3MF opens (asking project or geometry, after offering to save the
+     * current one), any other model is added to the plate.
+     */
+    private suspend fun openDownloaded(file: File) {
+        tab = TAB_PREPARE
+        if (withContext(Dispatchers.IO) { projectPrinter(file) } != null) confirmClose { load { file } } else addFiles(listOf { file })
+    }
+
+    /** The picked models of a downloaded ZIP: one opens as a downloaded file; several are all added to the plate. */
     private fun loadFromZip(zip: File, entries: List<String>) {
         lifecycleScope.launch {
             val files = withContext(Dispatchers.IO) { runCatching { unzipModels(zip, entries, File(zip.parentFile, "unzipped")) } }
                 .getOrElse { status = "Failed to unzip ${zip.name}: ${it.message}"; return@launch }
-            tab = TAB_PREPARE
-            if (files.size == 1) { load { files[0] }; return@launch }
-            // shortcut: several files load geometry only (a project 3MF among them keeps the current settings).
-            fun next(i: Int) { if (i < files.size) load(then = { next(i + 1) }, geometryOnly = true) { files[i] } }
-            next(0)
+            // shortcut: several files are all added as geometry; Orca opens the first project 3MF among them as a project.
+            if (files.size == 1) openDownloaded(files[0]) else { tab = TAB_PREPARE; addFiles(files.map { f -> { f } }) }
         }
     }
 
@@ -666,7 +675,7 @@ class MainActivity : ComponentActivity() {
         }
     }.getOrNull()
 
-    private fun load(then: (() -> Unit)? = null, asProject: Boolean = false, geometryOnly: Boolean = false, file: () -> File) {
+    private fun load(then: (() -> Unit)? = null, asProject: Boolean = false, file: () -> File) {
         busy = true
         status = "Loading…"
         lifecycleScope.launch {
@@ -679,10 +688,10 @@ class MainActivity : ComponentActivity() {
                     // Orca asks "Open as project / Import geometry only" when the plate is not empty (ask_when_relevant).
                     // shortcut: also asked when the project is for another printer, which Orca opens silently.
                     val printer = projectPrinter(model)
-                    var geometryOnly = geometryOnly
+                    var geometryOnly = false
                     // Opened to be sliced right away (the "slice" intent extra, tools/parity.sh): no question, as a project.
                     // Orca's Open project and Recent projects load the project without asking (Plater::load_project).
-                    if (printer != null && then == null && !asProject && !geometryOnly && (scene.objectCount > 0 || printer != presetNames[Native.PRINTER])) {
+                    if (printer != null && then == null && !asProject && (scene.objectCount > 0 || printer != presetNames[Native.PRINTER])) {
                         val answer = kotlinx.coroutines.CompletableDeferred<Boolean?>()
                         projectQuestion = ProjectQuestion(model.name, printer, presetNames[Native.PRINTER], answer)
                         geometryOnly = !(answer.await() ?: return@runCatching "Not opened")
@@ -856,17 +865,23 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Orca's toolbar Add: the file's objects join the plate (File > Open replaces it). */
-    private fun addModel(uri: Uri) {
+    private fun addModel(uri: Uri) = addFiles(listOf { copyToCache(uri) })
+
+    /** Orca's Add: each file's objects appended to the plate, each in a free spot. */
+    private fun addFiles(files: List<() -> File>) {
         busy = true
         status = "Adding…"
         lifecycleScope.launch {
             startup.join()
+            val empty = scene.objectCount == 0
             status = withContext(Dispatchers.Default) {
-                runCatching {
-                    val model = copyToCache(uri)
-                    if (scene.objectCount == 0) modelName = model.nameWithoutExtension.ifBlank { "plate" }
-                    "${model.name}: ${Native.addModel(model.path)} object(s) added"
-                }.getOrElse { "Failed: ${it.message}" }
+                files.mapIndexed { i, file ->
+                    runCatching {
+                        val model = file()
+                        if (empty && i == 0) modelName = model.nameWithoutExtension.ifBlank { "plate" }
+                        "${model.name}: ${Native.addModel(model.path)} object(s) added"
+                    }.getOrElse { "Failed: ${it.message}" }
+                }.joinToString("\n")
             }
             scene.reload()
             busy = false

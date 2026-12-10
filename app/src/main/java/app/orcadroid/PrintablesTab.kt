@@ -137,7 +137,7 @@ fun downloadFile(url: String, dir: File, userAgent: String?, progress: (Float) -
 /** Orca's extract_remote_filename (filename="…"), with RFC 5987's filename*=UTF-8''… first; path segments dropped. */
 private fun fileName(disposition: String?, path: String): String {
     val star = disposition?.let { Regex("filename\\*=UTF-8''([^;]+)", RegexOption.IGNORE_CASE).find(it) }?.groupValues?.get(1)?.let(Uri::decode)
-    val plain = disposition?.let { Regex("filename=\"?([^\";]+)\"?", RegexOption.IGNORE_CASE).find(it) }?.groupValues?.get(1)
+    val plain = disposition?.let { Regex("filename=\"?([^\";]+)\"?", RegexOption.IGNORE_CASE).find(it) }?.groupValues?.get(1)?.let(Uri::decode) // Printables percent-encodes it
     val name = File(star ?: plain ?: Uri.decode(path.substringAfterLast('/'))).name.replace(Regex("[\\\\/:*?\"<>|\\x00-\\x1f]"), "_").trim()
     return name.ifBlank { "model.stl" }
 }
