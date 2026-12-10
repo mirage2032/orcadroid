@@ -7,6 +7,7 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Arrangement
@@ -43,8 +44,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.zip.ZipFile
 
-/** Where the tab starts and what its Home button goes back to. */
-const val PRINTABLES_HOME = "https://www.printables.com/"
+/** The model sites of the tab, with the page each one's button opens; the first is where the tab starts. */
+val MODEL_SITES = listOf("Printables" to "https://www.printables.com/", "Thingiverse" to "https://www.thingiverse.com/")
+private val SITE_DOMAINS = listOf("printables.com", "thingiverse.com")
 
 /** The links a website's "Open in slicer" button makes (Orca's Downloader::start_download takes the same four). */
 private val SLICER_LINK = Regex("^(orcaslicer|prusaslicer|bambustudio|cura)://open/?\\?file=", RegexOption.IGNORE_CASE)
@@ -54,15 +56,18 @@ fun slicerLinkFile(link: String): String? = SLICER_LINK.find(link)?.let { Uri.de
     ?.takeIf { it.startsWith("https://", true) || it.startsWith("http://", true) }
 
 /**
- * Downloads come only from Printables (its pages and file servers), so a link on another site, or one sent to the app
- * from a browser, cannot make it fetch and parse an arbitrary file. Orca accepts any host.
- * shortcut: Printables only; another site is one more domain here.
+ * Downloads come only from the tab's sites (their pages and file servers: files.printables.com, cdn.thingiverse.com), so
+ * a link on another site, or one sent to the app from a browser, cannot make it fetch and parse an arbitrary file. Orca
+ * accepts any host.
  */
 fun downloadAllowed(url: String): Boolean = runCatching {
     val u = URL(url)
     val host = u.host.lowercase()
-    (u.protocol == "https" || u.protocol == "http") && (host == "printables.com" || host.endsWith(".printables.com"))
+    (u.protocol == "https" || u.protocol == "http") && SITE_DOMAINS.any { host == it || host.endsWith(".$it") }
 }.getOrDefault(false)
+
+/** A file the plate can take: a model or project (Thingiverse lists PDFs and images among a thing's files). */
+fun isModelFile(name: String) = MODEL_FILE.matches(name)
 
 /** A model file found in a downloaded ZIP: its path inside the archive and its size. */
 data class ZipModel(val path: String, val size: Long)
@@ -98,7 +103,7 @@ private const val MAX_DOWNLOAD = 1L shl 30 // Orca's FileGet limit: 1 GB
 fun downloadFile(url: String, dir: File, userAgent: String?, progress: (Float) -> Unit, cancelled: () -> Boolean): File {
     var address = url
     repeat(6) {
-        if (!downloadAllowed(address)) error("Not a Printables address: ${URL(address).host}")
+        if (!downloadAllowed(address)) error("Not a Printables or Thingiverse address: ${URL(address).host}")
         val conn = URL(address).openConnection() as HttpURLConnection
         conn.instanceFollowRedirects = false // followed here, so each host only gets its own cookies
         conn.connectTimeout = 15000; conn.readTimeout = 30000
@@ -107,7 +112,7 @@ fun downloadFile(url: String, dir: File, userAgent: String?, progress: (Float) -
         try {
             val code = conn.responseCode
             if (code in 300..399) { address = URL(URL(address), conn.getHeaderField("Location") ?: error("HTTP $code")).toString(); return@repeat }
-            if (code !in 200..299) error("HTTP $code")
+            if (code !in 200..299) error("HTTP $code from ${URL(address).host}")
             val size = conn.contentLengthLong
             if (size > MAX_DOWNLOAD) error("The file is larger than 1 GB")
             val name = fileName(conn.getHeaderField("Content-Disposition"), conn.url.path)
@@ -134,6 +139,20 @@ fun downloadFile(url: String, dir: File, userAgent: String?, progress: (Float) -
     error("Too many redirects")
 }
 
+/** Where [url] redirects to, asked with the browser's own [headers] for it and the tab's cookies (worker thread). */
+private fun redirectTarget(url: String, headers: Map<String, String>): String {
+    val conn = URL(url).openConnection() as HttpURLConnection
+    conn.instanceFollowRedirects = false
+    conn.connectTimeout = 15000; conn.readTimeout = 30000
+    headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+    CookieManager.getInstance().getCookie(url)?.let { conn.setRequestProperty("Cookie", it) }
+    try {
+        val code = conn.responseCode
+        if (code !in 300..399) error("HTTP $code from ${URL(url).host}")
+        return URL(URL(url), conn.getHeaderField("Location") ?: error("HTTP $code without an address")).toString()
+    } finally { conn.disconnect() }
+}
+
 /** Orca's extract_remote_filename (filename="…"), with RFC 5987's filename*=UTF-8''… first; path segments dropped. */
 private fun fileName(disposition: String?, path: String): String {
     val star = disposition?.let { Regex("filename\\*=UTF-8''([^;]+)", RegexOption.IGNORE_CASE).find(it) }?.groupValues?.get(1)?.let(Uri::decode)
@@ -143,12 +162,13 @@ private fun fileName(disposition: String?, path: String): String {
 }
 
 /**
- * The browser of the Printables tab, made once and kept while the app runs, so switching tabs keeps the page, its scroll
+ * The browser of the model sites' tab (Printables, Thingiverse), made once and kept while the app runs, so switching tabs keeps the page, its scroll
  * and the sign-in. Slicer links and file downloads go to [onFile] instead of the browser.
  */
-class PrintablesBrowser(context: Context, private val onFile: (url: String, userAgent: String) -> Unit) {
+class PrintablesBrowser(context: Context, private val onError: (String) -> Unit, private val onFile: (url: String, userAgent: String) -> Unit) {
     var loading by mutableFloatStateOf(0f) // page loading, 0..1
     var canGoBack by mutableStateOf(false)
+    var host by mutableStateOf("") // of the page shown: which site's button is lit
 
     @SuppressLint("SetJavaScriptEnabled") // printables.com is a JavaScript app
     val view: WebView = WebView(context).apply {
@@ -164,18 +184,33 @@ class PrintablesBrowser(context: Context, private val onFile: (url: String, user
                 // Other web pages (Prusa Account's sign-in among them) stay in the tab; other apps' links are not opened.
                 return request.url.scheme?.lowercase() !in setOf("http", "https")
             }
-            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) { canGoBack = view.canGoBack() }
+            // Thingiverse's Download buttons load the file in a hidden frame (www.thingiverse.com/download:<id>, which
+            // redirects to the file on cdn.thingiverse.com), whose download never reaches the download listener, and the
+            // redirect's target is not shown to the app. So the frame's own request is made here, with the headers the
+            // browser gave it and the tab's cookies, and the file's address taken from the redirect; the frame gets an
+            // empty page.
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                val u = request.url
+                if (request.isForMainFrame || u.host != "www.thingiverse.com" || u.path?.startsWith("/download:") != true) return null
+                val file = runCatching { redirectTarget(u.toString(), request.requestHeaders) }
+                view.post { file.fold({ onFile(it, view.settings.userAgentString) }, { onError(it.message ?: "Download failed") }) }
+                return WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0)))
+            }
+            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                canGoBack = view.canGoBack()
+                host = url?.let { Uri.parse(it).host }.orEmpty().lowercase()
+            }
         }
         webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, newProgress: Int) { loading = newProgress / 100f }
         }
         // The site's own Download buttons: a file response, not a page.
         setDownloadListener { url, userAgent, _, _, _ -> onFile(url, userAgent) }
-        loadUrl(PRINTABLES_HOME)
+        loadUrl(MODEL_SITES.first().second)
     }
 }
 
-/** The tab: the site with Back, Reload and Home, the page's loading bar and the file download's progress. */
+/** The tab: the site with Back, Reload and a button per site (its home page), the loading bar and the download's progress. */
 @Composable
 fun PrintablesTab(browser: PrintablesBrowser, download: Float?, downloadName: String, onCancelDownload: () -> Unit, modifier: Modifier = Modifier) {
     Surface(modifier.fillMaxSize()) { // opaque: covers the 3D view, which stays alive underneath
@@ -183,7 +218,12 @@ fun PrintablesTab(browser: PrintablesBrowser, download: Float?, downloadName: St
             Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 LineIconButton(LineIcons.ChevronLeft, "Back", enabled = browser.canGoBack) { browser.view.goBack() }
                 TextButton(onClick = { browser.view.reload() }) { Text("Reload") }
-                TextButton(onClick = { browser.view.loadUrl(PRINTABLES_HOME) }) { Text("Home") }
+                for ((name, home) in MODEL_SITES) {
+                    val here = browser.host.endsWith(Uri.parse(home).host!!.removePrefix("www."))
+                    TextButton(onClick = { browser.view.loadUrl(home) }) {
+                        Text(name, color = if (here) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
                 Spacer(Modifier.weight(1f))
                 if (download != null) {
                     Text(downloadName, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,

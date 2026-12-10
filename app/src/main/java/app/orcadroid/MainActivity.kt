@@ -345,7 +345,7 @@ class MainActivity : ComponentActivity() {
 
     // ---- Printables tab: the site's "Open in slicer" links and downloads, loaded as Orca's Downloader does ----
 
-    private val printables by lazy { PrintablesBrowser(this) { url, agent -> downloadModel(url, agent) } }
+    private val printables by lazy { PrintablesBrowser(this, onError = { status = "Download failed: $it" }) { url, agent -> downloadModel(url, agent) } }
     private var download by mutableStateOf<Float?>(null) // null: none; 0..1, or -1 while the size is unknown
     private var downloadName by mutableStateOf("")
     @Volatile private var downloadCancelled = false
@@ -358,7 +358,10 @@ class MainActivity : ComponentActivity() {
      */
     private fun downloadModel(url: String, userAgent: String?) {
         if (download != null) { status = "A download is already running"; return }
-        if (!downloadAllowed(url)) { status = "Not downloaded: only Printables files can be opened"; return }
+        // Thingiverse's "Download all files" builds its ZIP in the page: a blob: address only the page can read.
+        // shortcut: not fetched; its files download one by one.
+        if (url.startsWith("blob:") || url.startsWith("data:")) { status = "This file is made inside the page and cannot be fetched: download the files one by one"; return }
+        if (!downloadAllowed(url)) { status = "Not downloaded: only Printables and Thingiverse files can be opened"; return }
         downloadName = Uri.decode(url.substringBefore('?').substringAfterLast('/')).ifBlank { "Printables" }
         download = -1f
         downloadCancelled = false
@@ -378,6 +381,7 @@ class MainActivity : ComponentActivity() {
                     else if (models.size == 1) loadFromZip(file, models.map { it.path }) else zipChoice = file to models
                 }
                 file.name.endsWith(".gcode", true) -> loadGcodeFile(Uri.fromFile(file))
+                !isModelFile(file.name) -> status = "${file.name}: not a model file"
                 else -> openDownloaded(file)
             }
         }
@@ -1857,11 +1861,10 @@ class MainActivity : ComponentActivity() {
                 if (wide && (tab == TAB_PREPARE || tab == TAB_PREVIEW)) LineIconButton(if (sidebarOpen) LineIcons.ChevronLeft else LineIcons.ChevronRight,
                     if (sidebarOpen) "Collapse sidebar" else "Expand sidebar") { toggleSidebar() }
                 RoundIconButton("tab_home_active", "Home", selected = tab == TAB_HOME) { tab = TAB_HOME }
-                // Printables: icon only on phones, where four labels do not fit.
-                PillTabs(listOf("Prepare", "Preview", "Device", if (wide) "Printables" else ""), if (tab == TAB_HOME) -1 else tab,
-                    if (wide) Modifier else Modifier.weight(1f), fill = !wide,
+                // Icons only (Prepare, Preview, Device, Models), on every screen.
+                PillTabs(List(4) { "" }, if (tab == TAB_HOME) -1 else tab,
                     icons = listOf("tab_3d_active", "tab_preview_active", "tab_monitor_active", "tab_design_active")) { tab = it }
-                if (wide) Spacer(Modifier.weight(1f))
+                Spacer(Modifier.weight(1f))
                 FileMenu()
                 if (wide && tab != TAB_HOME && tab != TAB_PRINTABLES) OutputActions(save, wide = true) // tablets: no bottom strip, the sidebar has settings and objects
             }
