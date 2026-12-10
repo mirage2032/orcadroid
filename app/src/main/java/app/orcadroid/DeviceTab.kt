@@ -29,6 +29,13 @@ fun deviceUrl(moonrakerUrl: String): String? = runCatching {
 /** The printer preset's own web page address (Orca's print_host_webui), with http:// when it has no scheme. */
 fun deviceWebUi(url: String): String = url.trim().let { if ("://" in it) it else "http://$it" }
 
+/**
+ * A WebView's layout size. Left at the default (wrap content), Chromium lays the page out for its content's height:
+ * 100vh and height media queries read 0, so pages that size a dialog by the screen show it empty (Printables' cookie
+ * question: invisible, its dimmed backdrop catching every tap).
+ */
+val FILL = android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+
 @SuppressLint("SetJavaScriptEnabled") // Mainsail and Fluidd are JavaScript apps; the page is the user's own printer
 @Composable
 fun DeviceTab(url: String?, onSetup: () -> Unit, modifier: Modifier = Modifier) {
@@ -41,6 +48,7 @@ fun DeviceTab(url: String?, onSetup: () -> Unit, modifier: Modifier = Modifier) 
         } else Box(Modifier.fillMaxSize()) {
             AndroidView(factory = { ctx ->
                 WebView(ctx).apply {
+                    layoutParams = FILL
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     webViewClient = WebViewClient() // stay inside the tab instead of opening a browser

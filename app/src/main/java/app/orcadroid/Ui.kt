@@ -48,7 +48,8 @@ fun PillTabs(labels: List<String>, selected: Int, modifier: Modifier = Modifier,
             val on = i == selected
             val bg by animateColorAsState(if (on) MaterialTheme.colorScheme.primary else Color.Transparent, label = "tab")
             val fg = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-            Box((if (fill) Modifier.weight(1f) else Modifier).heightIn(min = if (small) 32.dp else 38.dp).clip(CircleShape).background(bg)
+            // An empty label is an icon-only tab: its own width, not a share.
+            Box((if (fill && label.isNotEmpty()) Modifier.weight(1f) else Modifier).heightIn(min = if (small) 32.dp else 38.dp).clip(CircleShape).background(bg)
                 .clickable(enabled = enabled) { onSelect(i) }.padding(horizontal = if (fill) 8.dp else if (small) 14.dp else 16.dp),
                 contentAlignment = Alignment.Center) {
                 val style = if (small) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleSmall
@@ -59,7 +60,8 @@ fun PillTabs(labels: List<String>, selected: Int, modifier: Modifier = Modifier,
                         Icon(vector, null, Modifier.size(18.dp), tint = Color.Unspecified)
                     }
                     // Tabs sharing the width shrink their label to fit (large system font, narrow phones) instead of clipping it.
-                    if (fill) androidx.compose.foundation.text.BasicText(label, style = style.copy(color = fg), maxLines = 1, softWrap = false,
+                    if (label.isEmpty()) Unit
+                    else if (fill) androidx.compose.foundation.text.BasicText(label, style = style.copy(color = fg), maxLines = 1, softWrap = false,
                         autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = style.fontSize))
                     else Text(label, color = fg, maxLines = 1, softWrap = false, style = style)
                 }
@@ -119,8 +121,9 @@ object LineIcons {
 
 /** A small round icon button for a [LineIcons] glyph. */
 @Composable
-fun LineIconButton(icon: ImageVector, label: String, onClick: () -> Unit) {
-    Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onClick).semantics { contentDescription = label },
+fun LineIconButton(icon: ImageVector, label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    Box(Modifier.size(40.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onClick).alpha(if (enabled) 1f else 0.4f)
+        .semantics { contentDescription = label },
         contentAlignment = Alignment.Center) {
         Icon(icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }

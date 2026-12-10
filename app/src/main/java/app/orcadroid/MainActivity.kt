@@ -268,6 +268,11 @@ class MainActivity : ComponentActivity() {
     /** "Open with OrcaDroid" from a file manager, browser download or chat app. */
     private fun handleViewIntent(intent: Intent?) {
         val uri = intent?.data?.takeIf { intent.action == Intent.ACTION_VIEW } ?: return
+        // A website's "Open in slicer" button in the browser (orcaslicer://open?file=…), as Orca's associate_url.
+        if (uri.scheme != "content" && uri.scheme != "file") {
+            slicerLinkFile(uri.toString())?.let { downloadModel(it, null) } ?: run { status = "Not a slicer link: ${uri.scheme}://" }
+            return
+        }
         // A G-code file opens in the preview, as Orca's load_files sends .gcode to load_gcode.
         val gcode = contentResolver.getType(uri).orEmpty().contains("gcode") || displayName(uri).orEmpty().endsWith(".gcode", ignoreCase = true)
         // Into Recent projects when the sending app lets the permission last (most file managers do not: then skipped).
@@ -333,6 +338,58 @@ class MainActivity : ComponentActivity() {
                 status = "$name: $it"
             }.onFailure { status = "Failed to load $name: ${it.message}" }
             busy = false
+        }
+    }
+
+    // ---- Printables tab: the site's "Open in slicer" links and downloads, loaded as Orca's Downloader does ----
+
+    private val printables by lazy { PrintablesBrowser(this) { url, agent -> downloadModel(url, agent) } }
+    private var download by mutableStateOf<Float?>(null) // null: none; 0..1, or -1 while the size is unknown
+    private var downloadName by mutableStateOf("")
+    @Volatile private var downloadCancelled = false
+    private var zipChoice by mutableStateOf<Pair<File, List<ZipModel>>?>(null)
+
+    /**
+     * Downloads a model and loads it as Orca's Downloader::on_complete (Plater::load_files): a model is added to the plate,
+     * a 3MF asks project or geometry, a ZIP offers its models, G-code opens in the preview.
+     * shortcut: one download at a time; a second link while one runs is refused.
+     */
+    private fun downloadModel(url: String, userAgent: String?) {
+        if (download != null) { status = "A download is already running"; return }
+        if (!downloadAllowed(url)) { status = "Not downloaded: only Printables files can be opened"; return }
+        downloadName = Uri.decode(url.substringBefore('?').substringAfterLast('/')).ifBlank { "Printables" }
+        download = -1f
+        downloadCancelled = false
+        status = "Downloading $downloadName…"
+        lifecycleScope.launch {
+            val dir = File(cacheDir, "downloads").apply { deleteRecursively() } // the last download's files: loaded already
+            val result = withContext(Dispatchers.IO) {
+                runCatching { downloadFile(url, dir, userAgent, { download = it }, { downloadCancelled }) }
+            }
+            download = null
+            val file = result.getOrElse { status = "Download failed: ${it.message}"; return@launch }
+            when {
+                file.name.endsWith(".zip", true) -> {
+                    val models = withContext(Dispatchers.IO) { runCatching { zipModels(file) }.getOrDefault(emptyList()) }
+                    if (models.isEmpty()) status = "${file.name}: no models inside"
+                    else if (models.size == 1) loadFromZip(file, models.map { it.path }) else zipChoice = file to models
+                }
+                file.name.endsWith(".gcode", true) -> loadGcodeFile(Uri.fromFile(file))
+                else -> { tab = TAB_PREPARE; load { file } }
+            }
+        }
+    }
+
+    /** The picked models of a downloaded ZIP: one loads as any file; several are added as geometry, one after another. */
+    private fun loadFromZip(zip: File, entries: List<String>) {
+        lifecycleScope.launch {
+            val files = withContext(Dispatchers.IO) { runCatching { unzipModels(zip, entries, File(zip.parentFile, "unzipped")) } }
+                .getOrElse { status = "Failed to unzip ${zip.name}: ${it.message}"; return@launch }
+            tab = TAB_PREPARE
+            if (files.size == 1) { load { files[0] }; return@launch }
+            // shortcut: several files load geometry only (a project 3MF among them keeps the current settings).
+            fun next(i: Int) { if (i < files.size) load(then = { next(i + 1) }, geometryOnly = true) { files[i] } }
+            next(0)
         }
     }
 
@@ -609,7 +666,7 @@ class MainActivity : ComponentActivity() {
         }
     }.getOrNull()
 
-    private fun load(then: (() -> Unit)? = null, asProject: Boolean = false, file: () -> File) {
+    private fun load(then: (() -> Unit)? = null, asProject: Boolean = false, geometryOnly: Boolean = false, file: () -> File) {
         busy = true
         status = "Loading…"
         lifecycleScope.launch {
@@ -622,10 +679,10 @@ class MainActivity : ComponentActivity() {
                     // Orca asks "Open as project / Import geometry only" when the plate is not empty (ask_when_relevant).
                     // shortcut: also asked when the project is for another printer, which Orca opens silently.
                     val printer = projectPrinter(model)
-                    var geometryOnly = false
+                    var geometryOnly = geometryOnly
                     // Opened to be sliced right away (the "slice" intent extra, tools/parity.sh): no question, as a project.
                     // Orca's Open project and Recent projects load the project without asking (Plater::load_project).
-                    if (printer != null && then == null && !asProject && (scene.objectCount > 0 || printer != presetNames[Native.PRINTER])) {
+                    if (printer != null && then == null && !asProject && !geometryOnly && (scene.objectCount > 0 || printer != presetNames[Native.PRINTER])) {
                         val answer = kotlinx.coroutines.CompletableDeferred<Boolean?>()
                         projectQuestion = ProjectQuestion(model.name, printer, presetNames[Native.PRINTER], answer)
                         geometryOnly = !(answer.await() ?: return@runCatching "Not opened")
@@ -1090,7 +1147,7 @@ class MainActivity : ComponentActivity() {
     /** Save G-code and Send (Preview), then Slice: in the bottom strip on phones, the top bar on tablets. */
     @Composable
     private fun OutputActions(save: () -> Unit, wide: Boolean = false) {
-        if (tab == TAB_DEVICE) return
+        if (tab == TAB_DEVICE || tab == TAB_PRINTABLES) return
         if (tab == TAB_PREVIEW) {
             val pad = PaddingValues(horizontal = if (wide) 24.dp else 16.dp)
             OutlinedButton(enabled = canSend, onClick = save, modifier = Modifier.height(48.dp), contentPadding = pad) { Text(if (wide) "Save G-code" else "Save") }
@@ -1654,6 +1711,7 @@ class MainActivity : ComponentActivity() {
         }
         // Back leaves the tool first, like Esc: deselecting ends it (only then does Back leave the app).
         androidx.activity.compose.BackHandler(enabled = tab == TAB_PREPARE && scene.selected >= 0) { scene.select(-1) }
+        androidx.activity.compose.BackHandler(enabled = tab == TAB_PRINTABLES && printables.canGoBack) { printables.view.goBack() }
         // One GL view for both layouts: moved, not recreated, when the layout switches (rotation, fold).
         val viewport = remember { movableContentOf { AndroidView(factory = { view },
             // Clipped: Android 11's SurfaceView punches its hole with an unbounded drawColor(CLEAR), which without a clip
@@ -1716,14 +1774,16 @@ class MainActivity : ComponentActivity() {
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 // Tabs take the leftover width on phones; File keeps its one line.
-                if (wide && tab != TAB_DEVICE && tab != TAB_HOME) LineIconButton(if (sidebarOpen) LineIcons.ChevronLeft else LineIcons.ChevronRight,
+                if (wide && (tab == TAB_PREPARE || tab == TAB_PREVIEW)) LineIconButton(if (sidebarOpen) LineIcons.ChevronLeft else LineIcons.ChevronRight,
                     if (sidebarOpen) "Collapse sidebar" else "Expand sidebar") { toggleSidebar() }
                 RoundIconButton("tab_home_active", "Home", selected = tab == TAB_HOME) { tab = TAB_HOME }
-                PillTabs(listOf("Prepare", "Preview", "Device"), if (tab == TAB_HOME) -1 else tab, if (wide) Modifier else Modifier.weight(1f), fill = !wide,
-                    icons = listOf("tab_3d_active", "tab_preview_active", "tab_monitor_active")) { tab = it }
+                // Printables: icon only on phones, where four labels do not fit.
+                PillTabs(listOf("Prepare", "Preview", "Device", if (wide) "Printables" else ""), if (tab == TAB_HOME) -1 else tab,
+                    if (wide) Modifier else Modifier.weight(1f), fill = !wide,
+                    icons = listOf("tab_3d_active", "tab_preview_active", "tab_monitor_active", "tab_design_active")) { tab = it }
                 if (wide) Spacer(Modifier.weight(1f))
                 FileMenu()
-                if (wide && tab != TAB_HOME) OutputActions(save, wide = true) // tablets: no bottom strip, the sidebar has settings and objects
+                if (wide && tab != TAB_HOME && tab != TAB_PRINTABLES) OutputActions(save, wide = true) // tablets: no bottom strip, the sidebar has settings and objects
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (wide) Row(Modifier.fillMaxSize()) {
@@ -1738,11 +1798,15 @@ class MainActivity : ComponentActivity() {
                     Box(Modifier.weight(1f).fillMaxHeight()) { canvas() }
                 } else canvas()
                 if (tab == TAB_DEVICE) DeviceTab(printerWebUi.ifBlank { null }?.let(::deviceWebUi) ?: deviceUrl(moonrakerUrl), onSetup = { connectionDialog = true })
+                if (tab == TAB_PRINTABLES) PrintablesTab(printables, download, downloadName, onCancelDownload = { downloadCancelled = true })
                 if (tab == TAB_HOME) HomePage()
             }
-            if (tab != TAB_DEVICE && tab != TAB_HOME && !wide) BottomBar(save, wide)
+            if ((tab == TAB_PREPARE || tab == TAB_PREVIEW) && !wide) BottomBar(save, wide)
         }
 
+        zipChoice?.let { (zip, models) ->
+            ZipChooser(zip.name, models, onDismiss = { zipChoice = null }) { picked -> zipChoice = null; loadFromZip(zip, picked) }
+        }
         // Phones: settings and the object list only when asked for, as a sheet the model shows above.
         if (!wide && sheet != SHEET_NONE) ModalBottomSheet(onDismissRequest = { sheet = SHEET_NONE }) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 24.dp),
@@ -2104,7 +2168,8 @@ class MainActivity : ComponentActivity() {
 private const val TAB_PREPARE = 0
 private const val TAB_PREVIEW = 1
 private const val TAB_DEVICE = 2
-private const val TAB_HOME = 3
+private const val TAB_PRINTABLES = 3 // after Device: the pill tabs' index is the tab
+private const val TAB_HOME = 4
 private const val SHEET_NONE = 0
 private const val SHEET_SETTINGS = 1
 private const val SHEET_OBJECTS = 2
